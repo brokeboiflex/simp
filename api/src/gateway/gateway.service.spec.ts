@@ -7,7 +7,6 @@ import { SMS } from './schemas/sms.schema'
 import { SMSBatch } from './schemas/sms-batch.schema'
 import { AuthService } from '../auth/auth.service'
 import { WebhookService } from '../webhook/webhook.service'
-import { BillingService } from '../billing/billing.service'
 import { SmsQueueService } from './queue/sms-queue.service'
 import { Model } from 'mongoose'
 import { ConfigModule } from '@nestjs/config'
@@ -33,7 +32,6 @@ describe('GatewayService', () => {
   let smsBatchModel: Model<SMSBatch>
   let authService: AuthService
   let webhookService: WebhookService
-  let billingService: BillingService
   let smsQueueService: SmsQueueService
 
   const mockDeviceModel = {
@@ -67,10 +65,6 @@ describe('GatewayService', () => {
     deliverNotification: jest.fn(),
   }
 
-  const mockBillingService = {
-    canPerformAction: jest.fn(),
-  }
-
   const mockSmsQueueService = {
     isQueueEnabled: jest.fn(),
     addSendSmsJob: jest.fn(),
@@ -101,10 +95,6 @@ describe('GatewayService', () => {
           useValue: mockWebhookService,
         },
         {
-          provide: BillingService,
-          useValue: mockBillingService,
-        },
-        {
           provide: SmsQueueService,
           useValue: mockSmsQueueService,
         },
@@ -118,7 +108,6 @@ describe('GatewayService', () => {
     smsBatchModel = module.get<Model<SMSBatch>>(getModelToken(SMSBatch.name))
     authService = module.get<AuthService>(AuthService)
     webhookService = module.get<WebhookService>(WebhookService)
-    billingService = module.get<BillingService>(BillingService)
     smsQueueService = module.get<SmsQueueService>(SmsQueueService)
 
     // Reset all mocks
@@ -355,7 +344,6 @@ describe('GatewayService', () => {
       mockSmsBatchModel.findByIdAndUpdate.mockImplementation(() => ({
         exec: jest.fn().mockResolvedValue(true),
       }))
-      mockBillingService.canPerformAction.mockResolvedValue(true)
       mockSmsQueueService.isQueueEnabled.mockReturnValue(false)
       
       // Fix the mock
@@ -366,11 +354,6 @@ describe('GatewayService', () => {
       const result = await service.sendSMS(mockDeviceId, mockSmsInput)
 
       expect(mockDeviceModel.findById).toHaveBeenCalledWith(mockDeviceId)
-      expect(mockBillingService.canPerformAction).toHaveBeenCalledWith(
-        mockDevice.user.toString(),
-        'send_sms',
-        mockSmsInput.recipients.length,
-      )
       expect(mockSmsBatchModel.create).toHaveBeenCalled()
       expect(mockSmsModel.create).toHaveBeenCalled()
       expect(firebaseAdmin.messaging().sendEach).toHaveBeenCalled()
@@ -398,7 +381,6 @@ describe('GatewayService', () => {
         service.sendSMS(mockDeviceId, mockSmsInput),
       ).rejects.toThrow(HttpException)
       expect(mockDeviceModel.findById).toHaveBeenCalledWith(mockDeviceId)
-      expect(mockBillingService.canPerformAction).not.toHaveBeenCalled()
     })
 
     it('should throw error if message is blank', async () => {
@@ -494,7 +476,6 @@ describe('GatewayService', () => {
       mockSmsBatchModel.findByIdAndUpdate.mockImplementation(() => ({
         exec: jest.fn().mockResolvedValue(true),
       }))
-      mockBillingService.canPerformAction.mockResolvedValue(true)
       mockSmsQueueService.isQueueEnabled.mockReturnValue(false)
       
       // Fix the mock
@@ -505,11 +486,6 @@ describe('GatewayService', () => {
       const result = await service.sendBulkSMS(mockDeviceId, mockBulkSmsInput)
 
       expect(mockDeviceModel.findById).toHaveBeenCalledWith(mockDeviceId)
-      expect(mockBillingService.canPerformAction).toHaveBeenCalledWith(
-        mockDevice.user.toString(),
-        'bulk_send_sms',
-        2,
-      )
       expect(mockSmsBatchModel.create).toHaveBeenCalled()
       expect(mockSmsModel.create).toHaveBeenCalled()
       expect(firebaseAdmin.messaging().sendEach).toHaveBeenCalled()
@@ -553,7 +529,6 @@ describe('GatewayService', () => {
       mockDeviceModel.findByIdAndUpdate.mockImplementation(() => ({
         exec: jest.fn().mockResolvedValue(true),
       }))
-      mockBillingService.canPerformAction.mockResolvedValue(true)
       mockWebhookService.deliverNotification.mockResolvedValue(true)
     })
 
@@ -561,11 +536,6 @@ describe('GatewayService', () => {
       const result = await service.receiveSMS(mockDeviceId, mockReceivedSmsData)
 
       expect(mockDeviceModel.findById).toHaveBeenCalledWith(mockDeviceId)
-      expect(mockBillingService.canPerformAction).toHaveBeenCalledWith(
-        mockDevice.user.toString(),
-        'receive_sms',
-        1,
-      )
       expect(mockSmsModel.create).toHaveBeenCalled()
       expect(mockDeviceModel.findByIdAndUpdate).toHaveBeenCalled()
       expect(mockWebhookService.deliverNotification).toHaveBeenCalledWith({

@@ -5,7 +5,6 @@ import { NestFactory } from '@nestjs/core'
 import { AppModule } from './app.module'
 import * as firebase from 'firebase-admin'
 import { DocumentBuilder, SwaggerModule } from '@nestjs/swagger'
-import * as express from 'express'
 import { NestExpressApplication } from '@nestjs/platform-express'
 
 // Ensure crypto is available globally for @nestjs/schedule
@@ -71,10 +70,6 @@ async function bootstrap() {
     credential: firebase.credential.cert(firebaseConfig),
   })
 
-  app.use(
-    '/api/v1/billing/webhook/polar',
-    express.raw({ type: 'application/json' }),
-  )
   app.useBodyParser('json', { limit: '2mb' })
   app.enableCors()
   await app.listen(PORT)

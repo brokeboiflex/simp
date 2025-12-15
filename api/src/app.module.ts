@@ -15,11 +15,9 @@ import { ThrottlerByIpGuard } from './auth/guards/throttle-by-ip.guard'
 import { Injectable, NestMiddleware } from '@nestjs/common'
 import { Request, Response, NextFunction } from 'express'
 import { ScheduleModule } from '@nestjs/schedule'
-import { BillingModule } from './billing/billing.module'
 import { ConfigModule, ConfigService } from '@nestjs/config'
 import { BullModule } from '@nestjs/bull'
 import { SupportModule } from './support/support.module'
-import { EventEmitterModule } from '@nestjs/event-emitter'
 
 @Injectable()
 export class LoggerMiddleware implements NestMiddleware {
@@ -37,7 +35,6 @@ export class LoggerMiddleware implements NestMiddleware {
     ConfigModule.forRoot({
       isGlobal: true,
     }),
-    EventEmitterModule.forRoot(),
     ThrottlerModule.forRoot([
       {
         ttl: 60000,
@@ -58,7 +55,6 @@ export class LoggerMiddleware implements NestMiddleware {
     UsersModule,
     GatewayModule,
     WebhookModule,
-    BillingModule,
     SupportModule,
   ],
   controllers: [],

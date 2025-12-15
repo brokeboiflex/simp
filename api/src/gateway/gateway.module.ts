@@ -1,4 +1,4 @@
-import { forwardRef, Module } from '@nestjs/common'
+import { Module } from '@nestjs/common'
 import { MongooseModule } from '@nestjs/mongoose'
 import { Device, DeviceSchema } from './schemas/device.schema'
 import { GatewayController } from './gateway.controller'
@@ -8,7 +8,6 @@ import { UsersModule } from '../users/users.module'
 import { SMS, SMSSchema } from './schemas/sms.schema'
 import { SMSBatch, SMSBatchSchema } from './schemas/sms-batch.schema'
 import { WebhookModule } from 'src/webhook/webhook.module'
-import { BillingModule } from 'src/billing/billing.module'
 import { BullModule } from '@nestjs/bull'
 import { ConfigModule } from '@nestjs/config'
 import { SmsQueueService } from './queue/sms-queue.service'
@@ -46,7 +45,6 @@ import { SmsStatusUpdateTask } from './tasks/sms-status-update.task'
     AuthModule,
     UsersModule,
     WebhookModule,
-    forwardRef(() => BillingModule),
     ConfigModule,
   ],
   controllers: [GatewayController],

@@ -19,7 +19,6 @@ import { SMSBatch } from './schemas/sms-batch.schema'
 import { BatchResponse, Message } from 'firebase-admin/messaging'
 import { WebhookEvent } from '../webhook/webhook-event.enum'
 import { WebhookService } from '../webhook/webhook.service'
-import { BillingService } from '../billing/billing.service'
 import { SmsQueueService } from './queue/sms-queue.service'
 
 @Injectable()
@@ -30,7 +29,6 @@ export class GatewayService {
     @InjectModel(SMSBatch.name) private smsBatchModel: Model<SMSBatch>,
     private authService: AuthService,
     private webhookService: WebhookService,
-    private billingService: BillingService,
     private smsQueueService: SmsQueueService,
   ) {}
 
@@ -154,12 +152,6 @@ export class GatewayService {
         HttpStatus.BAD_REQUEST,
       )
     }
-
-    await this.billingService.canPerformAction(
-      device.user.toString(),
-      'send_sms',
-      recipients.length,
-    )
 
     // TODO: Implement a queue to send the SMS if recipients are too many
 
@@ -349,12 +341,6 @@ export class GatewayService {
         HttpStatus.BAD_REQUEST,
       )
     }
-
-    await this.billingService.canPerformAction(
-      device.user.toString(),
-      'bulk_send_sms',
-      body.messages.map((m) => m.recipients).flat().length,
-    )
 
     const { messageTemplate, messages } = body
 
@@ -568,12 +554,6 @@ export class GatewayService {
         HttpStatus.BAD_REQUEST,
       )
     }
-
-    await this.billingService.canPerformAction(
-      device.user.toString(),
-      'receive_sms',
-      1,
-    )
 
     const receivedAt = dto.receivedAtInMillis
       ? new Date(dto.receivedAtInMillis)
