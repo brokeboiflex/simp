@@ -1,0 +1,44 @@
+# Android app agent notes
+
+This guide applies to everything under `android/`.
+
+## Fast loop (Windows)
+
+From `android/`:
+
+- Dev debug: `.\gradlew.bat assembleDevDebug`
+- Prod debug: `.\gradlew.bat assembleProdDebug`
+- Unit tests: `.\gradlew.bat test`
+
+## Base URL / environments
+
+- Retrofit uses `BuildConfig.API_BASE_URL` (see `android/app/build.gradle` product flavors).
+- The base URL already includes `/api/v1/`, so Retrofit paths look like `gateway/devices/...`.
+
+## Critical flows (where to look first)
+
+- Incoming send command (FCM): `android/app/src/main/java/com/vernu/sms/services/FCMService.java`
+  - Expects FCM data key `smsData` containing JSON parsed into `SMSPayload`.
+  - Supports `simNumber` (1-based) and validates it against available SIM slots.
+- Sending SMS + error reporting: `android/app/src/main/java/com/vernu/sms/helpers/SMSHelper.java`
+- Status updates: `android/app/src/main/java/com/vernu/sms/receivers/SMSStatusReceiver.java` -> `android/app/src/main/java/com/vernu/sms/workers/SMSStatusUpdateWorker.java`
+- Receiving SMS: `android/app/src/main/java/com/vernu/sms/receivers/SMSBroadcastReceiver.java` -> `android/app/src/main/java/com/vernu/sms/workers/SMSReceivedWorker.java`
+- Retrofit API interface: `android/app/src/main/java/com/vernu/sms/services/GatewayApiService.java` (routes + `x-api-key`)
+
+## Permissions + settings
+
+- Required runtime permissions: `android/app/src/main/java/com/vernu/sms/AppConstants.java` (`SEND_SMS`, `RECEIVE_SMS`, `READ_SMS`, `READ_PHONE_STATE`).
+- Receive SMS is gated by SharedPreferences (`SHARED_PREFS_RECEIVE_SMS_ENABLED_KEY`).
+- DeviceId + API key are stored in SharedPreferences (keys in `AppConstants`).
+
+## Firebase config files
+
+- `google-services.json` is intentionally not committed; it's ignored for:
+  - `android/app/src/dev/google-services.json`
+  - `android/app/src/prod/google-services.json`
+  - `android/app/google-services.json`
+
+## UI editing
+
+- Layouts: `android/app/src/main/res/layout/*` (e.g. `activity_main.xml`).
+- Wire-up: `android/app/src/main/java/com/vernu/sms/activities/MainActivity.java` (IDs must match layout).
