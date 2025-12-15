@@ -106,7 +106,6 @@ export class BillingService {
                   processedSmsToday,
                   dailyLimit: effectiveLimits.dailyLimit,
                 },
-                sendEmail: true,
               })
               .catch(() => {})
           }
@@ -128,7 +127,6 @@ export class BillingService {
                   processedSmsLastMonth,
                   monthlyLimit: effectiveLimits.monthlyLimit,
                 },
-                sendEmail: true,
               })
               .catch(() => {})
           }
@@ -183,7 +181,6 @@ export class BillingService {
                 processedSmsToday,
                 dailyLimit: effectiveLimits.dailyLimit,
               },
-              sendEmail: true,
             })
             .catch(() => {})
         }
@@ -204,7 +201,6 @@ export class BillingService {
                 processedSmsLastMonth,
                 monthlyLimit: effectiveLimits.monthlyLimit,
               },
-              sendEmail: true,
             })
             .catch(() => {})
         }
@@ -660,7 +656,6 @@ export class BillingService {
               monthlyLimit: effectiveLimits.monthlyLimit,
               bulkSendLimit: effectiveLimits.bulkSendLimit,
             },
-            sendEmail: true,
           })
         }
 

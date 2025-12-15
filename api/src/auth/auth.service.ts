@@ -12,7 +12,6 @@ import {
   PasswordReset,
   PasswordResetDocument,
 } from './schemas/password-reset.schema'
-import { MailService } from '../mail/mail.service'
 import { TurnstileService } from '../common/turnstile.service'
 import { RequestResetPasswordInputDTO, ResetPasswordInputDTO } from './auth.dto'
 import { AccessLog } from './schemas/access-log.schema'
@@ -32,7 +31,6 @@ export class AuthService {
     @InjectModel(AccessLog.name) private accessLogModel: Model<AccessLog>,
     @InjectModel(EmailVerification.name)
     private emailVerificationModel: Model<EmailVerificationDocument>,
-    private readonly mailService: MailService,
     private readonly turnstileService: TurnstileService,
   ) {}
 
@@ -76,13 +74,6 @@ export class AuthService {
       user = await this.usersService.create({
         name,
         email,
-      })
-      this.mailService.sendEmailFromTemplate({
-        to: user.email,
-        subject: 'Welcome to TextBee - Lets get started!',
-        template: 'welcome-1',
-        context: { name: user.name },
-        from: 'vernu vernu@textbee.dev',
       })
     }
 
@@ -136,20 +127,8 @@ export class AuthService {
     })
 
     user.lastLoginAt = new Date()
+    user.emailVerifiedAt = new Date()
     await user.save()
-
-    this.mailService.sendEmailFromTemplate({
-      to: user.email,
-      subject: 'Welcome to TextBee - Lets get started!',
-      template: 'welcome-1',
-      context: { name: user.name },
-      from: 'vernu vernu@textbee.dev',
-    })
-
-    this.sendEmailVerificationEmail(user).catch((e) => {
-      console.log('Failed to send email verification email')
-      console.log(e)
-    })
 
     const payload = { email: user.email, sub: user._id }
 
@@ -168,7 +147,7 @@ export class AuthService {
     const user = await this.usersService.findOne({ email })
     if (!user) {
       return {
-        message: 'If email is found you will receive a password reset email',
+        message: 'If the account exists, a password reset request was created',
       }
     }
 
@@ -197,16 +176,7 @@ export class AuthService {
     })
     await passwordReset.save()
 
-    const resetLink = `${process.env.FRONTEND_URL || 'https://textbee.dev'}/reset-password?email=${encodeURIComponent(user.email)}&otp=${otp}`
-
-    await this.mailService.sendEmailFromTemplate({
-      to: user.email,
-      subject: 'textbee.dev - Password Reset',
-      template: 'password-reset-request',
-      context: { name: user.name, resetLink, otp },
-    })
-
-    return { message: 'Password reset email sent' }
+    return { message: 'If the account exists, a password reset request was created' }
   }
 
   async resetPassword({ email, otp, newPassword }: ResetPasswordInputDTO) {
@@ -233,13 +203,6 @@ export class AuthService {
 
     passwordReset.expiresAt = new Date(Date.now())
     await passwordReset.save()
-
-    this.mailService.sendEmailFromTemplate({
-      to: user.email,
-      subject: 'textbee.dev - Password Reset',
-      template: 'password-reset-success',
-      context: { name: user.name },
-    })
 
     return { message: 'Password reset successfully' }
   }
@@ -274,45 +237,14 @@ export class AuthService {
   }
 
   async sendEmailVerificationEmail(user: UserDocument) {
-    // Check if user has requested email verification more than 5 times in the last 24 hours
-    const twentyFourHoursAgo = new Date(Date.now() - 24 * 60 * 60 * 1000)
-    const verificationCount = await this.emailVerificationModel.countDocuments({
-      user: user._id,
-      createdAt: { $gte: twentyFourHoursAgo }
-    })
-
-    if (verificationCount >= 5) {
-      throw new HttpException(
-        { error: 'Too many email verification requests. Please try again later.' },
-        HttpStatus.TOO_MANY_REQUESTS
-      )
+    if (user.emailVerifiedAt) {
+      return { message: 'Email already verified' }
     }
 
-    const verificationCode = uuidv4()
-    const expiresAt = new Date(Date.now() + 20 * 60 * 1000) // 20 minutes
+    user.emailVerifiedAt = new Date()
+    await user.save()
 
-    const hashedVerificationCode = await bcrypt.hash(verificationCode, 10)
-
-    const emailVerification = new this.emailVerificationModel({
-      user: user._id,
-      verificationCode: hashedVerificationCode,
-      expiresAt,
-    })
-    await emailVerification.save()
-
-    const verificationLink = `${process.env.FRONTEND_URL || 'https://textbee.dev'}/verify-email?userId=${user._id}&verificationCode=${verificationCode}`
-
-    await this.mailService.sendEmailFromTemplate({
-      to: user.email,
-      subject: 'textbee.dev - Verify Email',
-      template: 'verify-email',
-      context: {
-        name: user.name,
-        verificationLink,
-      },
-    })
-
-    return { message: 'Email verification email sent' }
+    return { message: 'Email marked as verified' }
   }
 
   async verifyEmail({ userId, verificationCode }) {

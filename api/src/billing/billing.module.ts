@@ -1,7 +1,6 @@
 import { Module, forwardRef } from '@nestjs/common'
 import { BillingController } from './billing.controller'
 import { BillingService } from './billing.service'
-import { AbandonedCheckoutService } from './abandoned-checkout.service'
 import { PlanSchema } from './schemas/plan.schema'
 import { SubscriptionSchema } from './schemas/subscription.schema'
 import { Plan } from './schemas/plan.schema'
@@ -10,30 +9,14 @@ import { MongooseModule } from '@nestjs/mongoose'
 import { AuthModule } from 'src/auth/auth.module'
 import { UsersModule } from 'src/users/users.module'
 import { GatewayModule } from 'src/gateway/gateway.module'
-import { MailModule } from 'src/mail/mail.module'
 import { PolarWebhookPayload, PolarWebhookPayloadSchema } from './schemas/polar-webhook-payload.schema'
 import { Device, DeviceSchema } from '../gateway/schemas/device.schema'
 import { CheckoutSession, CheckoutSessionSchema } from './schemas/checkout-session.schema'
 import { BillingNotification, BillingNotificationSchema } from './schemas/billing-notification.schema'
 import { BillingNotificationsService } from './billing-notifications.service'
-// import { BillingNotificationsListener } from './billing-notifications.listener'
-import { BullModule } from '@nestjs/bull'
-import { BillingNotificationsProcessor } from 'src/billing/queue/billing-notifications.processor'
 
 @Module({
   imports: [
-    BullModule.registerQueue({
-      name: 'billing-notifications',
-      defaultJobOptions: {
-        attempts: 2,
-        backoff: {
-          type: 'exponential',
-          delay: 1000,
-        },
-        removeOnComplete: false,
-        removeOnFail: false,
-      },
-    }),
     MongooseModule.forFeature([
       { name: Plan.name, schema: PlanSchema },
       { name: Subscription.name, schema: SubscriptionSchema },
@@ -45,10 +28,9 @@ import { BillingNotificationsProcessor } from 'src/billing/queue/billing-notific
     forwardRef(() => AuthModule),
     forwardRef(() => UsersModule),
     forwardRef(() => GatewayModule),
-    MailModule,
   ],
   controllers: [BillingController],
-  providers: [BillingService, AbandonedCheckoutService, BillingNotificationsService, BillingNotificationsProcessor],
-  exports: [BillingService, AbandonedCheckoutService, BillingNotificationsService],
+  providers: [BillingService, BillingNotificationsService],
+  exports: [BillingService, BillingNotificationsService],
 })
 export class BillingModule {}

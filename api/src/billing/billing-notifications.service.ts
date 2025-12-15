@@ -1,12 +1,9 @@
 import { Injectable } from '@nestjs/common'
 import { InjectModel } from '@nestjs/mongoose'
-import { InjectQueue } from '@nestjs/bull'
-import { Queue } from 'bull'
 import { Model, Types } from 'mongoose'
 import {
   BillingNotification,
   BillingNotificationDocument,
-  BillingNotificationSchema,
   BillingNotificationType,
 } from './schemas/billing-notification.schema'
 
@@ -16,7 +13,6 @@ type NotifyOnceInput = {
   title: string
   message: string
   meta?: Record<string, any>
-  sendEmail?: boolean
 }
 
 @Injectable()
@@ -24,10 +20,9 @@ export class BillingNotificationsService {
   constructor(
     @InjectModel(BillingNotification.name)
     private readonly notificationModel: Model<BillingNotificationDocument>,
-    @InjectQueue('billing-notifications') private readonly billingQueue: Queue,
   ) {}
 
-  async notifyOnce({ userId, type, title, message, meta = {}, sendEmail = true }: NotifyOnceInput) {
+  async notifyOnce({ userId, type, title, message, meta = {} }: NotifyOnceInput) {
     const windowMs = this.getDedupeWindowMs(type)
     const existing = await this.notificationModel.findOne({
       user: new Types.ObjectId(userId),
@@ -35,7 +30,7 @@ export class BillingNotificationsService {
     })
 
     if (existing) {
-      const lastSentAt = existing.lastEmailSentAt
+      const lastSentAt = existing.lastEmailSentAt || existing.createdAt
       if (lastSentAt && lastSentAt.getTime() >= Date.now() - windowMs) {
         return existing
       }
@@ -43,29 +38,11 @@ export class BillingNotificationsService {
 
     const updated = await this.notificationModel.findOneAndUpdate(
       { user: new Types.ObjectId(userId), type },
-      { $set: { title, message, meta }, $setOnInsert: { user: new Types.ObjectId(userId), type } },
+      {
+        $set: { title, message, meta, lastEmailSentAt: new Date() },
+        $setOnInsert: { user: new Types.ObjectId(userId), type },
+      },
       { upsert: true, new: true, setDefaultsOnInsert: true },
-    )
-
-    await this.billingQueue.add(
-      'send',
-      {
-        notificationId: updated._id,
-        userId: updated.user,
-        type: updated.type,
-        title: updated.title,
-        message: updated.message,
-        meta: updated.meta,
-        createdAt: updated.createdAt,
-        sendEmail,
-      },
-      {
-        delay: 30000,
-        attempts: 3,
-        removeOnComplete: false,
-        backoff: { type: 'exponential', delay: 2000 },
-        jobId: updated._id.toString(),
-      },
     )
 
     return updated
@@ -96,5 +73,4 @@ export class BillingNotificationsService {
 }
 
 export { BillingNotificationType }
-
 

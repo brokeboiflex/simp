@@ -7,7 +7,6 @@ import { AuthController } from './auth.controller'
 import { AuthService } from './auth.service'
 import { JwtStrategy } from './jwt.strategy'
 import { ApiKey, ApiKeySchema } from './schemas/api-key.schema'
-import { MailModule } from 'src/mail/mail.module'
 import { CommonModule } from '../common/common.module'
 import {
   PasswordReset,
@@ -46,7 +45,6 @@ import { OptionalAuthGuard } from './guards/optional-auth.guard'
         expiresIn: process.env.JWT_EXPIRATION || '60d' as any 
       },
     }),
-    MailModule,
     CommonModule,
   ],
   controllers: [AuthController],
