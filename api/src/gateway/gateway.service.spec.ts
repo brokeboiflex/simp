@@ -377,6 +377,17 @@ describe('GatewayService', () => {
       expect(result).toEqual(mockFcmResponse)
     })
 
+    it('should include simNumber in payload when provided', async () => {
+      await service.sendSMS(mockDeviceId, { ...mockSmsInput, simNumber: 2 })
+
+      const sendEachMock = firebaseAdmin.messaging()
+        .sendEach as unknown as jest.Mock
+      const fcmMessages = sendEachMock.mock.calls[0][0]
+      const parsed = JSON.parse(fcmMessages[0].data.smsData)
+
+      expect(parsed.simNumber).toBe(2)
+    })
+
     it('should throw error if device is not enabled', async () => {
       mockDeviceModel.findById.mockResolvedValue({
         ...mockDevice,

@@ -4,6 +4,7 @@ public class SMSPayload {
 
     private String[] recipients;
     private String message;
+    private Integer simNumber;
     private String smsId;
     private String smsBatchId;
 
@@ -28,6 +29,14 @@ public class SMSPayload {
 
     public void setMessage(String message) {
         this.message = message;
+    }
+
+    public Integer getSimNumber() {
+        return simNumber;
+    }
+
+    public void setSimNumber(Integer simNumber) {
+        this.simNumber = simNumber;
     }
 
     public String getSmsId() {

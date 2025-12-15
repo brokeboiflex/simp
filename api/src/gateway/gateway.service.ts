@@ -119,6 +119,11 @@ export class GatewayService {
 
     const message = smsData.message || smsData.smsBody
     const recipients = smsData.recipients || smsData.receivers
+    const rawSimNumber = (smsData as any).simNumber
+    const simNumber =
+      rawSimNumber === undefined || rawSimNumber === null
+        ? undefined
+        : Number(rawSimNumber)
 
     if (!message) {
       throw new HttpException(
@@ -135,6 +140,16 @@ export class GatewayService {
         {
           success: false,
           error: 'Invalid recipients',
+        },
+        HttpStatus.BAD_REQUEST,
+      )
+    }
+
+    if (simNumber !== undefined && (!Number.isInteger(simNumber) || simNumber < 1)) {
+      throw new HttpException(
+        {
+          success: false,
+          error: 'Invalid simNumber',
         },
         HttpStatus.BAD_REQUEST,
       )
@@ -181,11 +196,13 @@ export class GatewayService {
         recipient,
         requestedAt: new Date(),
         status: 'pending',
+        metadata: simNumber ? { simNumber } : undefined,
       })
       const updatedSMSData = {
         smsId: sms._id,
         smsBatchId: smsBatch._id,
         message,
+        simNumber,
         recipients: [recipient],
 
         // Legacy fields to be removed in the future
@@ -358,6 +375,11 @@ export class GatewayService {
     for (const smsData of messages) {
       const message = smsData.message
       const recipients = smsData.recipients
+      const rawSimNumber = (smsData as any).simNumber
+      const simNumber =
+        rawSimNumber === undefined || rawSimNumber === null
+          ? undefined
+          : Number(rawSimNumber)
 
       if (!message) {
         continue
@@ -367,6 +389,16 @@ export class GatewayService {
         continue
       }
 
+      if (simNumber !== undefined && (!Number.isInteger(simNumber) || simNumber < 1)) {
+        throw new HttpException(
+          {
+            success: false,
+            error: 'Invalid simNumber',
+          },
+          HttpStatus.BAD_REQUEST,
+        )
+      }
+
       for (let recipient of recipients) {
         recipient =  recipient.replace(/\s+/g, "")
         const sms = await this.smsModel.create({
@@ -374,14 +406,16 @@ export class GatewayService {
           smsBatch: smsBatch._id,
           message: message,
           type: SMSType.SENT,
-recipient,
+ recipient,
           requestedAt: new Date(),
           status: 'pending',
+          metadata: simNumber ? { simNumber } : undefined,
         })
         const updatedSMSData = {
           smsId: sms._id,
           smsBatchId: smsBatch._id,
           message,
+          simNumber,
           recipients: [recipient],
 
           // Legacy fields to be removed in the future

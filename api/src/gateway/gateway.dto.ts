@@ -44,6 +44,16 @@ export class SMSData {
   message: string
 
   @ApiProperty({
+    type: Number,
+    required: false,
+    description:
+      'SIM slot number (1-based) to use when sending the SMS. If omitted, the device default/preferred SIM is used.',
+    example: 1,
+    minimum: 1,
+  })
+  simNumber?: number
+
+  @ApiProperty({
     type: Array,
     required: true,
     description: 'List of phone numbers to send the SMS to',

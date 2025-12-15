@@ -15,6 +15,7 @@ import com.google.firebase.messaging.RemoteMessage;
 import com.google.gson.Gson;
 import com.vernu.sms.AppConstants;
 import com.vernu.sms.R;
+import com.vernu.sms.TextBeeUtils;
 import com.vernu.sms.activities.MainActivity;
 import com.vernu.sms.helpers.SMSHelper;
 import com.vernu.sms.helpers.SharedPreferenceHelper;
@@ -22,6 +23,7 @@ import com.vernu.sms.models.SMSPayload;
 import com.vernu.sms.dtos.RegisterDeviceInputDTO;
 import com.vernu.sms.dtos.RegisterDeviceResponseDTO;
 import com.vernu.sms.ApiManager;
+import android.telephony.SubscriptionInfo;
 import retrofit2.Call;
 import retrofit2.Callback;
 import retrofit2.Response;
@@ -63,16 +65,55 @@ public class FCMService extends FirebaseMessagingService {
             return;
         }
 
-        // Get preferred SIM
-        int preferredSim = SharedPreferenceHelper.getSharedPreferenceInt(
-                this, AppConstants.SHARED_PREFS_PREFERRED_SIM_KEY, -1);
-        
         // Check if SMS payload contains valid recipients
         String[] recipients = smsPayload.getRecipients();
         if (recipients == null || recipients.length == 0) {
             Log.e(TAG, "No recipients found in SMS payload");
             return;
         }
+
+        Integer simNumber = smsPayload.getSimNumber();
+        Integer subscriptionIdOverride = null;
+
+        if (simNumber != null) {
+            if (simNumber < 1) {
+                Log.e(TAG, "Invalid simNumber: " + simNumber);
+                SMSHelper.reportError(
+                        this,
+                        smsPayload.getSmsId(),
+                        smsPayload.getSmsBatchId(),
+                        "INVALID_SIM_NUMBER",
+                        "Invalid simNumber: " + simNumber
+                );
+                return;
+            }
+
+            int requestedSlotIndex = simNumber - 1;
+            for (SubscriptionInfo subscriptionInfo : TextBeeUtils.getAvailableSimSlots(this)) {
+                if (subscriptionInfo != null && subscriptionInfo.getSimSlotIndex() == requestedSlotIndex) {
+                    subscriptionIdOverride = subscriptionInfo.getSubscriptionId();
+                    break;
+                }
+            }
+
+            if (subscriptionIdOverride == null) {
+                Log.e(TAG, "Requested SIM " + simNumber + " is not available on this device");
+                SMSHelper.reportError(
+                        this,
+                        smsPayload.getSmsId(),
+                        smsPayload.getSmsBatchId(),
+                        "SIM_NOT_AVAILABLE",
+                        "Requested SIM " + simNumber + " is not available on this device"
+                );
+                return;
+            }
+        }
+
+        // Get preferred SIM (subscription ID) if set
+        int preferredSim = SharedPreferenceHelper.getSharedPreferenceInt(
+                this, AppConstants.SHARED_PREFS_PREFERRED_SIM_KEY, -1);
+
+        int subscriptionIdToUse = subscriptionIdOverride != null ? subscriptionIdOverride : preferredSim;
         
         // Send SMS to each recipient
         boolean atLeastOneSent = false;
@@ -82,8 +123,8 @@ public class FCMService extends FirebaseMessagingService {
         for (String recipient : recipients) {
             boolean smsSent;
             
-            // Try to send using default or specific SIM based on preference
-            if (preferredSim == -1) {
+            // Try to send using default or specific SIM based on request/preference
+            if (subscriptionIdToUse == -1) {
                 // Use default SIM
                 smsSent = SMSHelper.sendSMS(
                     recipient, 
@@ -98,7 +139,7 @@ public class FCMService extends FirebaseMessagingService {
                     smsSent = SMSHelper.sendSMSFromSpecificSim(
                         recipient, 
                         smsPayload.getMessage(), 
-                        preferredSim, 
+                        subscriptionIdToUse, 
                         smsPayload.getSmsId(), 
                         smsPayload.getSmsBatchId(), 
                         this

@@ -40,6 +40,7 @@ const DEVICE_ID = 'YOUR_DEVICE_ID';
 await axios.post(`https://api.textbee.dev/api/v1/gateway/devices/${DEVICE_ID}/send-sms`, {
   recipients: [ '+251912345678' ],
   message: 'Hello World!',
+  simNumber: 1, // optional: 1 = SIM1, 2 = SIM2, ...
 }, {
   headers: {
     'x-api-key': API_KEY,
@@ -56,7 +57,8 @@ curl -X POST "https://api.textbee.dev/api/v1/gateway/devices/YOUR_DEVICE_ID/send
   -H 'Content-Type: application/json' \
   -d '{
     "recipients": [ "+251912345678" ],
-    "message": "Hello World!"
+    "message": "Hello World!",
+    "simNumber": 1
   }'
 ```
 

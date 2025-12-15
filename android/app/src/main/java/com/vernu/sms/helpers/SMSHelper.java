@@ -148,24 +148,20 @@ public class SMSHelper {
     }
     
     private static void reportPermissionError(Context context, String smsId, String smsBatchId) {
-        SMSDTO smsDTO = new SMSDTO();
-        smsDTO.setSmsId(smsId);
-        smsDTO.setSmsBatchId(smsBatchId);
-        smsDTO.setStatus("FAILED");
-        smsDTO.setFailedAtInMillis(System.currentTimeMillis());
-        smsDTO.setErrorCode("PERMISSION_DENIED");
-        smsDTO.setErrorMessage("SMS permission not granted");
-        
-        updateSMSStatus(context, smsDTO);
+        reportError(context, smsId, smsBatchId, "PERMISSION_DENIED", "SMS permission not granted");
     }
     
     private static void reportSendingError(Context context, String smsId, String smsBatchId, String errorMessage) {
+        reportError(context, smsId, smsBatchId, "SENDING_EXCEPTION", errorMessage);
+    }
+    
+    public static void reportError(Context context, String smsId, String smsBatchId, String errorCode, String errorMessage) {
         SMSDTO smsDTO = new SMSDTO();
         smsDTO.setSmsId(smsId);
         smsDTO.setSmsBatchId(smsBatchId);
         smsDTO.setStatus("FAILED");
         smsDTO.setFailedAtInMillis(System.currentTimeMillis());
-        smsDTO.setErrorCode("SENDING_EXCEPTION");
+        smsDTO.setErrorCode(errorCode);
         smsDTO.setErrorMessage(errorMessage);
         
         updateSMSStatus(context, smsDTO);
