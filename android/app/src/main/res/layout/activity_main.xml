@@ -36,7 +36,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
                 android:layout_marginBottom="8dp"
-                android:text="Twoja najtańsza bramka SMS"
+                android:text="Twoja własna bramka SMS"
                 android:textAlignment="center"
                 android:textColor="#2C2C2C"
                 android:textSize="12sp" />
@@ -289,7 +289,7 @@
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
                         android:layout_marginBottom="16dp"
-                        android:text="Configuration"
+                        android:text="Konfiguracja"
                         android:textColor="@color/text_primary"
                         android:textSize="18sp"
                         android:textStyle="bold" />
@@ -309,6 +309,7 @@
                             android:textStyle="bold" />
 
                         <TextView
+                            android:id="@+id/smsPermissionsRequiredTxt"
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="Wymagane do działania aplikacji"
@@ -387,7 +388,7 @@
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="Sticky Notification"
+                                android:text="Przyklejone powiadomienia"
                                 android:textColor="@color/text_primary"
                                 android:textSize="16sp"
                                 android:textStyle="bold" />
@@ -408,7 +409,7 @@
                                 <TextView
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:text="Prevents app from being killed by the system (optional, but recommended for reliability)"
+                                    android:text="Zwiększa niezawodność aplikacji, minimalizując ryzyko bycia zamkniętą przez system"
                                     android:textColor="@color/text_secondary"
                                     android:textSize="14sp" />
                             </LinearLayout>
@@ -431,7 +432,7 @@
                     <TextView
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Default SIM"
+                        android:text="Domyślna karta SIM"
                         android:textColor="@color/text_primary"
                         android:textSize="16sp"
                         android:textStyle="bold" />
@@ -440,7 +441,7 @@
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
                         android:layout_marginBottom="8dp"
-                        android:text="Select your preferred SIM for sending SMS"
+                        android:text="Wybierz domyślną kartę SIM do wysyłki SMS"
                         android:textColor="@color/text_secondary"
                         android:textSize="14sp" />
 
@@ -591,7 +592,7 @@
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="App Information"
+                                android:text="Informacje o aplikacji"
                                 android:textColor="@color/text_primary"
                                 android:textSize="16sp"
                                 android:textStyle="bold" />
@@ -605,7 +606,7 @@
                                 <TextView
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:text="Version: "
+                                    android:text="Wersja: "
                                     android:textColor="@color/text_secondary"
                                     android:textSize="14sp" />
 
@@ -621,7 +622,7 @@
                                 <TextView
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
-                                    android:text=" (Build: "
+                                    android:text=" (Kompilacja: "
                                     android:textColor="@color/text_secondary"
                                     android:textSize="14sp"
                                     android:layout_marginStart="4dp" />

@@ -46,7 +46,7 @@ public class MainActivity extends AppCompatActivity {
     private EditText apiKeyEditText, fcmTokenEditText, deviceIdEditText;
     private Button registerDeviceBtn, grantSMSPermissionBtn, scanQRBtn, checkUpdatesBtn;
     private ImageButton copyDeviceIdImgBtn;
-    private TextView deviceBrandAndModelTxt, deviceIdTxt, appVersionNameTxt, appVersionCodeTxt;
+    private TextView deviceBrandAndModelTxt, deviceIdTxt, appVersionNameTxt, appVersionCodeTxt, smsPermissionsRequiredTxt;
     private RadioGroup defaultSimSlotRadioGroup;
     private static final int SCAN_QR_REQUEST_CODE = 49374;
     private static final int PERMISSION_REQUEST_CODE = 0;
@@ -69,6 +69,7 @@ public class MainActivity extends AppCompatActivity {
         registerDeviceBtn = findViewById(R.id.registerDeviceBtn);
         grantSMSPermissionBtn = findViewById(R.id.grantSMSPermissionBtn);
         scanQRBtn = findViewById(R.id.scanQRButton);
+        smsPermissionsRequiredTxt = findViewById(R.id.smsPermissionsRequiredTxt);
         deviceBrandAndModelTxt = findViewById(R.id.deviceBrandAndModelTxt);
         deviceIdTxt = findViewById(R.id.deviceIdTxt);
         copyDeviceIdImgBtn = findViewById(R.id.copyDeviceIdImgBtn);
@@ -108,17 +109,19 @@ public class MainActivity extends AppCompatActivity {
         }
 
         if (deviceId == null || deviceId.isEmpty()) {
-            registerDeviceBtn.setText("Register");
+            registerDeviceBtn.setText("Zarejestruj");
         } else {
-            registerDeviceBtn.setText("Update");
+            registerDeviceBtn.setText("Zaktualizuj");
         }
 
         String[] missingPermissions = Arrays.stream(AppConstants.requiredPermissions).filter(permission -> !TextBeeUtils.isPermissionGranted(mContext, permission)).toArray(String[]::new);
         if (missingPermissions.length == 0) {
+            smsPermissionsRequiredTxt.setVisibility(View.GONE);
             grantSMSPermissionBtn.setEnabled(false);
-            grantSMSPermissionBtn.setText("Permission Granted");
+            grantSMSPermissionBtn.setText("Uprawnienia nadane");
             renderAvailableSimOptions();
         } else {
+            smsPermissionsRequiredTxt.setVisibility(View.VISIBLE);
             Snackbar.make(grantSMSPermissionBtn, "Please Grant Required Permissions to continue: " + Arrays.toString(missingPermissions), Snackbar.LENGTH_SHORT).show();
             grantSMSPermissionBtn.setEnabled(true);
             grantSMSPermissionBtn.setOnClickListener(this::handleRequestPermissions);
@@ -238,7 +241,7 @@ public class MainActivity extends AppCompatActivity {
             
             // Create the default radio button with proper styling
             RadioButton defaultSimSlotRadioBtn = new RadioButton(mContext);
-            defaultSimSlotRadioBtn.setText("Device Default");
+            defaultSimSlotRadioBtn.setText("Według ustawień telefonu");
             defaultSimSlotRadioBtn.setId((int)123456);
             applyRadioButtonStyle(defaultSimSlotRadioBtn);
             defaultSimSlotRadioGroup.addView(defaultSimSlotRadioBtn);
@@ -326,10 +329,12 @@ public class MainActivity extends AppCompatActivity {
         boolean allPermissionsGranted = Arrays.stream(permissions).allMatch(permission -> TextBeeUtils.isPermissionGranted(mContext, permission));
         if (allPermissionsGranted) {
             Snackbar.make(findViewById(R.id.grantSMSPermissionBtn), "All Permissions Granted", Snackbar.LENGTH_SHORT).show();
+            smsPermissionsRequiredTxt.setVisibility(View.GONE);
             grantSMSPermissionBtn.setEnabled(false);
             grantSMSPermissionBtn.setText("Permission Granted");
             renderAvailableSimOptions();
         } else {
+            smsPermissionsRequiredTxt.setVisibility(View.VISIBLE);
             Snackbar.make(findViewById(R.id.grantSMSPermissionBtn), "Please Grant Required Permissions to continue", Snackbar.LENGTH_SHORT).show();
         }
     }
