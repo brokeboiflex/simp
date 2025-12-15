@@ -61,45 +61,24 @@ services:
     networks:
       - textbee-network
 
-  # Next.js Web
-  textbee-web:
-    container_name: textbee-web
-    # image: ghcr.io/vernu/textbee/web:latest
-    build:
-      context: ./web
-      dockerfile: Dockerfile
-    restart: always
-    ports:
-      - "${PORT:-3000}:3000"
-    env_file:
-      - ./web/.env
-    environment:
-      - PORT=${PORT:-3000}
-      - NEXT_PUBLIC_API_BASE_URL=${NEXT_PUBLIC_API_BASE_URL:-http://localhost:3001/api/v1}
-
-    depends_on:
-      - textbee-api
-    networks:
-      - textbee-network
-
   # Redis (if SMS queue is needed)
-  textbee-redis:
-    container_name: textbee-redis
-    image: redis:alpine
-    restart: always
-    ports:
-      - "${REDIS_PORT:-6379}:6379"
-    volumes:
-      - redis_data:/data
-    networks:
-      - textbee-network
-    command: redis-server --appendonly yes
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 20s
+  # textbee-redis:
+  #   container_name: textbee-redis
+  #   image: redis:alpine
+  #   restart: always
+  #   ports:
+  #     - "${REDIS_PORT:-6379}:6379"
+  #   volumes:
+  #     - redis_data:/data
+  #   networks:
+  #     - textbee-network
+  #   command: redis-server --appendonly yes
+  #   healthcheck:
+  #     test: ["CMD", "redis-cli", "ping"]
+  #     interval: 30s
+  #     timeout: 10s
+  #     retries: 3
+  #     start_period: 20s
 
 networks:
   textbee-network:
@@ -107,4 +86,4 @@ networks:
 
 volumes:
   mongodb_data:
-  redis_data: 
+  # redis_data:

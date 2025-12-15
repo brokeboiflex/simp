@@ -55,16 +55,16 @@ async function bootstrap() {
   })
 
   const firebaseConfig = {
-    type: 'service_account',
+    // type: 'service_account',
     projectId: process.env.FIREBASE_PROJECT_ID,
-    privateKeyId: process.env.FIREBASE_PRIVATE_KEY_ID,
-    privateKey: process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n'),
     clientEmail: process.env.FIREBASE_CLIENT_EMAIL,
-    clientId: process.env.FIREBASE_CLIENT_ID,
-    authUri: 'https://accounts.google.com/o/oauth2/auth',
-    tokenUri: 'https://oauth2.googleapis.com/token',
-    authProviderX509CertUrl: 'https://www.googleapis.com/oauth2/v1/certs',
-    clientC509CertUrl: process.env.FIREBASE_CLIENT_C509_CERT_URL,
+    privateKey: process.env.FIREBASE_PRIVATE_KEY?.replace(/\\n/g, '\n'),
+    // privateKeyId: process.env.FIREBASE_PRIVATE_KEY_ID,
+    // clientId: process.env.FIREBASE_CLIENT_ID,
+    // authUri: 'https://accounts.google.com/o/oauth2/auth',
+    // tokenUri: 'https://oauth2.googleapis.com/token',
+    // authProviderX509CertUrl: 'https://www.googleapis.com/oauth2/v1/certs',
+    // clientC509CertUrl: process.env.FIREBASE_CLIENT_C509_CERT_URL,
   }
 
   firebase.initializeApp({
@@ -75,7 +75,7 @@ async function bootstrap() {
     '/api/v1/billing/webhook/polar',
     express.raw({ type: 'application/json' }),
   )
-  app.useBodyParser('json', { limit: '2mb' });
+  app.useBodyParser('json', { limit: '2mb' })
   app.enableCors()
   await app.listen(PORT)
 }
