@@ -52,7 +52,7 @@ android {
             versionNameSuffix "-dev"
             buildConfigField "String", "API_BASE_URL", '"https://api.sender.anytech.click/api/v1/"'
             buildConfigField "String", "ENVIRONMENT", '"development"'
-            resValue "string", "app_name", "Anytech sender (Dev)"
+            resValue "string", "app_name", "Sender (Dev)"
         }
         
         prod {
@@ -60,7 +60,7 @@ android {
             applicationId "com.vernu.sms"
             buildConfigField "String", "API_BASE_URL", '"https://api.sender.anytech.click/api/v1/"'
             buildConfigField "String", "ENVIRONMENT", '"production"'
-            resValue "string", "app_name", "Anytech sender"
+            resValue "string", "app_name", "Sender"
         }
     }
 
