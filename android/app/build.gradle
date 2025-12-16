@@ -50,7 +50,7 @@ android {
             dimension "environment"
             applicationId "com.vernu.sms.dev"
             versionNameSuffix "-dev"
-            buildConfigField "String", "API_BASE_URL", '"https://api.sender.anytech.click/api/v1/"'
+            buildConfigField "String", "API_BASE_URL", '"https://sender.anytech.click/api/v1/"'
             buildConfigField "String", "ENVIRONMENT", '"development"'
             resValue "string", "app_name", "Sender (Dev)"
         }
@@ -58,7 +58,7 @@ android {
         prod {
             dimension "environment"
             applicationId "com.vernu.sms"
-            buildConfigField "String", "API_BASE_URL", '"https://api.sender.anytech.click/api/v1/"'
+            buildConfigField "String", "API_BASE_URL", '"https://sender.anytech.click/api/v1/"'
             buildConfigField "String", "ENVIRONMENT", '"production"'
             resValue "string", "app_name", "Sender"
         }
