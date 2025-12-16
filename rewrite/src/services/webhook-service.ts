@@ -119,15 +119,20 @@ export async function startWebhookDeliveryScheduler() {
   }, intervalMs).unref()
 }
 
-export async function findWebhooksForUser(params: { userId: Types.ObjectId }) {
-  return WebhookSubscriptionModel.find({ user: params.userId })
+export async function findWebhooksForUser(params: { userId?: Types.ObjectId }) {
+  if (params.userId) {
+    return WebhookSubscriptionModel.find({ user: params.userId })
+  }
+  return WebhookSubscriptionModel.find({})
 }
 
-export async function findWebhookById(params: { userId: Types.ObjectId; webhookId: string }) {
-  const webhook = await WebhookSubscriptionModel.findOne({
-    _id: params.webhookId,
-    user: params.userId,
-  })
+export async function findWebhookById(params: { userId?: Types.ObjectId; webhookId: string }) {
+  const query: any = { _id: params.webhookId }
+  if (params.userId) {
+    query.user = params.userId
+  }
+
+  const webhook = await WebhookSubscriptionModel.findOne(query)
 
   if (!webhook) {
     throw notFound('Subscription not found')
@@ -137,7 +142,7 @@ export async function findWebhookById(params: { userId: Types.ObjectId; webhookI
 }
 
 export async function findWebhookNotificationsForUser(params: {
-  userId: Types.ObjectId
+  userId?: Types.ObjectId
   page?: number
   limit?: number
   status?: string
@@ -146,18 +151,21 @@ export async function findWebhookNotificationsForUser(params: {
   start?: string | Date
   end?: string | Date
 }): Promise<{ data: any[]; meta: any }> {
-  const userWebhookSubscription = await WebhookSubscriptionModel.findOne({
-    user: params.userId,
-  })
+  const matchStage: any = {}
+  if (params.userId) {
+    const userWebhookSubscription = await WebhookSubscriptionModel.findOne({
+      user: params.userId,
+    })
 
-  if (!userWebhookSubscription) {
-    return {
-      data: [],
-      meta: { page: 1, limit: params.limit || 10, total: 0, totalPages: 0 },
+    if (!userWebhookSubscription) {
+      return {
+        data: [],
+        meta: { page: 1, limit: params.limit || 10, total: 0, totalPages: 0 },
+      }
     }
-  }
 
-  const matchStage: any = { webhookSubscription: userWebhookSubscription._id }
+    matchStage.webhookSubscription = userWebhookSubscription._id
+  }
 
   if (params.eventType) {
     matchStage.event = params.eventType
@@ -282,7 +290,7 @@ export async function findWebhookNotificationsForUser(params: {
   }
 }
 
-export async function createWebhook(params: { userId: Types.ObjectId; input: CreateWebhookInput }) {
+export async function createWebhook(params: { userId?: Types.ObjectId; input: CreateWebhookInput }) {
   const { events, deliveryUrl, signingSecret } = params.input
 
   if (!deliveryUrl || typeof deliveryUrl !== 'string') {
@@ -307,10 +315,14 @@ export async function createWebhook(params: { userId: Types.ObjectId; input: Cre
     throw badRequest('Invalid signing secret')
   }
 
-  const existingSubscription = await WebhookSubscriptionModel.findOne({
-    user: params.userId,
-    events,
-  })
+  const existingSubscriptionQuery: any = { events }
+  if (params.userId) {
+    existingSubscriptionQuery.user = params.userId
+  } else {
+    existingSubscriptionQuery.$or = [{ user: null }, { user: { $exists: false } }]
+  }
+
+  const existingSubscription = await WebhookSubscriptionModel.findOne(existingSubscriptionQuery)
 
   if (existingSubscription) {
     throw badRequest('You have already subscribed to this event')
@@ -320,23 +332,29 @@ export async function createWebhook(params: { userId: Types.ObjectId; input: Cre
     throw badRequest('Invalid event type')
   }
 
-  return WebhookSubscriptionModel.create({
-    user: params.userId,
+  const createBody: any = {
     events,
     deliveryUrl,
     signingSecret,
-  })
+  }
+  if (params.userId) {
+    createBody.user = params.userId
+  }
+
+  return WebhookSubscriptionModel.create(createBody)
 }
 
 export async function updateWebhook(params: {
-  userId: Types.ObjectId
+  userId?: Types.ObjectId
   webhookId: string
   input: UpdateWebhookInput
 }) {
-  const webhookSubscription = await WebhookSubscriptionModel.findOne({
-    _id: params.webhookId,
-    user: params.userId,
-  })
+  const query: any = { _id: params.webhookId }
+  if (params.userId) {
+    query.user = params.userId
+  }
+
+  const webhookSubscription = await WebhookSubscriptionModel.findOne(query)
 
   if (!webhookSubscription) {
     throw notFound('Subscription not found')
@@ -370,14 +388,25 @@ export async function updateWebhook(params: {
 
 export async function deliverNotification(params: {
   sms: SMSDocument
-  userId: Types.ObjectId
+  userId?: Types.ObjectId
   event: WebhookEvent
 }) {
-  const webhookSubscription = await WebhookSubscriptionModel.findOne({
-    user: params.userId,
-    events: { $in: [params.event] },
-    isActive: true,
-  })
+  let webhookSubscription =
+    params.userId
+      ? await WebhookSubscriptionModel.findOne({
+          user: params.userId,
+          events: { $in: [params.event] },
+          isActive: true,
+        })
+      : null
+
+  if (!webhookSubscription) {
+    webhookSubscription = await WebhookSubscriptionModel.findOne({
+      $or: [{ user: null }, { user: { $exists: false } }],
+      events: { $in: [params.event] },
+      isActive: true,
+    })
+  }
 
   if (!webhookSubscription) return
 

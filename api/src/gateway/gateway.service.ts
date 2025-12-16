@@ -11,7 +11,6 @@ import {
   SendSMSInputDTO,
   UpdateSMSStatusDTO,
 } from './gateway.dto'
-import { User } from '../users/schemas/user.schema'
 import { AuthService } from '../auth/auth.service'
 import { SMS } from './schemas/sms.schema'
 import { SMSType } from './sms-type.enum'
@@ -32,12 +31,8 @@ export class GatewayService {
     private smsQueueService: SmsQueueService,
   ) {}
 
-  async registerDevice(
-    input: RegisterDeviceInputDTO,
-    user: User,
-  ): Promise<any> {
+  async registerDevice(input: RegisterDeviceInputDTO): Promise<any> {
     const device = await this.deviceModel.findOne({
-      user: user._id,
       model: input.model,
       buildId: input.buildId,
     })
@@ -48,12 +43,12 @@ export class GatewayService {
         enabled: true,
       })
     } else {
-      return await this.deviceModel.create({ ...input, user })
+      return await this.deviceModel.create({ ...input })
     }
   }
 
-  async getDevicesForUser(user: User): Promise<any> {
-    return await this.deviceModel.find({ user: user._id })
+  async getDevices(): Promise<any> {
+    return await this.deviceModel.find({})
   }
 
   async getDeviceById(deviceId: string): Promise<any> {
@@ -76,9 +71,9 @@ export class GatewayService {
     }
 
     if (input.enabled !== false) {
-      input.enabled = true;
+      input.enabled = true
     }
-    
+
     return await this.deviceModel.findByIdAndUpdate(
       deviceId,
       { $set: input },
@@ -143,7 +138,10 @@ export class GatewayService {
       )
     }
 
-    if (simNumber !== undefined && (!Number.isInteger(simNumber) || simNumber < 1)) {
+    if (
+      simNumber !== undefined &&
+      (!Number.isInteger(simNumber) || simNumber < 1)
+    ) {
       throw new HttpException(
         {
           success: false,
@@ -179,7 +177,7 @@ export class GatewayService {
     const fcmMessages: Message[] = []
 
     for (let recipient of recipients) {
-      recipient = recipient.replace(/\s+/g, "")
+      recipient = recipient.replace(/\s+/g, '')
       const sms = await this.smsModel.create({
         device: device._id,
         smsBatch: smsBatch._id,
@@ -375,7 +373,10 @@ export class GatewayService {
         continue
       }
 
-      if (simNumber !== undefined && (!Number.isInteger(simNumber) || simNumber < 1)) {
+      if (
+        simNumber !== undefined &&
+        (!Number.isInteger(simNumber) || simNumber < 1)
+      ) {
         throw new HttpException(
           {
             success: false,
@@ -386,13 +387,13 @@ export class GatewayService {
       }
 
       for (let recipient of recipients) {
-        recipient =  recipient.replace(/\s+/g, "")
+        recipient = recipient.replace(/\s+/g, '')
         const sms = await this.smsModel.create({
           device: device._id,
           smsBatch: smsBatch._id,
           message: message,
           type: SMSType.SENT,
- recipient,
+          recipient,
           requestedAt: new Date(),
           status: 'pending',
           metadata: simNumber ? { simNumber } : undefined,
@@ -581,7 +582,6 @@ export class GatewayService {
     this.webhookService
       .deliverNotification({
         sms,
-        user: device.user,
         event: WebhookEvent.MESSAGE_RECEIVED,
       })
       .catch((e) => {
@@ -712,10 +712,12 @@ export class GatewayService {
     }
   }
 
-  async updateSMSStatus(deviceId: string, dto: UpdateSMSStatusDTO): Promise<any> {
+  async updateSMSStatus(
+    deviceId: string,
+    dto: UpdateSMSStatusDTO,
+  ): Promise<any> {
+    const device = await this.deviceModel.findById(deviceId)
 
-    const device = await this.deviceModel.findById(deviceId);
-    
     if (!device) {
       throw new HttpException(
         {
@@ -723,11 +725,11 @@ export class GatewayService {
           error: 'Device not found',
         },
         HttpStatus.NOT_FOUND,
-      );
+      )
     }
-    
-    const sms = await this.smsModel.findById(dto.smsId);
-    
+
+    const sms = await this.smsModel.findById(dto.smsId)
+
     if (!sms) {
       throw new HttpException(
         {
@@ -735,9 +737,9 @@ export class GatewayService {
           error: 'SMS not found',
         },
         HttpStatus.NOT_FOUND,
-      );
+      )
     }
-    
+
     // Verify the SMS belongs to this device
     if (sms.device.toString() !== deviceId) {
       throw new HttpException(
@@ -746,89 +748,93 @@ export class GatewayService {
           error: 'SMS does not belong to this device',
         },
         HttpStatus.FORBIDDEN,
-      );
+      )
     }
-    
+
     // Normalize status to lowercase for comparison
-    const normalizedStatus = dto.status.toLowerCase();
-    
+    const normalizedStatus = dto.status.toLowerCase()
+
     const updateData: any = {
       status: normalizedStatus, // Store normalized status
-    };
-    
+    }
+
     // Update timestamps based on status
     if (normalizedStatus === 'sent' && dto.sentAtInMillis) {
-      updateData.sentAt = new Date(dto.sentAtInMillis);
+      updateData.sentAt = new Date(dto.sentAtInMillis)
     } else if (normalizedStatus === 'delivered' && dto.deliveredAtInMillis) {
-      updateData.deliveredAt = new Date(dto.deliveredAtInMillis);
+      updateData.deliveredAt = new Date(dto.deliveredAtInMillis)
     } else if (normalizedStatus === 'failed' && dto.failedAtInMillis) {
-      updateData.failedAt = new Date(dto.failedAtInMillis);
-      updateData.errorCode = dto.errorCode;
-      updateData.errorMessage = dto.errorMessage || 'Unknown error';
+      updateData.failedAt = new Date(dto.failedAtInMillis)
+      updateData.errorCode = dto.errorCode
+      updateData.errorMessage = dto.errorMessage || 'Unknown error'
     }
-    
+
     // Update the SMS
-const updatedSms = await this.smsModel.findByIdAndUpdate(
-  dto.smsId,
-  { $set: updateData },
-  { new: true } 
-);
-    
+    const updatedSms = await this.smsModel.findByIdAndUpdate(
+      dto.smsId,
+      { $set: updateData },
+      { new: true },
+    )
+
     // Check if all SMS in batch have the same status, then update batch status
     if (dto.smsBatchId) {
-      const smsBatch = await this.smsBatchModel.findById(dto.smsBatchId);
+      const smsBatch = await this.smsBatchModel.findById(dto.smsBatchId)
       if (smsBatch) {
-        const allSmsInBatch = await this.smsModel.find({ smsBatch: dto.smsBatchId });
-        
+        const allSmsInBatch = await this.smsModel.find({
+          smsBatch: dto.smsBatchId,
+        })
+
         // Check if all SMS in batch have the same status (case insensitive)
-        const allHaveSameStatus = allSmsInBatch.every(sms => sms.status.toLowerCase() === normalizedStatus);
-        
+        const allHaveSameStatus = allSmsInBatch.every(
+          (sms) => sms.status.toLowerCase() === normalizedStatus,
+        )
+
         if (allHaveSameStatus) {
-          const smsBatchStatus = normalizedStatus === 'failed' ? 'failed' : 'completed';
-          await this.smsBatchModel.findByIdAndUpdate(dto.smsBatchId, { 
-            $set: { status: smsBatchStatus } 
-          });
+          const smsBatchStatus =
+            normalizedStatus === 'failed' ? 'failed' : 'completed'
+          await this.smsBatchModel.findByIdAndUpdate(dto.smsBatchId, {
+            $set: { status: smsBatchStatus },
+          })
         }
       }
     }
-    
+
     // Trigger webhook event for SMS status update
     try {
-       let event: WebhookEvent
-       switch (normalizedStatus) {
-          case 'sent':
-            event = WebhookEvent.MESSAGE_SENT
-            break
-          case 'delivered':
-            event = WebhookEvent.MESSAGE_DELIVERED
-            break
-          case 'failed':
-            event = WebhookEvent.MESSAGE_FAILED
-            break
-          case 'received':
-            event = WebhookEvent.MESSAGE_RECEIVED
-            break
-          default:
-            event = WebhookEvent.UNKNOWN_STATE
-          }
+      let event: WebhookEvent
+      switch (normalizedStatus) {
+        case 'sent':
+          event = WebhookEvent.MESSAGE_SENT
+          break
+        case 'delivered':
+          event = WebhookEvent.MESSAGE_DELIVERED
+          break
+        case 'failed':
+          event = WebhookEvent.MESSAGE_FAILED
+          break
+        case 'received':
+          event = WebhookEvent.MESSAGE_RECEIVED
+          break
+        default:
+          event = WebhookEvent.UNKNOWN_STATE
+      }
       this.webhookService.deliverNotification({
         sms: updatedSms,
-        user: device.user,
         event,
-      });
+      })
     } catch (error) {
-      console.error('Failed to trigger webhook event:', error);
+      console.error('Failed to trigger webhook event:', error)
     }
-    
+
     return {
       success: true,
       message: 'SMS status updated successfully',
-    };
+    }
   }
 
-  async getStatsForUser(user: User) {
-    const devices = await this.deviceModel.find({ user: user._id })
-    const apiKeys = await this.authService.getUserApiKeys(user)
+  async getStats() {
+    const devices = await this.deviceModel.find({})
+    const apiKeys = await this.authService.getApiKeys()
 
     const totalSentSMSCount = devices.reduce((acc, device) => {
       return acc + (device.sentSMSCount || 0)
@@ -866,8 +872,7 @@ const updatedSms = await this.smsModel.findByIdAndUpdate(
   }
 
   async getSMSById(smsId: string): Promise<any> {
-
-    const sms = await this.smsModel.findById(smsId);
+    const sms = await this.smsModel.findById(smsId)
 
     if (!sms) {
       throw new HttpException(
@@ -876,15 +881,14 @@ const updatedSms = await this.smsModel.findByIdAndUpdate(
           error: 'SMS not found',
         },
         HttpStatus.NOT_FOUND,
-      );
+      )
     }
 
-    return sms;
+    return sms
   }
 
   async getSmsBatchById(smsBatchId: string): Promise<any> {
-
-    const smsBatch = await this.smsBatchModel.findById(smsBatchId);
+    const smsBatch = await this.smsBatchModel.findById(smsBatchId)
 
     if (!smsBatch) {
       throw new HttpException(
@@ -893,19 +897,19 @@ const updatedSms = await this.smsModel.findByIdAndUpdate(
           error: 'SMS batch not found',
         },
         HttpStatus.NOT_FOUND,
-      );
+      )
     }
 
     // Find all SMS messages that belong to this batch
-    const smsMessages = await this.smsModel.find({ 
+    const smsMessages = await this.smsModel.find({
       smsBatch: new Types.ObjectId(smsBatchId),
-      device: smsBatch.device
-    });
+      device: smsBatch.device,
+    })
 
     // Return both the batch and its SMS messages
     return {
       batch: smsBatch,
-      messages: smsMessages
-    };
+      messages: smsMessages,
+    }
   }
 }

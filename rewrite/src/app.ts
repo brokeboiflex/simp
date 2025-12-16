@@ -1,28 +1,25 @@
-import express from 'express'
-import cors from 'cors'
-import { apiKeyAuth } from './middleware/api-key-auth'
-import { errorHandler } from './middleware/error-handler'
-import { gatewayRouter } from './routes/gateway'
-import { webhooksRouter } from './routes/webhooks'
-import { apiKeysRouter } from './routes/api-keys'
+import express from "express";
+import cors from "cors";
+import { serverSecretAuth } from "./middleware/server-secret-auth";
+
+import { gatewayRouter } from "./routes/gateway";
+import { webhooksRouter } from "./routes/webhooks";
 
 export function createApp() {
-  const app = express()
+  const app = express();
 
-  app.use(express.json({ limit: '2mb' }))
-  app.use(cors())
+  app.use(express.json({ limit: "2mb" }));
+  app.use(cors());
 
-  app.get(['/health', '/healthcheck'], (_req, res) => res.json({ ok: true }))
+  app.get(["/health", "/healthcheck"], (_req, res) => res.json({ ok: true }));
 
-  const api = express.Router()
-  api.use(apiKeyAuth)
+  const api = express.Router();
+  api.use(serverSecretAuth);
 
-  api.use('/gateway', gatewayRouter)
-  api.use('/webhooks', webhooksRouter)
-  api.use('/api-keys', apiKeysRouter)
+  api.use("/gateway", gatewayRouter);
+  api.use("/webhooks", webhooksRouter);
 
-  app.use('/api/v1', api)
+  app.use("/api/v1", api);
 
-  app.use(errorHandler)
-  return app
+  return app;
 }

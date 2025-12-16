@@ -4,7 +4,6 @@ import { Device, DeviceSchema } from './schemas/device.schema'
 import { GatewayController } from './gateway.controller'
 import { GatewayService } from './gateway.service'
 import { AuthModule } from '../auth/auth.module'
-import { UsersModule } from '../users/users.module'
 import { SMS, SMSSchema } from './schemas/sms.schema'
 import { SMSBatch, SMSBatchSchema } from './schemas/sms-batch.schema'
 import { WebhookModule } from 'src/webhook/webhook.module'
@@ -43,12 +42,16 @@ import { SmsStatusUpdateTask } from './tasks/sms-status-update.task'
       },
     }),
     AuthModule,
-    UsersModule,
     WebhookModule,
     ConfigModule,
   ],
   controllers: [GatewayController],
-  providers: [GatewayService, SmsQueueService, SmsQueueProcessor, SmsStatusUpdateTask],
+  providers: [
+    GatewayService,
+    SmsQueueService,
+    SmsQueueProcessor,
+    SmsStatusUpdateTask,
+  ],
   exports: [MongooseModule, GatewayService, SmsQueueService],
 })
 export class GatewayModule {}

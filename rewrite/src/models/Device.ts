@@ -2,7 +2,7 @@ import mongoose, { type InferSchemaType } from 'mongoose'
 
 const deviceSchema = new mongoose.Schema(
   {
-    user: { type: mongoose.Schema.Types.ObjectId, required: true },
+    user: { type: mongoose.Schema.Types.ObjectId },
     enabled: { type: Boolean, default: false },
     fcmToken: { type: String },
     brand: { type: String },
@@ -29,4 +29,3 @@ export type DeviceDocument = mongoose.HydratedDocument<Device>
 export const DeviceModel =
   (mongoose.models.Device as mongoose.Model<Device>) ||
   mongoose.model<Device>('Device', deviceSchema)
-

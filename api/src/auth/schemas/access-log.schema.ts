@@ -1,6 +1,5 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose'
 import { Document, Types } from 'mongoose'
-import { User } from '../../users/schemas/user.schema'
 import { ApiKey } from './api-key.schema'
 
 export type AccessLogDocument = AccessLog & Document
@@ -11,9 +10,6 @@ export class AccessLog {
 
   @Prop({ type: Types.ObjectId, ref: ApiKey.name })
   apiKey: ApiKey | Types.ObjectId
-
-  @Prop({ type: Types.ObjectId, ref: User.name })
-  user: User | Types.ObjectId
 
   @Prop({ type: String })
   url: string

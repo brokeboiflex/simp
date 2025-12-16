@@ -14,8 +14,11 @@ import { HttpException, HttpStatus } from '@nestjs/common'
 import * as firebaseAdmin from 'firebase-admin'
 import { SMSType } from './sms-type.enum'
 import { WebhookEvent } from '../webhook/webhook-event.enum'
-import { RegisterDeviceInputDTO, SendBulkSMSInputDTO, SendSMSInputDTO } from './gateway.dto'
-import { User } from '../users/schemas/user.schema'
+import {
+  RegisterDeviceInputDTO,
+  SendBulkSMSInputDTO,
+  SendSMSInputDTO,
+} from './gateway.dto'
 import { BatchResponse } from 'firebase-admin/messaging'
 
 // Mock firebase-admin
@@ -59,6 +62,7 @@ describe('GatewayService', () => {
 
   const mockAuthService = {
     getUserApiKeys: jest.fn(),
+    getApiKeys: jest.fn(),
   }
 
   const mockWebhookService = {
@@ -119,16 +123,6 @@ describe('GatewayService', () => {
   })
 
   describe('registerDevice', () => {
-    const mockUser = { 
-      _id: 'user123', 
-      name: 'Test User', 
-      email: 'test@example.com',
-      password: 'password',
-      role: 'user',
-      createdAt: new Date(),
-      updatedAt: new Date()
-    } as unknown as User;
-    
     const mockDeviceInput: RegisterDeviceInputDTO = {
       model: 'Pixel 6',
       buildId: 'build123',
@@ -138,7 +132,6 @@ describe('GatewayService', () => {
     const mockDevice = {
       _id: 'device123',
       ...mockDeviceInput,
-      user: mockUser._id,
       // TODO: add more tests for different app version codes
       appVersionCode: 11,
     }
@@ -153,70 +146,57 @@ describe('GatewayService', () => {
       // The implementation internally uses the _id from the found device to update it
       // So we need to avoid the internal call to updateDevice which is failing in the test
       // by mocking the service method directly and restoring it after the test
-      const originalUpdateDevice = service.updateDevice;
+      const originalUpdateDevice = service.updateDevice
       service.updateDevice = jest.fn().mockResolvedValue({
         ...mockDevice,
         fcmToken: 'updatedToken',
-      });
+      })
 
-      const result = await service.registerDevice(mockDeviceInput, mockUser)
+      const result = await service.registerDevice(mockDeviceInput)
 
       expect(mockDeviceModel.findOne).toHaveBeenCalledWith({
-        user: mockUser._id,
         model: mockDeviceInput.model,
         buildId: mockDeviceInput.buildId,
       })
       expect(service.updateDevice).toHaveBeenCalledWith(
         mockDevice._id.toString(),
-        { ...mockDeviceInput, enabled: true }
+        { ...mockDeviceInput, enabled: true },
       )
       expect(result).toBeDefined()
-      
+
       // Restore the original method
-      service.updateDevice = originalUpdateDevice;
+      service.updateDevice = originalUpdateDevice
     })
 
     it('should create a new device if it does not exist', async () => {
       mockDeviceModel.findOne.mockResolvedValue(null)
       mockDeviceModel.create.mockResolvedValue(mockDevice)
 
-      const result = await service.registerDevice(mockDeviceInput, mockUser)
+      const result = await service.registerDevice(mockDeviceInput)
 
       expect(mockDeviceModel.findOne).toHaveBeenCalledWith({
-        user: mockUser._id,
         model: mockDeviceInput.model,
         buildId: mockDeviceInput.buildId,
       })
       expect(mockDeviceModel.create).toHaveBeenCalledWith({
         ...mockDeviceInput,
-        user: mockUser,
       })
       expect(result).toBeDefined()
     })
   })
 
-  describe('getDevicesForUser', () => {
-    const mockUser = { 
-      _id: 'user123', 
-      name: 'Test User', 
-      email: 'test@example.com',
-      password: 'password',
-      role: 'user',
-      createdAt: new Date(),
-      updatedAt: new Date()
-    } as unknown as User;
-    
+  describe('getDevices', () => {
     const mockDevices = [
       { _id: 'device1', model: 'Pixel 6' },
       { _id: 'device2', model: 'iPhone 13' },
     ]
 
-    it('should return all devices for a user', async () => {
+    it('should return all devices', async () => {
       mockDeviceModel.find.mockResolvedValue(mockDevices)
 
-      const result = await service.getDevicesForUser(mockUser)
+      const result = await service.getDevices()
 
-      expect(mockDeviceModel.find).toHaveBeenCalledWith({ user: mockUser._id })
+      expect(mockDeviceModel.find).toHaveBeenCalledWith({})
       expect(result).toEqual(mockDevices)
     })
   })
@@ -345,9 +325,11 @@ describe('GatewayService', () => {
         exec: jest.fn().mockResolvedValue(true),
       }))
       mockSmsQueueService.isQueueEnabled.mockReturnValue(false)
-      
+
       // Fix the mock
-      jest.spyOn(firebaseAdmin.messaging(), 'sendEach').mockResolvedValue(mockFcmResponse)
+      jest
+        .spyOn(firebaseAdmin.messaging(), 'sendEach')
+        .mockResolvedValue(mockFcmResponse)
     })
 
     it('should send SMS successfully', async () => {
@@ -377,15 +359,19 @@ describe('GatewayService', () => {
         enabled: false,
       })
 
-      await expect(
-        service.sendSMS(mockDeviceId, mockSmsInput),
-      ).rejects.toThrow(HttpException)
+      await expect(service.sendSMS(mockDeviceId, mockSmsInput)).rejects.toThrow(
+        HttpException,
+      )
       expect(mockDeviceModel.findById).toHaveBeenCalledWith(mockDeviceId)
     })
 
     it('should throw error if message is blank', async () => {
       await expect(
-        service.sendSMS(mockDeviceId, { ...mockSmsInput, message: '', smsBody: '' }),
+        service.sendSMS(mockDeviceId, {
+          ...mockSmsInput,
+          message: '',
+          smsBody: '',
+        }),
       ).rejects.toThrow(HttpException)
     })
 
@@ -409,12 +395,14 @@ describe('GatewayService', () => {
 
     it('should handle queue error properly', async () => {
       mockSmsQueueService.isQueueEnabled.mockReturnValue(true)
-      mockSmsQueueService.addSendSmsJob.mockRejectedValue(new Error('Queue error'))
+      mockSmsQueueService.addSendSmsJob.mockRejectedValue(
+        new Error('Queue error'),
+      )
 
-      await expect(
-        service.sendSMS(mockDeviceId, mockSmsInput),
-      ).rejects.toThrow(HttpException)
-      
+      await expect(service.sendSMS(mockDeviceId, mockSmsInput)).rejects.toThrow(
+        HttpException,
+      )
+
       expect(mockSmsBatchModel.findByIdAndUpdate).toHaveBeenCalled()
       expect(mockSmsModel.updateMany).toHaveBeenCalled()
     })
@@ -477,9 +465,11 @@ describe('GatewayService', () => {
         exec: jest.fn().mockResolvedValue(true),
       }))
       mockSmsQueueService.isQueueEnabled.mockReturnValue(false)
-      
+
       // Fix the mock
-      jest.spyOn(firebaseAdmin.messaging(), 'sendEach').mockResolvedValue(mockFcmResponse)
+      jest
+        .spyOn(firebaseAdmin.messaging(), 'sendEach')
+        .mockResolvedValue(mockFcmResponse)
     })
 
     it('should send bulk SMS successfully', async () => {
@@ -509,7 +499,6 @@ describe('GatewayService', () => {
     const mockDeviceId = 'device123'
     const mockDevice = {
       _id: mockDeviceId,
-      user: 'user123',
     }
     const mockReceivedSmsData = {
       message: 'Hello from test',
@@ -540,7 +529,6 @@ describe('GatewayService', () => {
       expect(mockDeviceModel.findByIdAndUpdate).toHaveBeenCalled()
       expect(mockWebhookService.deliverNotification).toHaveBeenCalledWith({
         sms: mockSms,
-        user: mockDevice.user,
         event: WebhookEvent.MESSAGE_RECEIVED,
       })
       expect(result).toEqual(mockSms)
@@ -556,7 +544,10 @@ describe('GatewayService', () => {
 
     it('should throw error if SMS data is invalid', async () => {
       await expect(
-        service.receiveSMS(mockDeviceId, { ...mockReceivedSmsData, message: '' }),
+        service.receiveSMS(mockDeviceId, {
+          ...mockReceivedSmsData,
+          message: '',
+        }),
       ).rejects.toThrow(HttpException)
     })
   })
@@ -725,17 +716,7 @@ describe('GatewayService', () => {
     })
   })
 
-  describe('getStatsForUser', () => {
-    const mockUser = { 
-      _id: 'user123', 
-      name: 'Test User', 
-      email: 'test@example.com',
-      password: 'password',
-      role: 'user',
-      createdAt: new Date(),
-      updatedAt: new Date()
-    } as unknown as User;
-    
+  describe('getStats', () => {
     const mockDevices = [
       {
         _id: 'device1',
@@ -755,14 +736,14 @@ describe('GatewayService', () => {
 
     beforeEach(() => {
       mockDeviceModel.find.mockResolvedValue(mockDevices)
-      mockAuthService.getUserApiKeys.mockResolvedValue(mockApiKeys)
+      mockAuthService.getApiKeys.mockResolvedValue(mockApiKeys)
     })
 
-    it('should return stats for user', async () => {
-      const result = await service.getStatsForUser(mockUser)
+    it('should return stats', async () => {
+      const result = await service.getStats()
 
-      expect(mockDeviceModel.find).toHaveBeenCalledWith({ user: mockUser._id })
-      expect(mockAuthService.getUserApiKeys).toHaveBeenCalledWith(mockUser)
+      expect(mockDeviceModel.find).toHaveBeenCalledWith({})
+      expect(mockAuthService.getApiKeys).toHaveBeenCalled()
       expect(result).toEqual({
         totalSentSMSCount: 30,
         totalReceivedSMSCount: 20,

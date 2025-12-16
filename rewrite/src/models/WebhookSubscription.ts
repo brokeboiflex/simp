@@ -3,7 +3,7 @@ import { WebhookEvent } from '../webhook/webhook-event'
 
 const webhookSubscriptionSchema = new mongoose.Schema(
   {
-    user: { type: mongoose.Schema.Types.ObjectId, required: true },
+    user: { type: mongoose.Schema.Types.ObjectId },
     isActive: { type: Boolean, default: true },
     events: { type: [String], default: [WebhookEvent.MESSAGE_RECEIVED] },
     deliveryUrl: { type: String, required: true },
@@ -29,4 +29,3 @@ export type WebhookSubscriptionDocument = mongoose.HydratedDocument<WebhookSubsc
 export const WebhookSubscriptionModel =
   (mongoose.models.WebhookSubscription as mongoose.Model<WebhookSubscription>) ||
   mongoose.model<WebhookSubscription>('WebhookSubscription', webhookSubscriptionSchema)
-

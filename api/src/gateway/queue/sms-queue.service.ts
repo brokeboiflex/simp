@@ -41,7 +41,7 @@ export class SmsQueueService {
       batches.push(fcmMessages.slice(i, i + this.maxSmsBatchSize))
     }
 
-    let delayMultiplier = 1;
+    let delayMultiplier = 1
     for (const batch of batches) {
       await this.smsQueue.add(
         'send-sms',

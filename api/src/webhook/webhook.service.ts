@@ -27,11 +27,8 @@ export class WebhookService {
     private webhookNotificationModel: Model<WebhookNotificationDocument>,
   ) {}
 
-  async findOne({ user, webhookId }) {
-    const webhook = await this.webhookSubscriptionModel.findOne({
-      _id: webhookId,
-      user: user._id,
-    })
+  async findOne({ webhookId }) {
+    const webhook = await this.webhookSubscriptionModel.findById(webhookId)
 
     if (!webhook) {
       throw new HttpException('Subscription not found', HttpStatus.NOT_FOUND)
@@ -39,11 +36,10 @@ export class WebhookService {
     return webhook
   }
 
-  async findWebhooksForUser({ user }) {
-    return await this.webhookSubscriptionModel.find({ user: user._id })
+  async findWebhooks() {
+    return await this.webhookSubscriptionModel.find({})
   }
-  async findWebhookNotificationsForUser({
-    user,
+  async findWebhookNotifications({
     page = 1,
     limit = 10,
     eventType,
@@ -51,26 +47,13 @@ export class WebhookService {
     start,
     end,
     deviceId,
+    webhookId,
   }): Promise<{ data: any[]; meta: any }> {
-    const userWebhookSubscription = await this.webhookSubscriptionModel.findOne(
-      {
-        user: user._id,
-      },
-    )
+    const matchStage: any = {}
 
-    if (!userWebhookSubscription) {
-      return {
-        data: [],
-        meta: {
-          page: 1,
-          limit,
-          total: 0,
-          totalPages: 0,
-        },
-      }
+    if (webhookId) {
+      matchStage.webhookSubscription = new mongoose.Types.ObjectId(webhookId)
     }
-
-    const matchStage: any = { webhookSubscription: userWebhookSubscription._id }
 
     if (eventType) {
       matchStage.event = eventType
@@ -84,7 +67,6 @@ export class WebhookService {
     ) {
       matchStage.createdAt = { $gte: new Date(start), $lte: new Date(end) }
     }
-
 
     const pageNum = Math.max(1, Number.parseInt(page.toString()) || 1)
     const limitNum = Math.max(1, Number.parseInt(limit.toString()) || 10)
@@ -135,8 +117,8 @@ export class WebhookService {
                   if: {
                     $or: [
                       { $ne: ['$deliveryAttemptAbortedAt', null] },
-                      { $gte: ['$deliveryAttemptCount', 10] }
-                    ]
+                      { $gte: ['$deliveryAttemptCount', 10] },
+                    ],
                   },
                   then: 'failed',
                   else: {
@@ -146,18 +128,18 @@ export class WebhookService {
                           { $eq: ['$deliveredAt', null] },
                           { $eq: ['$deliveryAttemptAbortedAt', null] },
                           { $gt: ['$deliveryAttemptCount', 0] },
-                          { $lt: ['$deliveryAttemptCount', 10] }
-                        ]
+                          { $lt: ['$deliveryAttemptCount', 10] },
+                        ],
                       },
                       then: 'retrying',
-                      else: 'pending'
-                    }
-                  }
-                }
-              }
-            }
-          }
-        }
+                      else: 'pending',
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
       },
     ]
 
@@ -165,8 +147,8 @@ export class WebhookService {
     if (status) {
       commonPipeline.push({
         $match: {
-          computedStatus: status
-        }
+          computedStatus: status,
+        },
       })
     }
 
@@ -217,7 +199,7 @@ export class WebhookService {
       },
     }
   }
-  async create({ user, createWebhookDto }) {
+  async create({ createWebhookDto }) {
     const { events, deliveryUrl, signingSecret } = createWebhookDto
 
     // Add URL validation
@@ -233,7 +215,7 @@ export class WebhookService {
     }
 
     const existingSubscription = await this.webhookSubscriptionModel.findOne({
-      user: user._id,
+      deliveryUrl,
       events,
     })
 
@@ -253,7 +235,6 @@ export class WebhookService {
     // const encryptedSigningSecret = encrypt(signingSecret, webhookSignatureKey)
 
     const webhookSubscription = await this.webhookSubscriptionModel.create({
-      user: user._id,
       events,
       deliveryUrl,
       signingSecret,
@@ -262,11 +243,9 @@ export class WebhookService {
     return webhookSubscription
   }
 
-  async update({ user, webhookId, updateWebhookDto }) {
-    const webhookSubscription = await this.webhookSubscriptionModel.findOne({
-      _id: webhookId,
-      user: user._id,
-    })
+  async update({ webhookId, updateWebhookDto }) {
+    const webhookSubscription =
+      await this.webhookSubscriptionModel.findById(webhookId)
 
     if (!webhookSubscription) {
       throw new HttpException('Subscription not found', HttpStatus.NOT_FOUND)
@@ -306,80 +285,80 @@ export class WebhookService {
     return webhookSubscription
   }
 
-  async deliverNotification({ sms, user, event }) {
-    const webhookSubscription = await this.webhookSubscriptionModel.findOne({
-      user: user._id,
-      events: { $in: [event] },
-      isActive: true,
-    })
-
-    if (!webhookSubscription) {
-      return
-    }
+  async deliverNotification({ sms, event }) {
     if (!Object.values(WebhookEvent).includes(event)) {
       throw new HttpException('Invalid event type', HttpStatus.BAD_REQUEST)
     }
 
-      
-    let payload: Record<string, any>= {
-      smsId: sms._id,
-      message: sms.message,
-      deviceId: sms.device,
-      webhookSubscriptionId: webhookSubscription._id,
-      webhookEvent: event,
-    };
+    const webhookSubscriptions = await this.webhookSubscriptionModel.find({
+      events: { $in: [event] },
+      isActive: true,
+    })
 
-    switch (event) {
-      case WebhookEvent.MESSAGE_RECEIVED:
-        payload = {
-          ...payload,
-          sender: sms.sender,
-          receivedAt: sms.receivedAt,
-        };
-        break;
-
-      case WebhookEvent.MESSAGE_DELIVERED:
-        payload = {
-          ...payload,
-          smsBatchId: sms.smsBatch,
-          status: sms.status,
-          recipient: sms.recipient,
-          sentAt: sms.sentAt,
-          deliveredAt: sms.deliveredAt,
-        };
-        break;
-
-      case WebhookEvent.MESSAGE_SENT:
-        payload = {
-          ...payload,
-          smsBatchId: sms.smsBatch,
-          status: sms.status,
-          recipient: sms.recipient,
-          sentAt: sms.sentAt,
-        };
-        break;
-
-      case WebhookEvent.MESSAGE_FAILED:
-        payload = {
-          ...payload,
-          smsBatchId: sms.smsBatch,
-          status: sms.status,
-          recipient: sms.recipient,
-          errorCode: sms.errorCode,
-          errorMessage: sms.errorMessage,
-          failedAt: sms.failedAt,
-        };
-        break;
-
-      case WebhookEvent.UNKNOWN_STATE:
-        payload = {
-          ...payload,
-          smsBatchId: sms.smsBatch,
-          status: sms.status,
-          recipient: sms.recipient,
-        };
-        break;
+    if (webhookSubscriptions.length === 0) {
+      return
     }
+
+    for (const webhookSubscription of webhookSubscriptions) {
+      let payload: Record<string, any> = {
+        smsId: sms._id,
+        message: sms.message,
+        deviceId: sms.device,
+        webhookSubscriptionId: webhookSubscription._id,
+        webhookEvent: event,
+      }
+
+      switch (event) {
+        case WebhookEvent.MESSAGE_RECEIVED:
+          payload = {
+            ...payload,
+            sender: sms.sender,
+            receivedAt: sms.receivedAt,
+          }
+          break
+
+        case WebhookEvent.MESSAGE_DELIVERED:
+          payload = {
+            ...payload,
+            smsBatchId: sms.smsBatch,
+            status: sms.status,
+            recipient: sms.recipient,
+            sentAt: sms.sentAt,
+            deliveredAt: sms.deliveredAt,
+          }
+          break
+
+        case WebhookEvent.MESSAGE_SENT:
+          payload = {
+            ...payload,
+            smsBatchId: sms.smsBatch,
+            status: sms.status,
+            recipient: sms.recipient,
+            sentAt: sms.sentAt,
+          }
+          break
+
+        case WebhookEvent.MESSAGE_FAILED:
+          payload = {
+            ...payload,
+            smsBatchId: sms.smsBatch,
+            status: sms.status,
+            recipient: sms.recipient,
+            errorCode: sms.errorCode,
+            errorMessage: sms.errorMessage,
+            failedAt: sms.failedAt,
+          }
+          break
+
+        case WebhookEvent.UNKNOWN_STATE:
+          payload = {
+            ...payload,
+            smsBatchId: sms.smsBatch,
+            status: sms.status,
+            recipient: sms.recipient,
+          }
+          break
+      }
 
       const webhookNotification = await this.webhookNotificationModel.create({
         webhookSubscription: webhookSubscription._id,
@@ -388,7 +367,8 @@ export class WebhookService {
         sms,
       })
 
-      await this.attemptWebhookDelivery(webhookNotification)  
+      await this.attemptWebhookDelivery(webhookNotification)
+    }
   }
 
   private async attemptWebhookDelivery(

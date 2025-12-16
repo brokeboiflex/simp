@@ -7,7 +7,6 @@ import {
 import { MongooseModule } from '@nestjs/mongoose'
 import { GatewayModule } from './gateway/gateway.module'
 import { AuthModule } from './auth/auth.module'
-import { UsersModule } from './users/users.module'
 import { ThrottlerModule } from '@nestjs/throttler'
 import { APP_GUARD } from '@nestjs/core/constants'
 import { WebhookModule } from './webhook/webhook.module'
@@ -17,7 +16,6 @@ import { Request, Response, NextFunction } from 'express'
 import { ScheduleModule } from '@nestjs/schedule'
 import { ConfigModule, ConfigService } from '@nestjs/config'
 import { BullModule } from '@nestjs/bull'
-import { SupportModule } from './support/support.module'
 
 @Injectable()
 export class LoggerMiddleware implements NestMiddleware {
@@ -52,10 +50,8 @@ export class LoggerMiddleware implements NestMiddleware {
       },
     }),
     AuthModule,
-    UsersModule,
     GatewayModule,
     WebhookModule,
-    SupportModule,
   ],
   controllers: [],
   providers: [

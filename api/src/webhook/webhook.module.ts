@@ -11,7 +11,6 @@ import {
   WebhookNotificationSchema,
 } from './schemas/webhook-notification.schema'
 import { AuthModule } from 'src/auth/auth.module'
-import { UsersModule } from 'src/users/users.module'
 
 @Module({
   imports: [
@@ -26,7 +25,6 @@ import { UsersModule } from 'src/users/users.module'
       },
     ]),
     AuthModule,
-    UsersModule,
   ],
   controllers: [WebhookController],
   providers: [WebhookService],

@@ -39,10 +39,14 @@ async function bootstrap() {
     .setTitle('TextBee API Docs')
     .setDescription('TextBee - Android SMS Gateway API Docs')
     .setVersion('1.0')
-    .addBearerAuth()
     .addApiKey({
       type: 'apiKey',
       name: 'x-api-key',
+      in: 'header',
+    })
+    .addApiKey({
+      type: 'apiKey',
+      name: 'x-server-secret',
       in: 'header',
     })
     .build()

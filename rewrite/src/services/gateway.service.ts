@@ -2,7 +2,6 @@ import mongoose, { type Types } from 'mongoose'
 import { DeviceModel, type DeviceDocument } from '../models/Device'
 import { SMSBatchModel } from '../models/SMSBatch'
 import { SMSModel, type SMSDocument } from '../models/SMS'
-import { ApiKeyModel } from '../models/ApiKey'
 import { SMSType } from '../gateway/sms-type'
 import { getFirebaseMessaging } from './firebase'
 import { WebhookEvent } from '../webhook/webhook-event'
@@ -62,20 +61,22 @@ function requireValidObjectId(id: string, message: string) {
 
 async function requireDeviceForUser(params: {
   deviceId: string
-  userId: Types.ObjectId
-}): Promise<DeviceDocument> {
+}): Promise<DeviceDocument | null> {
   requireValidObjectId(params.deviceId, 'Invalid device id')
 
   const device = await DeviceModel.findById(params.deviceId)
   if (!device) {
-    throw unauthorized()
-  }
-
-  if (device.user?.toString() !== params.userId.toString()) {
-    throw unauthorized()
+    return null
   }
 
   return device
+}
+
+function assertCanAccessDevice(device: DeviceDocument, userId?: Types.ObjectId) {
+  if (!userId) return
+  if (device.user?.toString() !== userId.toString()) {
+    throw unauthorized()
+  }
 }
 
 function getRecipientsPreview(recipients: string[]): string | null {
@@ -89,8 +90,12 @@ function getRecipientsPreview(recipients: string[]): string | null {
 
 export async function registerDevice(params: {
   input: RegisterDeviceInput
-  userId: Types.ObjectId
+  userId?: Types.ObjectId
 }) {
+  if (!params.userId) {
+    return DeviceModel.create({ ...params.input })
+  }
+
   const device = await DeviceModel.findOne({
     user: params.userId,
     model: params.input.model,
@@ -110,21 +115,23 @@ export async function registerDevice(params: {
   return DeviceModel.create({ ...params.input, user: params.userId })
 }
 
-export async function getDevicesForUser(params: { userId: Types.ObjectId }) {
-  return DeviceModel.find({ user: params.userId })
+export async function getDevicesForUser(params: { userId?: Types.ObjectId }) {
+  if (params.userId) {
+    return DeviceModel.find({ user: params.userId })
+  }
+  return DeviceModel.find({})
 }
 
 export async function updateDevice(params: {
   deviceId: string
-  userId: Types.ObjectId
+  userId?: Types.ObjectId
   input: RegisterDeviceInput
 }) {
-  await requireDeviceForUser({ deviceId: params.deviceId, userId: params.userId })
-
-  const device = await DeviceModel.findById(params.deviceId)
+  const device = await requireDeviceForUser({ deviceId: params.deviceId })
   if (!device) {
     throw notFound('Device not found')
   }
+  assertCanAccessDevice(device, params.userId)
 
   const input = { ...params.input }
   if (input.enabled !== false) {
@@ -134,13 +141,12 @@ export async function updateDevice(params: {
   return DeviceModel.findByIdAndUpdate(params.deviceId, { $set: input }, { new: true })
 }
 
-export async function deleteDevice(params: { deviceId: string; userId: Types.ObjectId }) {
-  await requireDeviceForUser({ deviceId: params.deviceId, userId: params.userId })
-
-  const device = await DeviceModel.findById(params.deviceId)
+export async function deleteDevice(params: { deviceId: string; userId?: Types.ObjectId }) {
+  const device = await requireDeviceForUser({ deviceId: params.deviceId })
   if (!device) {
     throw notFound('Device not found')
   }
+  assertCanAccessDevice(device, params.userId)
 
   return {}
 }
@@ -165,10 +171,13 @@ function parseSimNumber(value: unknown): number | undefined {
 
 export async function sendSMS(params: {
   deviceId: string
-  userId: Types.ObjectId
+  userId?: Types.ObjectId
   smsData: SendSMSInput & { simNumber?: unknown }
 }) {
-  const device = await requireDeviceForUser({ deviceId: params.deviceId, userId: params.userId })
+  const device = await requireDeviceForUser({ deviceId: params.deviceId })
+  if (device) {
+    assertCanAccessDevice(device, params.userId)
+  }
 
   if (!device?.enabled) {
     throw badRequest('Device does not exist or is not enabled', {
@@ -263,10 +272,13 @@ export async function sendSMS(params: {
 
 export async function sendBulkSMS(params: {
   deviceId: string
-  userId: Types.ObjectId
+  userId?: Types.ObjectId
   body: SendBulkSMSInput
 }) {
-  const device = await requireDeviceForUser({ deviceId: params.deviceId, userId: params.userId })
+  const device = await requireDeviceForUser({ deviceId: params.deviceId })
+  if (device) {
+    assertCanAccessDevice(device, params.userId)
+  }
 
   if (!device?.enabled) {
     throw badRequest('Device does not exist or is not enabled', {
@@ -369,16 +381,16 @@ export async function sendBulkSMS(params: {
 
 export async function receiveSMS(params: {
   deviceId: string
-  userId: Types.ObjectId
+  userId?: Types.ObjectId
   dto: ReceivedSMSInput
 }) {
-  const device = await requireDeviceForUser({ deviceId: params.deviceId, userId: params.userId })
+  const device = await requireDeviceForUser({ deviceId: params.deviceId })
+  if (!device) {
+    throw badRequest('Device does not exist', { success: false, error: 'Device does not exist' })
+  }
+  assertCanAccessDevice(device, params.userId)
 
-  if (
-    (!params.dto.receivedAt && !params.dto.receivedAtInMillis) ||
-    !params.dto.sender ||
-    !params.dto.message
-  ) {
+  if ((!params.dto.receivedAt && !params.dto.receivedAtInMillis) || !params.dto.sender || !params.dto.message) {
     throw badRequest('Invalid received SMS data', {
       success: false,
       error: 'Invalid received SMS data',
@@ -404,7 +416,7 @@ export async function receiveSMS(params: {
 
   deliverNotification({
     sms,
-    userId: device.user as any,
+    userId: (device.user as any) || params.userId,
     event: WebhookEvent.MESSAGE_RECEIVED,
   }).catch(() => {})
 
@@ -413,11 +425,15 @@ export async function receiveSMS(params: {
 
 export async function getReceivedSMS(params: {
   deviceId: string
-  userId: Types.ObjectId
+  userId?: Types.ObjectId
   page: number
   limit: number
 }) {
-  const device = await requireDeviceForUser({ deviceId: params.deviceId, userId: params.userId })
+  const device = await requireDeviceForUser({ deviceId: params.deviceId })
+  if (!device) {
+    throw badRequest('Device does not exist', { success: false, error: 'Device does not exist' })
+  }
+  assertCanAccessDevice(device, params.userId)
 
   const skip = (params.page - 1) * params.limit
   const total = await SMSModel.countDocuments({ device: device._id, type: SMSType.RECEIVED })
@@ -447,12 +463,16 @@ export async function getReceivedSMS(params: {
 
 export async function getMessages(params: {
   deviceId: string
-  userId: Types.ObjectId
+  userId?: Types.ObjectId
   type: string
   page: number
   limit: number
 }) {
-  const device = await requireDeviceForUser({ deviceId: params.deviceId, userId: params.userId })
+  const device = await requireDeviceForUser({ deviceId: params.deviceId })
+  if (!device) {
+    throw badRequest('Device does not exist', { success: false, error: 'Device does not exist' })
+  }
+  assertCanAccessDevice(device, params.userId)
 
   const skip = (params.page - 1) * params.limit
 
@@ -482,10 +502,14 @@ export async function getMessages(params: {
 
 export async function updateSMSStatus(params: {
   deviceId: string
-  userId: Types.ObjectId
+  userId?: Types.ObjectId
   dto: UpdateSMSStatusInput
 }) {
-  const device = await requireDeviceForUser({ deviceId: params.deviceId, userId: params.userId })
+  const device = await requireDeviceForUser({ deviceId: params.deviceId })
+  if (!device) {
+    throw new HttpError(404, 'Device not found', { success: false, error: 'Device not found' })
+  }
+  assertCanAccessDevice(device, params.userId)
 
   const sms = await SMSModel.findById(params.dto.smsId)
   if (!sms) {
@@ -551,7 +575,7 @@ export async function updateSMSStatus(params: {
         event = WebhookEvent.UNKNOWN_STATE
     }
 
-    deliverNotification({ sms: updatedSms, userId: device.user as any, event }).catch(() => {})
+    deliverNotification({ sms: updatedSms, userId: (device.user as any) || params.userId, event }).catch(() => {})
   } catch {
     // ignore
   }
@@ -564,10 +588,14 @@ export async function updateSMSStatus(params: {
 
 export async function getSMSById(params: {
   deviceId: string
-  userId: Types.ObjectId
+  userId?: Types.ObjectId
   smsId: string
 }) {
-  await requireDeviceForUser({ deviceId: params.deviceId, userId: params.userId })
+  const device = await requireDeviceForUser({ deviceId: params.deviceId })
+  if (!device) {
+    throw new HttpError(404, 'Device not found', { success: false, error: 'Device not found' })
+  }
+  assertCanAccessDevice(device, params.userId)
 
   const sms = await SMSModel.findById(params.smsId)
   if (!sms) {
@@ -586,10 +614,14 @@ export async function getSMSById(params: {
 
 export async function getSmsBatchById(params: {
   deviceId: string
-  userId: Types.ObjectId
+  userId?: Types.ObjectId
   smsBatchId: string
 }) {
-  await requireDeviceForUser({ deviceId: params.deviceId, userId: params.userId })
+  const device = await requireDeviceForUser({ deviceId: params.deviceId })
+  if (!device) {
+    throw new HttpError(404, 'Device not found', { success: false, error: 'Device not found' })
+  }
+  assertCanAccessDevice(device, params.userId)
 
   const smsBatch = await SMSBatchModel.findById(params.smsBatchId)
   if (!smsBatch) {
@@ -614,9 +646,8 @@ export async function getSmsBatchById(params: {
   }
 }
 
-export async function getStatsForUser(params: { userId: Types.ObjectId }) {
-  const devices = await DeviceModel.find({ user: params.userId })
-  const apiKeys = await ApiKeyModel.find({ user: params.userId })
+export async function getStatsForUser(params: { userId?: Types.ObjectId }) {
+  const devices = params.userId ? await DeviceModel.find({ user: params.userId }) : await DeviceModel.find({})
 
   const totalSentSMSCount = devices.reduce((acc, device) => acc + (device.sentSMSCount || 0), 0)
   const totalReceivedSMSCount = devices.reduce(
@@ -628,6 +659,6 @@ export async function getStatsForUser(params: { userId: Types.ObjectId }) {
     totalSentSMSCount,
     totalReceivedSMSCount,
     totalDeviceCount: devices.length,
-    totalApiKeyCount: apiKeys.length,
+    totalApiKeyCount: 0,
   }
 }

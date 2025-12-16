@@ -21,6 +21,9 @@ process.on('unhandledRejection', (reason: any) => {
 
 async function main() {
   const port = Number(process.env.PORT || 3000)
+  if (!process.env.SERVER_SECRET) {
+    throw new Error('Missing env var: SERVER_SECRET')
+  }
   await connectMongo()
   initFirebase()
   await startWebhookDeliveryScheduler()

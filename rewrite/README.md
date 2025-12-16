@@ -1,9 +1,9 @@
-# Express rewrite (gateway + webhooks + api keys)
+# Express rewrite (gateway + webhooks)
 
 Runs an Express.js server compatible with the existing Android + client contracts:
 
 - Base path: `/api/v1`
-- Auth: `x-api-key: <apiKey>` header (or `?apiKey=`)
+- Auth: `x-server-secret: <secret>` (or `Authorization: Bearer <secret>`)
 - Gateway: devices + send/receive/status endpoints
 - Webhooks: subscriptions + notifications + delivery retries
 
@@ -12,23 +12,17 @@ Runs an Express.js server compatible with the existing Android + client contract
 From repo root:
 
 1. `cp rewrite/.env.example rewrite/.env` (or create it manually on Windows)
-2. Fill `MONGO_URI` (and Firebase vars if you want to send SMS via FCM)
+2. Fill `MONGO_URI` + `SERVER_SECRET` (and Firebase vars if you want to send SMS via FCM)
 3. Install + run:
-   - `pnpm -C rewrite install`
-   - `pnpm -C rewrite dev`
-
-## Create your first API key
-
-This rewrite has no user signup/login; bootstrap an API key via the script:
-
-- `pnpm -C rewrite create-api-key`
-- Or for an existing user id: `pnpm -C rewrite create-api-key -- --user <userObjectId>`
-
-The script prints `{ apiKey, apiKeyId, userId }`. Use `apiKey` for requests.
+   - `cd rewrite`
+   - `npm install`
+   - `npm run dev`
 
 ## Routes (covered)
 
-All routes are under `/api/v1` and require API key auth.
+All routes are under `/api/v1` and require the server secret header.
+
+Optional: add `x-user-id: <userObjectId>` (or `?userId=<userObjectId>`) to scope list/stats and enforce device ownership.
 
 - `GET /gateway/stats`
 - `POST /gateway/devices`
@@ -51,9 +45,3 @@ Webhooks:
 - `GET /webhooks/:webhookId`
 - `POST /webhooks`
 - `PATCH /webhooks/:webhookId`
-
-API keys (requires an API key already):
-
-- `GET /api-keys`
-- `POST /api-keys`
-

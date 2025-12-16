@@ -1,6 +1,5 @@
 import { Prop, Schema, SchemaFactory } from '@nestjs/mongoose'
 import { Document, Types } from 'mongoose'
-import { User } from '../../users/schemas/user.schema'
 
 export type ApiKeyDocument = ApiKey & Document
 
@@ -13,12 +12,9 @@ export class ApiKey {
 
   @Prop({ type: String, default: 'API Key' })
   name: string
-  
+
   @Prop({ type: String })
   hashedApiKey: string
-
-  @Prop({ type: Types.ObjectId, ref: User.name })
-  user: User | Types.ObjectId
 
   @Prop({ type: Number, default: 0 })
   usageCount: number

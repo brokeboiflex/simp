@@ -1,6 +1,5 @@
 import { Router } from 'express'
 import { asyncHandler } from '../utils/async-handler'
-import { unauthorized } from '../utils/http-error'
 import {
   createWebhook,
   findWebhookById,
@@ -14,7 +13,6 @@ export const webhooksRouter = Router()
 webhooksRouter.get(
   '/',
   asyncHandler(async (req, res) => {
-    if (!req.userId) throw unauthorized()
     const data = await findWebhooksForUser({ userId: req.userId })
     return res.json({ data })
   }),
@@ -23,7 +21,6 @@ webhooksRouter.get(
 webhooksRouter.get(
   '/notifications',
   asyncHandler(async (req, res) => {
-    if (!req.userId) throw unauthorized()
     const data = await findWebhookNotificationsForUser({
       userId: req.userId,
       page: req.query.page ? Number(req.query.page) : undefined,
@@ -41,7 +38,6 @@ webhooksRouter.get(
 webhooksRouter.get(
   '/:webhookId',
   asyncHandler(async (req, res) => {
-    if (!req.userId) throw unauthorized()
     const data = await findWebhookById({ userId: req.userId, webhookId: req.params.webhookId })
     return res.json({ data })
   }),
@@ -50,7 +46,6 @@ webhooksRouter.get(
 webhooksRouter.post(
   '/',
   asyncHandler(async (req, res) => {
-    if (!req.userId) throw unauthorized()
     const data = await createWebhook({ userId: req.userId, input: req.body })
     return res.status(201).json({ data })
   }),
@@ -59,7 +54,6 @@ webhooksRouter.post(
 webhooksRouter.patch(
   '/:webhookId',
   asyncHandler(async (req, res) => {
-    if (!req.userId) throw unauthorized()
     const data = await updateWebhook({
       userId: req.userId,
       webhookId: req.params.webhookId,
@@ -68,4 +62,3 @@ webhooksRouter.patch(
     return res.json({ data })
   }),
 )
-

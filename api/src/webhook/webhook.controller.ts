@@ -1,6 +1,5 @@
 import {
   Body,
-  Request,
   Param,
   Post,
   Patch,
@@ -10,28 +9,24 @@ import {
   Query,
 } from '@nestjs/common'
 import { WebhookService } from './webhook.service'
-import { ApiBearerAuth, ApiTags } from '@nestjs/swagger'
+import { ApiTags } from '@nestjs/swagger'
 import { CreateWebhookDto, UpdateWebhookDto } from './webhook.dto'
 import { AuthGuard } from 'src/auth/guards/auth.guard'
+import { RequireServerSecretGuard } from 'src/auth/guards/require-server-secret.guard'
 
 @ApiTags('webhooks')
-@ApiBearerAuth()
 @Controller('webhooks')
+@UseGuards(AuthGuard, RequireServerSecretGuard)
 export class WebhookController {
   constructor(private readonly webhookService: WebhookService) {}
 
   @Get()
-  @UseGuards(AuthGuard)
-  async getWebhooks(@Request() req) {
-    const data = await this.webhookService.findWebhooksForUser({
-      user: req.user,
-    })
+  async getWebhooks() {
+    const data = await this.webhookService.findWebhooks()
     return { data }
   }
   @Get('notifications')
-  @UseGuards(AuthGuard)
   async getWebhookNotifications(
-    @Request() req,
     @Query('page') page?: number,
     @Query('limit') limit?: number,
     @Query('status') status?: string,
@@ -39,9 +34,9 @@ export class WebhookController {
     @Query('deviceId') deviceId?: string,
     @Query('start') start?: Date,
     @Query('end') end?: Date,
+    @Query('webhookId') webhookId?: string,
   ) {
-    const data = await this.webhookService.findWebhookNotificationsForUser({
-      user: req.user,
+    const data = await this.webhookService.findWebhookNotifications({
       page,
       limit,
       eventType,
@@ -49,41 +44,32 @@ export class WebhookController {
       start,
       end,
       deviceId,
+      webhookId,
     })
     return { data }
   }
   @Get(':webhookId')
-  @UseGuards(AuthGuard)
-  async getWebhook(@Request() req, @Param('webhookId') webhookId: string) {
+  async getWebhook(@Param('webhookId') webhookId: string) {
     const data = await this.webhookService.findOne({
-      user: req.user,
       webhookId,
     })
     return { data }
   }
 
   @Post()
-  @UseGuards(AuthGuard)
-  async createWebhook(
-    @Request() req,
-    @Body() createWebhookDto: CreateWebhookDto,
-  ) {
+  async createWebhook(@Body() createWebhookDto: CreateWebhookDto) {
     const data = await this.webhookService.create({
-      user: req.user,
       createWebhookDto,
     })
     return { data }
   }
 
   @Patch(':webhookId')
-  @UseGuards(AuthGuard)
   async updateWebhook(
-    @Request() req,
     @Param('webhookId') webhookId: string,
     @Body() updateWebhookDto: UpdateWebhookDto,
   ) {
     const data = await this.webhookService.update({
-      user: req.user,
       webhookId,
       updateWebhookDto,
     })
