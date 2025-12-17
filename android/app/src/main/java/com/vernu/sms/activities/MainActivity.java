@@ -145,6 +145,7 @@ public class MainActivity extends AppCompatActivity {
 
             RegisterDeviceInputDTO registerDeviceInput = new RegisterDeviceInputDTO();
             registerDeviceInput.setEnabled(isCheked);
+            registerDeviceInput.setSimCardCount(TextBeeUtils.getSimCardCount(mContext));
             registerDeviceInput.setAppVersionCode(BuildConfig.VERSION_CODE);
             registerDeviceInput.setAppVersionName(BuildConfig.VERSION_NAME);
 
@@ -352,7 +353,7 @@ public class MainActivity extends AppCompatActivity {
                     if (!task.isSuccessful()) {
                         Snackbar.make(view, "Failed to obtain FCM Token :(", Snackbar.LENGTH_LONG).show();
                         registerDeviceBtn.setEnabled(true);
-                        registerDeviceBtn.setText("Update");
+                        registerDeviceBtn.setText("Zaktualizuj");
                         return;
                     }
                     String token = task.getResult();
@@ -361,6 +362,7 @@ public class MainActivity extends AppCompatActivity {
                     RegisterDeviceInputDTO registerDeviceInput = new RegisterDeviceInputDTO();
                     registerDeviceInput.setEnabled(true);
                     registerDeviceInput.setFcmToken(token);
+                    registerDeviceInput.setSimCardCount(TextBeeUtils.getSimCardCount(mContext));
                     registerDeviceInput.setBrand(Build.BRAND);
                     registerDeviceInput.setManufacturer(Build.MANUFACTURER);
                     registerDeviceInput.setModel(Build.MODEL);
@@ -481,6 +483,7 @@ public class MainActivity extends AppCompatActivity {
                     RegisterDeviceInputDTO updateDeviceInput = new RegisterDeviceInputDTO();
                     updateDeviceInput.setEnabled(true);
                     updateDeviceInput.setFcmToken(token);
+                    updateDeviceInput.setSimCardCount(TextBeeUtils.getSimCardCount(mContext));
                     updateDeviceInput.setBrand(Build.BRAND);
                     updateDeviceInput.setManufacturer(Build.MANUFACTURER);
                     updateDeviceInput.setModel(Build.MODEL);

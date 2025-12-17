@@ -7,6 +7,7 @@ import android.content.pm.PackageManager;
 import android.os.Build;
 import android.telephony.SubscriptionInfo;
 import android.telephony.SubscriptionManager;
+import android.telephony.TelephonyManager;
 import android.util.Log;
 
 import androidx.core.app.ActivityCompat;
@@ -34,8 +35,34 @@ public class TextBeeUtils {
         }
 
         SubscriptionManager subscriptionManager = SubscriptionManager.from(context);
-        return subscriptionManager.getActiveSubscriptionInfoList();
+        List<SubscriptionInfo> subscriptions = subscriptionManager.getActiveSubscriptionInfoList();
+        return subscriptions != null ? subscriptions : new ArrayList<>();
 
+    }
+
+    /**
+     * Best-effort SIM count for this device.
+     * - If READ_PHONE_STATE is granted, counts active subscriptions (inserted/eSIM profiles).
+     * - Otherwise falls back to TelephonyManager phone count (SIM slots).
+     */
+    public static int getSimCardCount(Context context) {
+        try {
+            if (isPermissionGranted(context, Manifest.permission.READ_PHONE_STATE)) {
+                return getAvailableSimSlots(context).size();
+            }
+
+            TelephonyManager telephonyManager =
+                    (TelephonyManager) context.getSystemService(Context.TELEPHONY_SERVICE);
+            if (telephonyManager == null) {
+                return 1;
+            }
+
+            int phoneCount = telephonyManager.getPhoneCount();
+            return phoneCount > 0 ? phoneCount : 1;
+        } catch (Exception e) {
+            Log.w(TAG, "Error getting SIM card count: " + e.getMessage());
+            return 1;
+        }
     }
 
     public static void startStickyNotificationService(Context context) {

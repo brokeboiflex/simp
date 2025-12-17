@@ -3,6 +3,7 @@ package com.vernu.sms.dtos;
 public class RegisterDeviceInputDTO {
     private String fcmToken;
     private Boolean enabled;
+    private Integer simCardCount;
     private String brand;
     private String manufacturer;
     private String model;
@@ -34,6 +35,14 @@ public class RegisterDeviceInputDTO {
 
     public void setEnabled(Boolean enabled) {
         this.enabled = enabled;
+    }
+
+    public Integer getSimCardCount() {
+        return simCardCount;
+    }
+
+    public void setSimCardCount(Integer simCardCount) {
+        this.simCardCount = simCardCount;
     }
 
     public String getBrand() {
