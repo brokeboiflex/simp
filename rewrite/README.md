@@ -12,8 +12,9 @@ Runs an Express.js server compatible with the existing Android + client contract
 From repo root:
 
 1. `cp rewrite/.env.example rewrite/.env` (or create it manually on Windows)
-2. Fill `MONGO_URI` + `SERVER_SECRET` (and Firebase vars if you want to send SMS via FCM)
-3. Install + run:
+2. Create the tables in Supabase by running `rewrite/supabase.sql` in the Supabase SQL editor
+3. Fill `DATABASE_URL` + `SERVER_SECRET` (and Firebase vars if you want to send SMS via FCM)
+4. Install + run:
    - `cd rewrite`
    - `npm install`
    - `npm run dev`
@@ -22,7 +23,7 @@ From repo root:
 
 All routes are under `/api/v1` and require the server secret header.
 
-Optional: add `x-user-id: <userObjectId>` (or `?userId=<userObjectId>`) to scope list/stats and enforce device ownership.
+Optional: add `x-user-id: <userId>` (or `?userId=<userId>`) to scope list/stats and enforce device ownership.
 
 - `GET /gateway/stats`
 - `POST /gateway/devices`

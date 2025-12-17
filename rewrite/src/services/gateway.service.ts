@@ -1,7 +1,6 @@
-import mongoose, { type Types } from 'mongoose'
-import { DeviceModel, type DeviceDocument } from '../models/Device'
-import { SMSBatchModel } from '../models/SMSBatch'
-import { SMSModel, type SMSDocument } from '../models/SMS'
+import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm'
+import { db } from '../db'
+import { devices, sms, smsBatches } from '../db/schema'
 import { SMSType } from '../gateway/sms-type'
 import { getFirebaseMessaging } from './firebase'
 import { WebhookEvent } from '../webhook/webhook-event'
@@ -24,7 +23,7 @@ export type RegisterDeviceInput = {
 
 export type SendSMSInput = {
   message?: string
-  simNumber?: number
+  simNumber?: unknown
   recipients?: string[]
   smsBody?: string
   receivers?: string[]
@@ -53,28 +52,24 @@ export type UpdateSMSStatusInput = {
   errorMessage?: string
 }
 
-function requireValidObjectId(id: string, message: string) {
-  if (!mongoose.Types.ObjectId.isValid(id)) {
-    throw badRequest(message, { error: message })
-  }
+const uuidRegex =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
+
+function requireValidUuid(id: string, message: string) {
+  if (!uuidRegex.test(id)) throw badRequest(message, { error: message })
 }
 
 async function requireDeviceForUser(params: {
   deviceId: string
-}): Promise<DeviceDocument | null> {
-  requireValidObjectId(params.deviceId, 'Invalid device id')
-
-  const device = await DeviceModel.findById(params.deviceId)
-  if (!device) {
-    return null
-  }
-
-  return device
+}) {
+  requireValidUuid(params.deviceId, 'Invalid device id')
+  const [device] = await db.select().from(devices).where(eq(devices._id, params.deviceId)).limit(1)
+  return device ?? null
 }
 
-function assertCanAccessDevice(device: DeviceDocument, userId?: Types.ObjectId) {
+function assertCanAccessDevice(device: { user: string | null }, userId?: string) {
   if (!userId) return
-  if (device.user?.toString() !== userId.toString()) {
+  if (!device.user || device.user !== userId) {
     throw unauthorized()
   }
 }
@@ -90,41 +85,55 @@ function getRecipientsPreview(recipients: string[]): string | null {
 
 export async function registerDevice(params: {
   input: RegisterDeviceInput
-  userId?: Types.ObjectId
+  userId?: string
 }) {
   if (!params.userId) {
-    return DeviceModel.create({ ...params.input })
+    const [created] = await db
+      .insert(devices)
+      .values({ ...pickDefined(params.input), updatedAt: new Date() })
+      .returning()
+    return created
   }
 
-  const device = await DeviceModel.findOne({
-    user: params.userId,
-    model: params.input.model,
-    buildId: params.input.buildId,
-  })
+  const modelMatch = params.input.model
+    ? eq(devices.model, params.input.model)
+    : isNull(devices.model)
+  const buildIdMatch = params.input.buildId
+    ? eq(devices.buildId, params.input.buildId)
+    : isNull(devices.buildId)
+
+  const [device] = await db
+    .select()
+    .from(devices)
+    .where(and(eq(devices.user, params.userId), modelMatch, buildIdMatch))
+    .limit(1)
 
   // Keep legacy behavior: only update for old clients (<= 11)
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  if (device && (device.appVersionCode as any) <= 11) {
+  if (device && typeof device.appVersionCode === 'number' && device.appVersionCode <= 11) {
     return updateDevice({
-      deviceId: device._id.toString(),
+      deviceId: device._id,
       userId: params.userId,
       input: { ...params.input, enabled: true },
     })
   }
 
-  return DeviceModel.create({ ...params.input, user: params.userId })
+  const [created] = await db
+    .insert(devices)
+    .values({ ...pickDefined(params.input), user: params.userId, updatedAt: new Date() })
+    .returning()
+  return created
 }
 
-export async function getDevicesForUser(params: { userId?: Types.ObjectId }) {
+export async function getDevicesForUser(params: { userId?: string }) {
   if (params.userId) {
-    return DeviceModel.find({ user: params.userId })
+    return db.select().from(devices).where(eq(devices.user, params.userId)).orderBy(asc(devices.createdAt))
   }
-  return DeviceModel.find({})
+  return db.select().from(devices).orderBy(asc(devices.createdAt))
 }
 
 export async function updateDevice(params: {
   deviceId: string
-  userId?: Types.ObjectId
+  userId?: string
   input: RegisterDeviceInput
 }) {
   const device = await requireDeviceForUser({ deviceId: params.deviceId })
@@ -138,10 +147,15 @@ export async function updateDevice(params: {
     input.enabled = true
   }
 
-  return DeviceModel.findByIdAndUpdate(params.deviceId, { $set: input }, { new: true })
+  const [updated] = await db
+    .update(devices)
+    .set({ ...pickDefined(input), updatedAt: new Date() })
+    .where(eq(devices._id, params.deviceId))
+    .returning()
+  return updated
 }
 
-export async function deleteDevice(params: { deviceId: string; userId?: Types.ObjectId }) {
+export async function deleteDevice(params: { deviceId: string; userId?: string }) {
   const device = await requireDeviceForUser({ deviceId: params.deviceId })
   if (!device) {
     throw notFound('Device not found')
@@ -169,10 +183,18 @@ function parseSimNumber(value: unknown): number | undefined {
   return parsed
 }
 
+function pickDefined<T extends Record<string, unknown>>(obj: T) {
+  const out: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(obj)) {
+    if (value !== undefined) out[key] = value
+  }
+  return out as Partial<T>
+}
+
 export async function sendSMS(params: {
   deviceId: string
-  userId?: Types.ObjectId
-  smsData: SendSMSInput & { simNumber?: unknown }
+  userId?: string
+  smsData: SendSMSInput
 }) {
   const device = await requireDeviceForUser({ deviceId: params.deviceId })
   if (device) {
@@ -188,7 +210,7 @@ export async function sendSMS(params: {
 
   const message = params.smsData.message || params.smsData.smsBody
   const recipients = normalizeRecipients(params.smsData.recipients || params.smsData.receivers)
-  const simNumber = parseSimNumber((params.smsData as any).simNumber)
+  const simNumber = parseSimNumber(params.smsData.simNumber)
 
   if (!message) {
     throw badRequest('Message cannot be blank', { success: false, error: 'Message cannot be blank' })
@@ -198,18 +220,19 @@ export async function sendSMS(params: {
     throw badRequest('Invalid recipients', { success: false, error: 'Invalid recipients' })
   }
 
-  const smsBatch = await SMSBatchModel.create({
+  const [smsBatch] = await db.insert(smsBatches).values({
     device: device._id,
     message,
     recipientCount: recipients.length,
     recipientPreview: getRecipientsPreview(recipients),
     status: 'pending',
-  })
+    updatedAt: new Date(),
+  }).returning()
 
   const fcmMessages: any[] = []
 
   for (const recipient of recipients) {
-    const sms = await SMSModel.create({
+    const [createdSms] = await db.insert(sms).values({
       device: device._id,
       smsBatch: smsBatch._id,
       message,
@@ -217,11 +240,12 @@ export async function sendSMS(params: {
       recipient,
       requestedAt: new Date(),
       status: 'pending',
-      metadata: simNumber ? { simNumber } : undefined,
-    })
+      metadata: simNumber ? { simNumber } : null,
+      updatedAt: new Date(),
+    }).returning()
 
     const payload = {
-      smsId: sms._id,
+      smsId: createdSms._id,
       smsBatchId: smsBatch._id,
       message,
       simNumber,
@@ -248,19 +272,37 @@ export async function sendSMS(params: {
       })
     }
 
-    DeviceModel.findByIdAndUpdate(params.deviceId, { $inc: { sentSMSCount: response.successCount } })
-      .exec()
-      .catch(() => {})
+    try {
+      await db
+        .update(devices)
+        .set({
+          sentSMSCount: sql`${devices.sentSMSCount} + ${response.successCount}`,
+          updatedAt: new Date(),
+        })
+        .where(eq(devices._id, params.deviceId))
+    } catch {
+      // ignore
+    }
 
-    SMSBatchModel.findByIdAndUpdate(smsBatch._id, { $set: { status: 'completed' } })
-      .exec()
-      .catch(() => {})
+    try {
+      await db
+        .update(smsBatches)
+        .set({ status: 'completed', updatedAt: new Date() })
+        .where(eq(smsBatches._id, smsBatch._id))
+    } catch {
+      // ignore
+    }
 
     return response
   } catch (error: any) {
-    SMSBatchModel.findByIdAndUpdate(smsBatch._id, { $set: { status: 'failed', error: error?.message } })
-      .exec()
-      .catch(() => {})
+    try {
+      await db
+        .update(smsBatches)
+        .set({ status: 'failed', error: error?.message, updatedAt: new Date() })
+        .where(eq(smsBatches._id, smsBatch._id))
+    } catch {
+      // ignore
+    }
 
     throw badRequest('Failed to send SMS', {
       success: false,
@@ -272,7 +314,7 @@ export async function sendSMS(params: {
 
 export async function sendBulkSMS(params: {
   deviceId: string
-  userId?: Types.ObjectId
+  userId?: string
   body: SendBulkSMSInput
 }) {
   const device = await requireDeviceForUser({ deviceId: params.deviceId })
@@ -297,27 +339,28 @@ export async function sendBulkSMS(params: {
 
   const { messageTemplate, messages } = params.body
 
-  const smsBatch = await SMSBatchModel.create({
+  const [smsBatch] = await db.insert(smsBatches).values({
     device: device._id,
     message: messageTemplate,
     recipientCount: messages.map((m) => (m.recipients || []).length).reduce((a, b) => a + b, 0),
     recipientPreview: getRecipientsPreview(messages.map((m) => m.recipients || []).flat()),
     status: 'pending',
-  })
+    updatedAt: new Date(),
+  }).returning()
 
   const fcmMessages: any[] = []
 
   for (const smsData of messages) {
     const message = smsData.message
     const recipients = normalizeRecipients(smsData.recipients)
-    const simNumber = parseSimNumber((smsData as any).simNumber)
+    const simNumber = parseSimNumber(smsData.simNumber)
 
     if (!message || !recipients) {
       continue
     }
 
     for (const recipient of recipients) {
-      const sms = await SMSModel.create({
+      const [createdSms] = await db.insert(sms).values({
         device: device._id,
         smsBatch: smsBatch._id,
         message,
@@ -325,11 +368,12 @@ export async function sendBulkSMS(params: {
         recipient,
         requestedAt: new Date(),
         status: 'pending',
-        metadata: simNumber ? { simNumber } : undefined,
-      })
+        metadata: simNumber ? { simNumber } : null,
+        updatedAt: new Date(),
+      }).returning()
 
       const payload = {
-        smsId: sms._id,
+        smsId: createdSms._id,
         smsBatchId: smsBatch._id,
         message,
         simNumber,
@@ -354,17 +398,35 @@ export async function sendBulkSMS(params: {
       const response = await getFirebaseMessaging().sendEach(batch)
       fcmResponses.push(response)
 
-      DeviceModel.findByIdAndUpdate(params.deviceId, { $inc: { sentSMSCount: response.successCount } })
-        .exec()
-        .catch(() => {})
+      try {
+        await db
+          .update(devices)
+          .set({
+            sentSMSCount: sql`${devices.sentSMSCount} + ${response.successCount}`,
+            updatedAt: new Date(),
+          })
+          .where(eq(devices._id, params.deviceId))
+      } catch {
+        // ignore
+      }
 
-      SMSBatchModel.findByIdAndUpdate(smsBatch._id, { $set: { status: 'completed' } })
-        .exec()
-        .catch(() => {})
+      try {
+        await db
+          .update(smsBatches)
+          .set({ status: 'completed', updatedAt: new Date() })
+          .where(eq(smsBatches._id, smsBatch._id))
+      } catch {
+        // ignore
+      }
     } catch (error: any) {
-      SMSBatchModel.findByIdAndUpdate(smsBatch._id, { $set: { status: 'failed', error: error?.message } })
-        .exec()
-        .catch(() => {})
+      try {
+        await db
+          .update(smsBatches)
+          .set({ status: 'failed', error: error?.message, updatedAt: new Date() })
+          .where(eq(smsBatches._id, smsBatch._id))
+      } catch {
+        // ignore
+      }
     }
   }
 
@@ -381,7 +443,7 @@ export async function sendBulkSMS(params: {
 
 export async function receiveSMS(params: {
   deviceId: string
-  userId?: Types.ObjectId
+  userId?: string
   dto: ReceivedSMSInput
 }) {
   const device = await requireDeviceForUser({ deviceId: params.deviceId })
@@ -401,31 +463,37 @@ export async function receiveSMS(params: {
     ? new Date(params.dto.receivedAtInMillis)
     : params.dto.receivedAt
 
-  const sms = await SMSModel.create({
+  const [createdSms] = await db.insert(sms).values({
     device: device._id,
     message: params.dto.message,
     type: SMSType.RECEIVED,
     status: 'received',
     sender: params.dto.sender,
     receivedAt,
-  })
+    updatedAt: new Date(),
+  }).returning()
 
-  DeviceModel.findByIdAndUpdate(params.deviceId, { $inc: { receivedSMSCount: 1 } })
-    .exec()
-    .catch(() => {})
+  try {
+    await db
+      .update(devices)
+      .set({ receivedSMSCount: sql`${devices.receivedSMSCount} + 1`, updatedAt: new Date() })
+      .where(eq(devices._id, params.deviceId))
+  } catch {
+    // ignore
+  }
 
   deliverNotification({
-    sms,
-    userId: (device.user as any) || params.userId,
+    sms: createdSms,
+    userId: device.user || params.userId,
     event: WebhookEvent.MESSAGE_RECEIVED,
   }).catch(() => {})
 
-  return sms
+  return createdSms
 }
 
 export async function getReceivedSMS(params: {
   deviceId: string
-  userId?: Types.ObjectId
+  userId?: string
   page: number
   limit: number
 }) {
@@ -436,19 +504,48 @@ export async function getReceivedSMS(params: {
   assertCanAccessDevice(device, params.userId)
 
   const skip = (params.page - 1) * params.limit
-  const total = await SMSModel.countDocuments({ device: device._id, type: SMSType.RECEIVED })
+  const [countRow] = await db
+    .select({ count: sql`count(*)` })
+    .from(sms)
+    .where(and(eq(sms.device, device._id), eq(sms.type, SMSType.RECEIVED)))
 
-  const data = await SMSModel.find(
-    { device: device._id, type: SMSType.RECEIVED },
-    null,
-    {
-      sort: { receivedAt: -1 },
-      limit: params.limit,
-      skip,
-    },
-  )
-    .populate({ path: 'device', select: '_id brand model buildId enabled' })
-    .lean()
+  const total = Number(countRow?.count || 0)
+
+  const data = await db
+    .select({
+      _id: sms._id,
+      smsBatch: sms.smsBatch,
+      message: sms.message,
+      encrypted: sms.encrypted,
+      encryptedMessage: sms.encryptedMessage,
+      type: sms.type,
+      sender: sms.sender,
+      receivedAt: sms.receivedAt,
+      recipient: sms.recipient,
+      requestedAt: sms.requestedAt,
+      sentAt: sms.sentAt,
+      deliveredAt: sms.deliveredAt,
+      failedAt: sms.failedAt,
+      errorCode: sms.errorCode,
+      errorMessage: sms.errorMessage,
+      status: sms.status,
+      metadata: sms.metadata,
+      createdAt: sms.createdAt,
+      updatedAt: sms.updatedAt,
+      device: {
+        _id: devices._id,
+        brand: devices.brand,
+        model: devices.model,
+        buildId: devices.buildId,
+        enabled: devices.enabled,
+      },
+    })
+    .from(sms)
+    .leftJoin(devices, eq(sms.device, devices._id))
+    .where(and(eq(sms.device, device._id), eq(sms.type, SMSType.RECEIVED)))
+    .orderBy(desc(sms.receivedAt), desc(sms.createdAt))
+    .limit(params.limit)
+    .offset(skip)
 
   return {
     meta: {
@@ -463,7 +560,7 @@ export async function getReceivedSMS(params: {
 
 export async function getMessages(params: {
   deviceId: string
-  userId?: Types.ObjectId
+  userId?: string
   type: string
   page: number
   limit: number
@@ -476,18 +573,53 @@ export async function getMessages(params: {
 
   const skip = (params.page - 1) * params.limit
 
-  const query: any = { device: device._id }
-  if (params.type === 'sent') query.type = SMSType.SENT
-  else if (params.type === 'received') query.type = SMSType.RECEIVED
+  const typeMatch =
+    params.type === 'sent'
+      ? eq(sms.type, SMSType.SENT)
+      : params.type === 'received'
+        ? eq(sms.type, SMSType.RECEIVED)
+        : undefined
 
-  const total = await SMSModel.countDocuments(query)
-  const data = await SMSModel.find(query, null, {
-    sort: { createdAt: -1 },
-    limit: params.limit,
-    skip,
-  })
-    .populate({ path: 'device', select: '_id brand model buildId enabled' })
-    .lean()
+  const whereClause = and(eq(sms.device, device._id), ...(typeMatch ? [typeMatch] : []))
+
+  const [countRow] = await db.select({ count: sql`count(*)` }).from(sms).where(whereClause)
+  const total = Number(countRow?.count || 0)
+
+  const data = await db
+    .select({
+      _id: sms._id,
+      smsBatch: sms.smsBatch,
+      message: sms.message,
+      encrypted: sms.encrypted,
+      encryptedMessage: sms.encryptedMessage,
+      type: sms.type,
+      sender: sms.sender,
+      receivedAt: sms.receivedAt,
+      recipient: sms.recipient,
+      requestedAt: sms.requestedAt,
+      sentAt: sms.sentAt,
+      deliveredAt: sms.deliveredAt,
+      failedAt: sms.failedAt,
+      errorCode: sms.errorCode,
+      errorMessage: sms.errorMessage,
+      status: sms.status,
+      metadata: sms.metadata,
+      createdAt: sms.createdAt,
+      updatedAt: sms.updatedAt,
+      device: {
+        _id: devices._id,
+        brand: devices.brand,
+        model: devices.model,
+        buildId: devices.buildId,
+        enabled: devices.enabled,
+      },
+    })
+    .from(sms)
+    .leftJoin(devices, eq(sms.device, devices._id))
+    .where(whereClause)
+    .orderBy(desc(sms.createdAt))
+    .limit(params.limit)
+    .offset(skip)
 
   return {
     meta: {
@@ -502,7 +634,7 @@ export async function getMessages(params: {
 
 export async function updateSMSStatus(params: {
   deviceId: string
-  userId?: Types.ObjectId
+  userId?: string
   dto: UpdateSMSStatusInput
 }) {
   const device = await requireDeviceForUser({ deviceId: params.deviceId })
@@ -511,12 +643,15 @@ export async function updateSMSStatus(params: {
   }
   assertCanAccessDevice(device, params.userId)
 
-  const sms = await SMSModel.findById(params.dto.smsId)
-  if (!sms) {
+  requireValidUuid(params.dto.smsId, 'Invalid smsId')
+  if (params.dto.smsBatchId) requireValidUuid(params.dto.smsBatchId, 'Invalid smsBatchId')
+
+  const [existingSms] = await db.select().from(sms).where(eq(sms._id, params.dto.smsId)).limit(1)
+  if (!existingSms) {
     throw new HttpError(404, 'SMS not found', { success: false, error: 'SMS not found' })
   }
 
-  if (sms.device.toString() !== params.deviceId) {
+  if (existingSms.device !== params.deviceId) {
     throw new HttpError(403, 'SMS does not belong to this device', {
       success: false,
       error: 'SMS does not belong to this device',
@@ -536,22 +671,40 @@ export async function updateSMSStatus(params: {
     updateData.errorMessage = params.dto.errorMessage || 'Unknown error'
   }
 
-  const updatedSms = await SMSModel.findByIdAndUpdate(params.dto.smsId, { $set: updateData }, { new: true })
+  updateData.updatedAt = new Date()
+
+  const [updatedSms] = await db
+    .update(sms)
+    .set(updateData)
+    .where(eq(sms._id, params.dto.smsId))
+    .returning()
   if (!updatedSms) {
     throw new HttpError(404, 'SMS not found', { success: false, error: 'SMS not found' })
   }
 
   if (params.dto.smsBatchId) {
-    const smsBatch = await SMSBatchModel.findById(params.dto.smsBatchId)
-    if (smsBatch) {
-      const allSmsInBatch = await SMSModel.find({ smsBatch: params.dto.smsBatchId })
-      const allHaveSameStatus = allSmsInBatch.every(
+    const [existingBatch] = await db
+      .select({ _id: smsBatches._id })
+      .from(smsBatches)
+      .where(eq(smsBatches._id, params.dto.smsBatchId))
+      .limit(1)
+
+    if (existingBatch) {
+      const statuses = await db
+        .select({ status: sms.status })
+        .from(sms)
+        .where(eq(sms.smsBatch, params.dto.smsBatchId))
+
+      const allHaveSameStatus = statuses.every(
         (s) => (s.status || '').toString().toLowerCase() === normalizedStatus,
       )
 
       if (allHaveSameStatus) {
         const smsBatchStatus = normalizedStatus === 'failed' ? 'failed' : 'completed'
-        await SMSBatchModel.findByIdAndUpdate(params.dto.smsBatchId, { $set: { status: smsBatchStatus } })
+        await db
+          .update(smsBatches)
+          .set({ status: smsBatchStatus, updatedAt: new Date() })
+          .where(eq(smsBatches._id, params.dto.smsBatchId))
       }
     }
   }
@@ -575,7 +728,7 @@ export async function updateSMSStatus(params: {
         event = WebhookEvent.UNKNOWN_STATE
     }
 
-    deliverNotification({ sms: updatedSms, userId: (device.user as any) || params.userId, event }).catch(() => {})
+    deliverNotification({ sms: updatedSms, userId: device.user || params.userId, event }).catch(() => {})
   } catch {
     // ignore
   }
@@ -588,7 +741,7 @@ export async function updateSMSStatus(params: {
 
 export async function getSMSById(params: {
   deviceId: string
-  userId?: Types.ObjectId
+  userId?: string
   smsId: string
 }) {
   const device = await requireDeviceForUser({ deviceId: params.deviceId })
@@ -597,24 +750,26 @@ export async function getSMSById(params: {
   }
   assertCanAccessDevice(device, params.userId)
 
-  const sms = await SMSModel.findById(params.smsId)
-  if (!sms) {
+  requireValidUuid(params.smsId, 'Invalid smsId')
+
+  const [existingSms] = await db.select().from(sms).where(eq(sms._id, params.smsId)).limit(1)
+  if (!existingSms) {
     throw new HttpError(404, 'SMS not found', { success: false, error: 'SMS not found' })
   }
 
-  if (sms.device.toString() !== params.deviceId) {
+  if (existingSms.device !== params.deviceId) {
     throw new HttpError(403, 'SMS does not belong to this device', {
       success: false,
       error: 'SMS does not belong to this device',
     })
   }
 
-  return sms
+  return existingSms
 }
 
 export async function getSmsBatchById(params: {
   deviceId: string
-  userId?: Types.ObjectId
+  userId?: string
   smsBatchId: string
 }) {
   const device = await requireDeviceForUser({ deviceId: params.deviceId })
@@ -623,22 +778,25 @@ export async function getSmsBatchById(params: {
   }
   assertCanAccessDevice(device, params.userId)
 
-  const smsBatch = await SMSBatchModel.findById(params.smsBatchId)
+  requireValidUuid(params.smsBatchId, 'Invalid smsBatchId')
+
+  const [smsBatch] = await db.select().from(smsBatches).where(eq(smsBatches._id, params.smsBatchId)).limit(1)
   if (!smsBatch) {
     throw new HttpError(404, 'SMS batch not found', { success: false, error: 'SMS batch not found' })
   }
 
-  if (smsBatch.device?.toString() !== params.deviceId) {
+  if (smsBatch.device !== params.deviceId) {
     throw new HttpError(403, 'SMS batch does not belong to this device', {
       success: false,
       error: 'SMS batch does not belong to this device',
     })
   }
 
-  const smsMessages = await SMSModel.find({
-    smsBatch: new mongoose.Types.ObjectId(params.smsBatchId),
-    device: smsBatch.device,
-  })
+  const smsMessages = await db
+    .select()
+    .from(sms)
+    .where(and(eq(sms.smsBatch, params.smsBatchId), eq(sms.device, smsBatch.device)))
+    .orderBy(desc(sms.createdAt))
 
   return {
     batch: smsBatch,
@@ -646,11 +804,13 @@ export async function getSmsBatchById(params: {
   }
 }
 
-export async function getStatsForUser(params: { userId?: Types.ObjectId }) {
-  const devices = params.userId ? await DeviceModel.find({ user: params.userId }) : await DeviceModel.find({})
+export async function getStatsForUser(params: { userId?: string }) {
+  const deviceRows = params.userId
+    ? await db.select().from(devices).where(eq(devices.user, params.userId))
+    : await db.select().from(devices)
 
-  const totalSentSMSCount = devices.reduce((acc, device) => acc + (device.sentSMSCount || 0), 0)
-  const totalReceivedSMSCount = devices.reduce(
+  const totalSentSMSCount = deviceRows.reduce((acc, device) => acc + (device.sentSMSCount || 0), 0)
+  const totalReceivedSMSCount = deviceRows.reduce(
     (acc, device) => acc + (device.receivedSMSCount || 0),
     0,
   )
@@ -658,7 +818,7 @@ export async function getStatsForUser(params: { userId?: Types.ObjectId }) {
   return {
     totalSentSMSCount,
     totalReceivedSMSCount,
-    totalDeviceCount: devices.length,
+    totalDeviceCount: deviceRows.length,
     totalApiKeyCount: 0,
   }
 }

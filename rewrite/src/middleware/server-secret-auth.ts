@@ -1,7 +1,6 @@
 import type { NextFunction, Request, Response } from 'express'
 import crypto from 'crypto'
-import mongoose from 'mongoose'
-import { badRequest, unauthorized } from '../utils/http-error'
+import { unauthorized } from '../utils/http-error'
 
 function safeEqual(a: string, b: string) {
   const aBuf = Buffer.from(a)
@@ -34,10 +33,7 @@ export function serverSecretAuth(req: Request, _res: Response, next: NextFunctio
       (req.headers['x-user-id'] as string | undefined) || (req.query.userId as string | undefined)
 
     if (userIdRaw) {
-      if (!mongoose.Types.ObjectId.isValid(userIdRaw)) {
-        throw badRequest('Invalid userId')
-      }
-      req.userId = new mongoose.Types.ObjectId(userIdRaw)
+      req.userId = userIdRaw
     }
 
     next()
@@ -45,4 +41,3 @@ export function serverSecretAuth(req: Request, _res: Response, next: NextFunctio
     next(error)
   }
 }
-

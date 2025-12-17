@@ -1,6 +1,6 @@
 import 'dotenv/config'
 import * as crypto from 'crypto'
-import { connectMongo } from './mongo/connect'
+import { connectDb } from './db'
 import { initFirebase } from './services/firebase'
 import { startWebhookDeliveryScheduler } from './services/webhook-service'
 import { createApp } from './app'
@@ -24,7 +24,7 @@ async function main() {
   if (!process.env.SERVER_SECRET) {
     throw new Error('Missing env var: SERVER_SECRET')
   }
-  await connectMongo()
+  await connectDb()
   initFirebase()
   await startWebhookDeliveryScheduler()
 
