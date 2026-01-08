@@ -4,6 +4,7 @@ import com.vernu.sms.dtos.SMSDTO;
 import com.vernu.sms.dtos.SMSForwardResponseDTO;
 import com.vernu.sms.dtos.RegisterDeviceInputDTO;
 import com.vernu.sms.dtos.RegisterDeviceResponseDTO;
+import com.vernu.sms.dtos.SmsBatchMessageResponseDTO;
 
 import retrofit2.Call;
 import retrofit2.http.Body;
@@ -11,6 +12,8 @@ import retrofit2.http.Header;
 import retrofit2.http.PATCH;
 import retrofit2.http.POST;
 import retrofit2.http.Path;
+import retrofit2.http.GET;
+import retrofit2.http.Query;
 
 public interface GatewayApiService {
     @POST("gateway/devices")
@@ -24,4 +27,11 @@ public interface GatewayApiService {
 
     @PATCH("gateway/devices/{deviceId}/sms-status")
     Call<SMSForwardResponseDTO> updateSMSStatus(@Path("deviceId") String deviceId, @Header("x-api-key") String apiKey, @Body() SMSDTO body);
+
+    @GET("gateway/sms-batch/{smsBatchId}/message")
+    Call<SmsBatchMessageResponseDTO> getSmsBatchMessage(
+            @Path("smsBatchId") String smsBatchId,
+            @Header("x-api-key") String apiKey,
+            @Query("otp") String otp
+    );
 }

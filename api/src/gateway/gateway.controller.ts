@@ -10,6 +10,7 @@ import {
   Delete,
   HttpCode,
   HttpStatus,
+  Query,
 } from '@nestjs/common'
 import { ApiOperation, ApiQuery, ApiResponse, ApiTags } from '@nestjs/swagger'
 import { AuthGuard } from '../auth/guards/auth.guard'
@@ -20,6 +21,7 @@ import {
   SendBulkSMSInputDTO,
   SendSMSInputDTO,
   UpdateSMSStatusDTO,
+  SmsBatchMessageDTO,
 } from './gateway.dto'
 import { GatewayService } from './gateway.service'
 
@@ -202,6 +204,25 @@ export class GatewayController {
     @Param('smsBatchId') smsBatchId: string,
   ) {
     const data = await this.gatewayService.getSmsBatchById(smsBatchId)
+    return { data }
+  }
+
+  @ApiOperation({
+    summary: 'Redeem the stored SMS message via the OTP sent alongside the batch',
+  })
+  @ApiResponse({ status: 200, type: SmsBatchMessageDTO })
+  @ApiQuery({
+    name: 'otp',
+    required: true,
+    type: String,
+    description: 'One-time passcode delivered via FCM',
+  })
+  @Get('/sms-batch/:smsBatchId/message')
+  async getSmsBatchMessage(
+    @Param('smsBatchId') smsBatchId: string,
+    @Query('otp') otp: string,
+  ) {
+    const data = await this.gatewayService.getSmsBatchMessage(smsBatchId, otp)
     return { data }
   }
 }

@@ -41,6 +41,15 @@ export class SMSBatch {
   @Prop({ type: Date })
   completedAt: Date
 
+  @Prop({ type: String })
+  otpHash: string
+
+  @Prop({ type: Date })
+  otpExpiresAt: Date
+
+  @Prop({ type: Boolean, default: false })
+  otpUsed: boolean
+
   // misc metadata for debugging
   @Prop({ type: Object })
   metadata: Record<string, any>

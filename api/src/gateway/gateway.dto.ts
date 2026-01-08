@@ -309,3 +309,26 @@ export class UpdateSMSStatusDTO {
   })
   errorMessage?: string
 }
+
+export class SmsBatchMessageDTO {
+  @ApiProperty({
+    type: String,
+    required: true,
+    description: 'The SMS body that should be sent by the device',
+  })
+  message: string
+
+  @ApiProperty({
+    type: String,
+    required: false,
+    description: 'The preview text for recipients',
+  })
+  recipientPreview?: string
+
+  @ApiProperty({
+    type: String,
+    required: false,
+    description: 'Current status of the batch (pending, processing, etc.)',
+  })
+  status?: string
+}

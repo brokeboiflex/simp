@@ -19,6 +19,7 @@ import { BatchResponse, Message } from 'firebase-admin/messaging'
 import { WebhookEvent } from '../webhook/webhook-event.enum'
 import { WebhookService } from '../webhook/webhook.service'
 import { SmsQueueService } from './queue/sms-queue.service'
+import { generateOtp, hashOtp, OTP_TTL_MS, verifyOtpHash } from './otp.util'
 
 @Injectable()
 export class GatewayService {
@@ -154,6 +155,10 @@ export class GatewayService {
     // TODO: Implement a queue to send the SMS if recipients are too many
 
     let smsBatch: SMSBatch
+    const otp = generateOtp()
+    const otpHash = hashOtp(otp)
+    const otpExpiresAt = new Date(Date.now() + OTP_TTL_MS)
+    const otpExpiresAtIso = otpExpiresAt.toISOString()
 
     try {
       smsBatch = await this.smsBatchModel.create({
@@ -162,6 +167,9 @@ export class GatewayService {
         recipientCount: recipients.length,
         recipientPreview: this.getRecipientsPreview(recipients),
         status: 'pending',
+        otpHash,
+        otpExpiresAt,
+        otpUsed: false,
       })
     } catch (e) {
       throw new HttpException(
@@ -191,13 +199,11 @@ export class GatewayService {
       const updatedSMSData = {
         smsId: sms._id,
         smsBatchId: smsBatch._id,
-        message,
         simNumber,
         recipients: [recipient],
-
-        // Legacy fields to be removed in the future
-        smsBody: message,
         receivers: [recipient],
+        otp,
+        otpExpiresAt: otpExpiresAtIso,
       }
       const stringifiedSMSData = JSON.stringify(updatedSMSData)
 
@@ -341,6 +347,10 @@ export class GatewayService {
     }
 
     const { messageTemplate, messages } = body
+    const otp = generateOtp()
+    const otpHash = hashOtp(otp)
+    const otpExpiresAt = new Date(Date.now() + OTP_TTL_MS)
+    const otpExpiresAtIso = otpExpiresAt.toISOString()
 
     const smsBatch = await this.smsBatchModel.create({
       device: device._id,
@@ -352,6 +362,9 @@ export class GatewayService {
         messages.map((m) => m.recipients).flat(),
       ),
       status: 'pending',
+      otpHash,
+      otpExpiresAt,
+      otpUsed: false,
     })
 
     const fcmMessages: Message[] = []
@@ -401,13 +414,11 @@ export class GatewayService {
         const updatedSMSData = {
           smsId: sms._id,
           smsBatchId: smsBatch._id,
-          message,
           simNumber,
           recipients: [recipient],
-
-          // Legacy fields to be removed in the future
-          smsBody: message,
           receivers: [recipient],
+          otp,
+          otpExpiresAt: otpExpiresAtIso,
         }
         const stringifiedSMSData = JSON.stringify(updatedSMSData)
 
@@ -910,6 +921,84 @@ export class GatewayService {
     return {
       batch: smsBatch,
       messages: smsMessages,
+    }
+  }
+
+  async getSmsBatchMessage(smsBatchId: string, otp: string): Promise<any> {
+    if (!otp || !otp.trim()) {
+      throw new HttpException(
+        {
+          success: false,
+          error: 'OTP is required',
+        },
+        HttpStatus.BAD_REQUEST,
+      )
+    }
+
+    const smsBatch = await this.smsBatchModel.findById(smsBatchId)
+
+    if (!smsBatch) {
+      throw new HttpException(
+        {
+          success: false,
+          error: 'SMS batch not found',
+        },
+        HttpStatus.NOT_FOUND,
+      )
+    }
+
+    if (smsBatch.otpUsed) {
+      throw new HttpException(
+        {
+          success: false,
+          error: 'OTP already redeemed',
+        },
+        HttpStatus.GONE,
+      )
+    }
+
+    if (!smsBatch.otpHash || !smsBatch.otpExpiresAt) {
+      throw new HttpException(
+        {
+          success: false,
+          error: 'OTP is not available',
+        },
+        HttpStatus.BAD_REQUEST,
+      )
+    }
+
+    if (smsBatch.otpExpiresAt.getTime() < Date.now()) {
+      throw new HttpException(
+        {
+          success: false,
+          error: 'OTP expired',
+        },
+        HttpStatus.GONE,
+      )
+    }
+
+    if (!verifyOtpHash(smsBatch.otpHash, otp)) {
+      throw new HttpException(
+        {
+          success: false,
+          error: 'Invalid OTP',
+        },
+        HttpStatus.BAD_REQUEST,
+      )
+    }
+
+    await this.smsBatchModel.findByIdAndUpdate(smsBatchId, {
+      $set: {
+        otpUsed: true,
+        otpHash: null,
+        otpExpiresAt: null,
+      },
+    })
+
+    return {
+      message: smsBatch.message,
+      recipientPreview: smsBatch.recipientPreview,
+      status: smsBatch.status,
     }
   }
 }

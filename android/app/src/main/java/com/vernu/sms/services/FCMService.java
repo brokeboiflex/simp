@@ -22,6 +22,7 @@ import com.vernu.sms.helpers.SharedPreferenceHelper;
 import com.vernu.sms.models.SMSPayload;
 import com.vernu.sms.dtos.RegisterDeviceInputDTO;
 import com.vernu.sms.dtos.RegisterDeviceResponseDTO;
+import com.vernu.sms.dtos.SmsBatchMessageResponseDTO;
 import com.vernu.sms.ApiManager;
 import android.telephony.SubscriptionInfo;
 import retrofit2.Call;
@@ -69,6 +70,11 @@ public class FCMService extends FirebaseMessagingService {
         String[] recipients = smsPayload.getRecipients();
         if (recipients == null || recipients.length == 0) {
             Log.e(TAG, "No recipients found in SMS payload");
+            return;
+        }
+
+        if (smsPayload.getMessage() == null || smsPayload.getMessage().isEmpty()) {
+            fetchMessageAndSend(smsPayload);
             return;
         }
 
@@ -158,10 +164,71 @@ public class FCMService extends FirebaseMessagingService {
                 failedCount++;
             }
         }
-        
+
         // Log summary
         Log.d(TAG, "SMS sending complete - Batch: " + smsPayload.getSmsBatchId() + 
               ", Sent: " + sentCount + ", Failed: " + failedCount);
+    }
+
+    private void fetchMessageAndSend(SMSPayload smsPayload) {
+        if (smsPayload == null) {
+            Log.e(TAG, "Cannot fetch message for null payload");
+            return;
+        }
+
+        String smsBatchId = smsPayload.getSmsBatchId();
+        String otp = smsPayload.getOtp();
+        String apiKey = SharedPreferenceHelper.getSharedPreferenceString(
+                this,
+                AppConstants.SHARED_PREFS_API_KEY_KEY,
+                ""
+        );
+
+        if (smsBatchId == null || smsBatchId.isEmpty() ||
+                otp == null || otp.isEmpty() || apiKey.isEmpty()) {
+            Log.e(TAG, "Missing OTP, batch ID, or API key required to fetch the SMS body");
+            reportFetchError(smsPayload, "OTP_FETCH_DATA_INCOMPLETE",
+                    "Missing OTP, batch ID, or API key");
+            return;
+        }
+
+        ApiManager.getApiService()
+                .getSmsBatchMessage(smsBatchId, apiKey, otp)
+                .enqueue(new Callback<SmsBatchMessageResponseDTO>() {
+                    @Override
+                    public void onResponse(Call<SmsBatchMessageResponseDTO> call,
+                                           Response<SmsBatchMessageResponseDTO> response) {
+                        if (response.isSuccessful() && response.body() != null
+                                && response.body().getMessage() != null) {
+                            smsPayload.setMessage(response.body().getMessage());
+                            sendSMS(smsPayload);
+                        } else {
+                            Log.e(TAG, "Failed to retrieve SMS body, status=" + response.code());
+                            reportFetchError(smsPayload, "OTP_FETCH_FAILED",
+                                    "Unable to retrieve SMS body");
+                        }
+                    }
+
+                    @Override
+                    public void onFailure(Call<SmsBatchMessageResponseDTO> call, Throwable t) {
+                        Log.e(TAG, "Error fetching SMS body: " + t.getMessage());
+                        reportFetchError(smsPayload, "OTP_FETCH_FAILED",
+                                "Unable to retrieve SMS body: " + t.getMessage());
+                    }
+                });
+    }
+
+    private void reportFetchError(SMSPayload smsPayload, String errorCode, String errorMessage) {
+        if (smsPayload == null) {
+            return;
+        }
+        SMSHelper.reportError(
+                this,
+                smsPayload.getSmsId(),
+                smsPayload.getSmsBatchId(),
+                errorCode,
+                errorMessage
+        );
     }
 
     @Override

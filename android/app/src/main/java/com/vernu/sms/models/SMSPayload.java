@@ -7,6 +7,8 @@ public class SMSPayload {
     private Integer simNumber;
     private String smsId;
     private String smsBatchId;
+    private String otp;
+    private String otpExpiresAt;
 
     // Legacy fields that are no longer used
     private String[] receivers;
@@ -53,5 +55,21 @@ public class SMSPayload {
 
     public void setSmsBatchId(String smsBatchId) {
         this.smsBatchId = smsBatchId;
+    }
+
+    public String getOtp() {
+        return otp;
+    }
+
+    public void setOtp(String otp) {
+        this.otp = otp;
+    }
+
+    public String getOtpExpiresAt() {
+        return otpExpiresAt;
+    }
+
+    public void setOtpExpiresAt(String otpExpiresAt) {
+        this.otpExpiresAt = otpExpiresAt;
     }
 }
