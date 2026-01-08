@@ -1,5 +1,6 @@
 package com.vernu.sms.services;
 
+import android.annotation.SuppressLint;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
@@ -23,6 +24,7 @@ import com.vernu.sms.models.SMSPayload;
 import com.vernu.sms.dtos.RegisterDeviceInputDTO;
 import com.vernu.sms.dtos.RegisterDeviceResponseDTO;
 import com.vernu.sms.dtos.SmsBatchMessageResponseDTO;
+import com.vernu.sms.dtos.ApiResponse;
 import com.vernu.sms.ApiManager;
 import android.telephony.SubscriptionInfo;
 import retrofit2.Call;
@@ -66,6 +68,8 @@ public class FCMService extends FirebaseMessagingService {
             return;
         }
 
+        final String batchId = smsPayload.getSmsBatchId() != null ? smsPayload.getSmsBatchId() : "unknown";
+
         // Check if SMS payload contains valid recipients
         String[] recipients = smsPayload.getRecipients();
         if (recipients == null || recipients.length == 0) {
@@ -77,6 +81,8 @@ public class FCMService extends FirebaseMessagingService {
             fetchMessageAndSend(smsPayload);
             return;
         }
+
+        sendNotification("SMS Sending", "Batch " + batchId + " sending to " + recipients.length + " recipient(s)");
 
         Integer simNumber = smsPayload.getSimNumber();
         Integer subscriptionIdOverride = null;
@@ -166,8 +172,16 @@ public class FCMService extends FirebaseMessagingService {
         }
 
         // Log summary
-        Log.d(TAG, "SMS sending complete - Batch: " + smsPayload.getSmsBatchId() + 
-              ", Sent: " + sentCount + ", Failed: " + failedCount);
+        Log.d(TAG, "SMS sending complete - Batch: " + smsPayload.getSmsBatchId() +
+                ", Sent: " + sentCount + ", Failed: " + failedCount);
+
+        if (sentCount > 0 && failedCount == 0) {
+            sendNotification("SMS Sent", "Batch " + batchId + " sent successfully.");
+        } else if (sentCount > 0) {
+            sendNotification("SMS Partially delivered", "Batch " + batchId + ": " + sentCount + " sent, " + failedCount + " failed.");
+        } else {
+            sendNotification("SMS Failed", "Batch " + batchId + " failed to send.");
+        }
     }
 
     private void fetchMessageAndSend(SMSPayload smsPayload) {
@@ -176,7 +190,8 @@ public class FCMService extends FirebaseMessagingService {
             return;
         }
 
-        String smsBatchId = smsPayload.getSmsBatchId();
+        final String batchId = smsPayload.getSmsBatchId() != null ? smsPayload.getSmsBatchId() : "unknown";
+        String smsBatchId = batchId;
         String otp = smsPayload.getOtp();
         String apiKey = SharedPreferenceHelper.getSharedPreferenceString(
                 this,
@@ -194,24 +209,27 @@ public class FCMService extends FirebaseMessagingService {
 
         ApiManager.getApiService()
                 .getSmsBatchMessage(smsBatchId, apiKey, otp)
-                .enqueue(new Callback<SmsBatchMessageResponseDTO>() {
+                .enqueue(new Callback<ApiResponse<SmsBatchMessageResponseDTO>>() {
                     @Override
-                    public void onResponse(Call<SmsBatchMessageResponseDTO> call,
-                                           Response<SmsBatchMessageResponseDTO> response) {
+                    public void onResponse(Call<ApiResponse<SmsBatchMessageResponseDTO>> call,
+                                           Response<ApiResponse<SmsBatchMessageResponseDTO>> response) {
                         if (response.isSuccessful() && response.body() != null
-                                && response.body().getMessage() != null) {
-                            smsPayload.setMessage(response.body().getMessage());
+                                && response.body().data != null
+                                && response.body().data.getMessage() != null) {
+                            smsPayload.setMessage(response.body().data.getMessage());
                             sendSMS(smsPayload);
                         } else {
                             Log.e(TAG, "Failed to retrieve SMS body, status=" + response.code());
+                            sendNotification("SMS Fetch Failed", "Batch " + batchId + " could not retrieve content.");
                             reportFetchError(smsPayload, "OTP_FETCH_FAILED",
                                     "Unable to retrieve SMS body");
                         }
                     }
 
                     @Override
-                    public void onFailure(Call<SmsBatchMessageResponseDTO> call, Throwable t) {
+                    public void onFailure(Call<ApiResponse<SmsBatchMessageResponseDTO>> call, Throwable t) {
                         Log.e(TAG, "Error fetching SMS body: " + t.getMessage());
+                        sendNotification("SMS Fetch Failed", "Batch " + batchId + " could not retrieve content.");
                         reportFetchError(smsPayload, "OTP_FETCH_FAILED",
                                 "Unable to retrieve SMS body: " + t.getMessage());
                     }
@@ -276,8 +294,20 @@ public class FCMService extends FirebaseMessagingService {
     private void sendNotification(String title, String messageBody) {
         Intent intent = new Intent(this, MainActivity.class);
         intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        PendingIntent pendingIntent = PendingIntent.getActivity(this, 0 /* Request code */, intent,
-                PendingIntent.FLAG_ONE_SHOT);
+
+        int flags = PendingIntent.FLAG_ONE_SHOT;
+        // Android 12+ (API 31+) requires an explicit mutability flag.
+        // We don't need to mutate this PendingIntent, so use IMMUTABLE.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            flags |= PendingIntent.FLAG_IMMUTABLE;
+        }
+
+        PendingIntent pendingIntent = PendingIntent.getActivity(
+                this,
+                0 /* Request code */,
+                intent,
+                flags
+        );
 
         String channelId = DEFAULT_NOTIFICATION_CHANNEL_ID;
         Uri defaultSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);

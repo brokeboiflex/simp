@@ -1,5 +1,6 @@
 package com.vernu.sms.services;
 
+import com.vernu.sms.dtos.ApiResponse;
 import com.vernu.sms.dtos.SMSDTO;
 import com.vernu.sms.dtos.SMSForwardResponseDTO;
 import com.vernu.sms.dtos.RegisterDeviceInputDTO;
@@ -29,7 +30,7 @@ public interface GatewayApiService {
     Call<SMSForwardResponseDTO> updateSMSStatus(@Path("deviceId") String deviceId, @Header("x-api-key") String apiKey, @Body() SMSDTO body);
 
     @GET("gateway/sms-batch/{smsBatchId}/message")
-    Call<SmsBatchMessageResponseDTO> getSmsBatchMessage(
+    Call<ApiResponse<SmsBatchMessageResponseDTO>> getSmsBatchMessage(
             @Path("smsBatchId") String smsBatchId,
             @Header("x-api-key") String apiKey,
             @Query("otp") String otp
