@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://anytech.dev/schemas/send-sms-result.json",
+  "title": "SendSmsResult",
+  "description": "Result of a `send-sms` or `send-bulk-sms` call. The `fcm` block is the raw Firebase response, useful for debugging delivery.",
+  "type": "object",
+  "required": ["smsBatchId", "smsIds"],
+  "properties": {
+    "smsBatchId": { "type": "string", "format": "uuid" },
+    "smsIds": {
+      "type": "array",
+      "items": { "type": "string", "format": "uuid" }
+    },
+    "fcm": {
+      "type": "object",
+      "description": "Raw FCM response.",
+      "properties": {
+        "successCount": { "type": "integer" },
+        "failureCount": { "type": "integer" },
+        "responses": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "success": { "type": "boolean" },
+              "messageId": { "type": ["string", "null"] },
+              "error": {
+                "type": ["object", "null"],
+                "properties": {
+                  "code": { "type": "string" },
+                  "message": { "type": "string" }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

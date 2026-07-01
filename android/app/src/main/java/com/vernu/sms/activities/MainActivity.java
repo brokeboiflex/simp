@@ -48,6 +48,7 @@ public class MainActivity extends AppCompatActivity {
     private ImageButton copyDeviceIdImgBtn;
     private TextView deviceBrandAndModelTxt, deviceIdTxt, appVersionNameTxt, appVersionCodeTxt, smsPermissionsRequiredTxt;
     private RadioGroup defaultSimSlotRadioGroup;
+    private ImageButton settingsButton;
     private static final int SCAN_QR_REQUEST_CODE = 49374;
     private static final int PERMISSION_REQUEST_CODE = 0;
     private String deviceId = null;
@@ -76,23 +77,24 @@ public class MainActivity extends AppCompatActivity {
         defaultSimSlotRadioGroup = findViewById(R.id.defaultSimSlotRadioGroup);
         appVersionNameTxt = findViewById(R.id.appVersionNameTxt);
         appVersionCodeTxt = findViewById(R.id.appVersionCodeTxt);
+        settingsButton = findViewById(R.id.settingsButton);
         // checkUpdatesBtn = findViewById(R.id.checkUpdatesBtn);
 
         deviceIdTxt.setText(deviceId);
         deviceIdEditText.setText(deviceId);
         deviceBrandAndModelTxt.setText(Build.BRAND + " " + Build.MODEL);
-        
+
         // Set app version information
         String versionName = BuildConfig.VERSION_NAME;
         appVersionNameTxt.setText(versionName);
         appVersionCodeTxt.setText(String.valueOf(BuildConfig.VERSION_CODE));
-        
+
         // Check for app version changes and report if needed
         if (VersionTracker.hasVersionChanged(mContext)) {
             Log.d(TAG, "App version changed or first launch, reporting to server");
             VersionTracker.reportVersionToServer(mContext);
         }
-        
+
         // Initialize Crashlytics with user information
         FirebaseCrashlytics crashlytics = FirebaseCrashlytics.getInstance();
         crashlytics.setCustomKey("device_id", deviceId != null ? deviceId : "not_registered");
@@ -101,8 +103,8 @@ public class MainActivity extends AppCompatActivity {
         crashlytics.setCustomKey("app_version_code", BuildConfig.VERSION_CODE);
 
         // Start sticky notification service if enabled
-        boolean gatewayEnabled = SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_GATEWAY_ENABLED_KEY, false);
-        boolean stickyNotificationEnabled = SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_STICKY_NOTIFICATION_ENABLED_KEY, false);
+                boolean gatewayEnabled = SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_GATEWAY_ENABLED_KEY, false);
+                boolean stickyNotificationEnabled = SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_STICKY_NOTIFICATION_ENABLED_KEY, true);
         if (gatewayEnabled && stickyNotificationEnabled) {
             TextBeeUtils.startStickyNotificationService(mContext);
             Log.d(TAG, "Starting sticky notification service on app start");
@@ -136,6 +138,10 @@ public class MainActivity extends AppCompatActivity {
             Snackbar.make(view, "Copied", Snackbar.LENGTH_LONG).show();
         });
 
+        settingsButton.setOnClickListener(view -> {
+            startActivity(new Intent(MainActivity.this, SettingsActivity.class));
+        });
+
         apiKeyEditText.setText(SharedPreferenceHelper.getSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_API_KEY_KEY, ""));
         gatewaySwitch.setChecked(SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_GATEWAY_ENABLED_KEY, false));
         gatewaySwitch.setOnCheckedChangeListener((compoundButton, isCheked) -> {
@@ -149,7 +155,7 @@ public class MainActivity extends AppCompatActivity {
             registerDeviceInput.setAppVersionCode(BuildConfig.VERSION_CODE);
             registerDeviceInput.setAppVersionName(BuildConfig.VERSION_NAME);
 
-            Call<RegisterDeviceResponseDTO> apiCall = ApiManager.getApiService().updateDevice(deviceId, key, registerDeviceInput);
+            Call<RegisterDeviceResponseDTO> apiCall = ApiManager.getApiService(mContext).updateDevice(deviceId, key, registerDeviceInput);
             apiCall.enqueue(new Callback<RegisterDeviceResponseDTO>() {
                 @Override
                 public void onResponse(Call<RegisterDeviceResponseDTO> call, Response<RegisterDeviceResponseDTO> response) {
@@ -164,11 +170,11 @@ public class MainActivity extends AppCompatActivity {
                     boolean enabled = Boolean.TRUE.equals(Objects.requireNonNull(response.body()).data.get("enabled"));
                     compoundButton.setChecked(enabled);
                     if (enabled) {
-                        // Check if sticky notification is enabled
-                        if (SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_STICKY_NOTIFICATION_ENABLED_KEY, false)) {
-                            TextBeeUtils.startStickyNotificationService(mContext);
-                        }
-                    } else {
+                                            // Check if sticky notification is enabled
+                                            if (SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_STICKY_NOTIFICATION_ENABLED_KEY, true)) {
+                                                TextBeeUtils.startStickyNotificationService(mContext);
+                                            }
+                                        } else {
                         TextBeeUtils.stopStickyNotificationService(mContext);
                     }
                     compoundButton.setEnabled(true);
@@ -184,7 +190,7 @@ public class MainActivity extends AppCompatActivity {
             });
         });
 
-        receiveSMSSwitch.setChecked(SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_RECEIVE_SMS_ENABLED_KEY, false));
+        receiveSMSSwitch.setChecked(SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_RECEIVE_SMS_ENABLED_KEY, true));
         receiveSMSSwitch.setOnCheckedChangeListener((compoundButton, isCheked) -> {
             View view = compoundButton.getRootView();
             SharedPreferenceHelper.setSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_RECEIVE_SMS_ENABLED_KEY, isCheked);
@@ -193,11 +199,11 @@ public class MainActivity extends AppCompatActivity {
         });
 
         // Setup sticky notification switch
-        stickyNotificationSwitch.setChecked(SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_STICKY_NOTIFICATION_ENABLED_KEY, false));
+                stickyNotificationSwitch.setChecked(SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_STICKY_NOTIFICATION_ENABLED_KEY, true));
         stickyNotificationSwitch.setOnCheckedChangeListener((compoundButton, isChecked) -> {
             View view = compoundButton.getRootView();
             SharedPreferenceHelper.setSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_STICKY_NOTIFICATION_ENABLED_KEY, isChecked);
-            
+
             if (isChecked) {
                 TextBeeUtils.startStickyNotificationService(mContext);
                 Snackbar.make(view, "Background service enabled - app will be more reliable", Snackbar.LENGTH_LONG).show();
@@ -222,7 +228,7 @@ public class MainActivity extends AppCompatActivity {
             intentIntegrator.setRequestCode(SCAN_QR_REQUEST_CODE);
             intentIntegrator.initiateScan();
         });
-        
+
         // checkUpdatesBtn.setOnClickListener(view -> {
         //     String versionInfo = BuildConfig.VERSION_NAME + "(" + BuildConfig.VERSION_CODE + ")";
         //     String encodedVersionInfo = android.net.Uri.encode(versionInfo);
@@ -235,18 +241,18 @@ public class MainActivity extends AppCompatActivity {
     private void renderAvailableSimOptions() {
         try {
             defaultSimSlotRadioGroup.removeAllViews();
-            
+
             // Set radio group styling for dark mode compatibility
             defaultSimSlotRadioGroup.setBackgroundColor(getResources().getColor(R.color.background_secondary));
             defaultSimSlotRadioGroup.setPadding(16, 8, 16, 8);
-            
+
             // Create the default radio button with proper styling
             RadioButton defaultSimSlotRadioBtn = new RadioButton(mContext);
             defaultSimSlotRadioBtn.setText("Według ustawień telefonu");
             defaultSimSlotRadioBtn.setId((int)123456);
             applyRadioButtonStyle(defaultSimSlotRadioBtn);
             defaultSimSlotRadioGroup.addView(defaultSimSlotRadioBtn);
-            
+
             // Create radio buttons for each SIM with proper styling
             TextBeeUtils.getAvailableSimSlots(mContext).forEach(subscriptionInfo -> {
                 String simInfo = "SIM " + (subscriptionInfo.getSimSlotIndex() + 1) + " (" + subscriptionInfo.getDisplayName() + ")";
@@ -264,7 +270,7 @@ public class MainActivity extends AppCompatActivity {
             } else {
                 defaultSimSlotRadioGroup.check(preferredSim);
             }
-            
+
             // Set the listener for SIM selection changes
             defaultSimSlotRadioGroup.setOnCheckedChangeListener((radioGroup, i) -> {
                 RadioButton radioButton = findViewById(i);
@@ -283,14 +289,14 @@ public class MainActivity extends AppCompatActivity {
             Log.e(TAG, "SIM_SLOT_ERROR "+ e.getMessage());
         }
     }
-    
+
     /**
      * Apply the custom radio button style to a programmatically created radio button
      */
     private void applyRadioButtonStyle(RadioButton radioButton) {
         // Set text color using the color state list for proper dark/light mode handling
         setRadioButtonTextColor(radioButton);
-        
+
         // Set button tint for the radio circle
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -299,7 +305,7 @@ public class MainActivity extends AppCompatActivity {
                 radioButton.setButtonTintList(getResources().getColorStateList(R.color.radio_button_tint));
             }
         }
-        
+
         // Add proper padding for better touch experience
         radioButton.setPadding(
             radioButton.getPaddingLeft() + 8,
@@ -308,7 +314,7 @@ public class MainActivity extends AppCompatActivity {
             radioButton.getPaddingBottom() + 12
         );
     }
-    
+
     /**
      * Helper method to set radio button text color in a backward-compatible way
      */
@@ -343,7 +349,7 @@ public class MainActivity extends AppCompatActivity {
     private void handleRegisterDevice() {
         String newKey = apiKeyEditText.getText().toString();
         String deviceIdInput = deviceIdEditText.getText().toString();
-        
+
         registerDeviceBtn.setEnabled(false);
         registerDeviceBtn.setText("Loading...");
         View view = findViewById(R.id.registerDeviceBtn);
@@ -370,11 +376,11 @@ public class MainActivity extends AppCompatActivity {
                     registerDeviceInput.setOs(Build.VERSION.BASE_OS);
                     registerDeviceInput.setAppVersionCode(BuildConfig.VERSION_CODE);
                     registerDeviceInput.setAppVersionName(BuildConfig.VERSION_NAME);
-                    
+
                     // If the user provided a device ID, use it for updating instead of creating new
                     if (!deviceIdInput.isEmpty()) {
                         Log.d(TAG, "Updating device with deviceId: "+ deviceIdInput);
-                        Call<RegisterDeviceResponseDTO> apiCall = ApiManager.getApiService().updateDevice(deviceIdInput, newKey, registerDeviceInput);
+                        Call<RegisterDeviceResponseDTO> apiCall = ApiManager.getApiService(mContext).updateDevice(deviceIdInput, newKey, registerDeviceInput);
                         apiCall.enqueue(new Callback<RegisterDeviceResponseDTO>() {
                             @Override
                             public void onResponse(Call<RegisterDeviceResponseDTO> call, Response<RegisterDeviceResponseDTO> response) {
@@ -387,7 +393,7 @@ public class MainActivity extends AppCompatActivity {
                                 }
                                 SharedPreferenceHelper.setSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_API_KEY_KEY, newKey);
                                 Snackbar.make(view, "Device Updated Successfully :)", Snackbar.LENGTH_LONG).show();
-                                
+
                                 // Update deviceId from response if available
                                 if (response.body() != null && response.body().data != null && response.body().data.get("_id") != null) {
                                     deviceId = response.body().data.get("_id").toString();
@@ -397,14 +403,14 @@ public class MainActivity extends AppCompatActivity {
                                     SharedPreferenceHelper.setSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_GATEWAY_ENABLED_KEY, registerDeviceInput.isEnabled());
                                     gatewaySwitch.setChecked(registerDeviceInput.isEnabled());
                                 }
-                                
+
                                 // Update stored version information
                                 VersionTracker.updateStoredVersion(mContext);
-                                
+
                                 registerDeviceBtn.setEnabled(true);
                                 registerDeviceBtn.setText("Update");
                             }
-                            
+
                             @Override
                             public void onFailure(Call<RegisterDeviceResponseDTO> call, Throwable t) {
                                 Snackbar.make(view, "An error occurred :(", Snackbar.LENGTH_LONG).show();
@@ -418,7 +424,7 @@ public class MainActivity extends AppCompatActivity {
                         return;
                     }
 
-                    Call<RegisterDeviceResponseDTO> apiCall = ApiManager.getApiService().registerDevice(newKey, registerDeviceInput);
+                    Call<RegisterDeviceResponseDTO> apiCall = ApiManager.getApiService(mContext).registerDevice(newKey, registerDeviceInput);
                     apiCall.enqueue(new Callback<RegisterDeviceResponseDTO>() {
                         @Override
                         public void onResponse(Call<RegisterDeviceResponseDTO> call, Response<RegisterDeviceResponseDTO> response) {
@@ -431,7 +437,7 @@ public class MainActivity extends AppCompatActivity {
                             }
                             SharedPreferenceHelper.setSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_API_KEY_KEY, newKey);
                             Snackbar.make(view, "Device Registration Successful :)", Snackbar.LENGTH_LONG).show();
-                            
+
                             if (response.body() != null && response.body().data != null && response.body().data.get("_id") != null) {
                                 deviceId = response.body().data.get("_id").toString();
                                 deviceIdTxt.setText(deviceId);
@@ -440,10 +446,10 @@ public class MainActivity extends AppCompatActivity {
                                 SharedPreferenceHelper.setSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_GATEWAY_ENABLED_KEY, registerDeviceInput.isEnabled());
                                 gatewaySwitch.setChecked(registerDeviceInput.isEnabled());
                             }
-                            
+
                             // Update stored version information
                             VersionTracker.updateStoredVersion(mContext);
-                            
+
                             registerDeviceBtn.setEnabled(true);
                             registerDeviceBtn.setText("Update");
                         }
@@ -464,7 +470,7 @@ public class MainActivity extends AppCompatActivity {
         String apiKey = apiKeyEditText.getText().toString();
         String deviceIdInput = deviceIdEditText.getText().toString();
         String deviceIdToUse = !deviceIdInput.isEmpty() ? deviceIdInput : deviceId;
-        
+
         registerDeviceBtn.setEnabled(false);
         registerDeviceBtn.setText("Loading...");
         View view = findViewById(R.id.registerDeviceBtn);
@@ -492,7 +498,7 @@ public class MainActivity extends AppCompatActivity {
                     updateDeviceInput.setAppVersionCode(BuildConfig.VERSION_CODE);
                     updateDeviceInput.setAppVersionName(BuildConfig.VERSION_NAME);
 
-                    Call<RegisterDeviceResponseDTO> apiCall = ApiManager.getApiService().updateDevice(deviceIdToUse, apiKey, updateDeviceInput);
+                    Call<RegisterDeviceResponseDTO> apiCall = ApiManager.getApiService(mContext).updateDevice(deviceIdToUse, apiKey, updateDeviceInput);
                     apiCall.enqueue(new Callback<RegisterDeviceResponseDTO>() {
                         @Override
                         public void onResponse(Call<RegisterDeviceResponseDTO> call, Response<RegisterDeviceResponseDTO> response) {
@@ -504,7 +510,7 @@ public class MainActivity extends AppCompatActivity {
                                 return;
                             }
                             SharedPreferenceHelper.setSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_API_KEY_KEY, apiKey);
-                            
+
                             // Update deviceId from response if available
                             if (response.body() != null && response.body().data != null && response.body().data.get("_id") != null) {
                                 deviceId = response.body().data.get("_id").toString();
@@ -512,10 +518,10 @@ public class MainActivity extends AppCompatActivity {
                                 deviceIdTxt.setText(deviceId);
                                 deviceIdEditText.setText(deviceId);
                             }
-                            
+
                             // Update stored version information
                             VersionTracker.updateStoredVersion(mContext);
-                            
+
                             Snackbar.make(view, "Device Updated Successfully :)", Snackbar.LENGTH_LONG).show();
                             registerDeviceBtn.setEnabled(true);
                             registerDeviceBtn.setText("Update");

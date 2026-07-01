@@ -3,13 +3,22 @@ package com.vernu.sms;
 import android.Manifest;
 
 public class AppConstants {
-    public static final String API_BASE_URL = BuildConfig.API_BASE_URL;
+    /**
+     * Fallback API base URL used the very first time the app is opened,
+     * before the user has saved one. This is the Android emulator's
+     * loopback to the host machine where the dev backend typically runs.
+     * The user can change this from the in-app settings screen and the
+     * value they save takes precedence from then on.
+     */
+    public static final String DEFAULT_API_BASE_URL = "http://10.0.2.2:3000/api/v1/sender/";
+
     public static final String[] requiredPermissions = new String[]{
             Manifest.permission.SEND_SMS,
             Manifest.permission.READ_SMS,
             Manifest.permission.RECEIVE_SMS,
             Manifest.permission.READ_PHONE_STATE
     };
+
     public static final String SHARED_PREFS_DEVICE_ID_KEY = "DEVICE_ID";
     public static final String SHARED_PREFS_API_KEY_KEY = "API_KEY";
     public static final String SHARED_PREFS_GATEWAY_ENABLED_KEY = "GATEWAY_ENABLED";
@@ -19,4 +28,5 @@ public class AppConstants {
     public static final String SHARED_PREFS_LAST_VERSION_CODE_KEY = "LAST_VERSION_CODE";
     public static final String SHARED_PREFS_LAST_VERSION_NAME_KEY = "LAST_VERSION_NAME";
     public static final String SHARED_PREFS_STICKY_NOTIFICATION_ENABLED_KEY = "STICKY_NOTIFICATION_ENABLED";
+    public static final String SHARED_PREFS_API_BASE_URL_KEY = "API_BASE_URL";
 }

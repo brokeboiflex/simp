@@ -1,0 +1,13 @@
+extends:
+  - recommended
+
+# Tweak the recommended ruleset for our use case.
+rules:
+  no-unused-components: error
+  # operationId is nice-to-have for codegen but not required for the
+  # contract to be valid. Downgrade to a warning so it doesn't fail CI.
+  operation-operationId: warn
+
+apis:
+  anytech-sender@v1:
+    root: ./openapi.yaml

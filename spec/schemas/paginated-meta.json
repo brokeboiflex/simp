@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://anytech.dev/schemas/paginated-meta.json",
+  "title": "PaginatedMeta",
+  "description": "Pagination metadata. Page is 1-based.",
+  "type": "object",
+  "required": ["page", "limit", "total", "totalPages"],
+  "properties": {
+    "page": { "type": "integer", "minimum": 1 },
+    "limit": { "type": "integer", "minimum": 1 },
+    "total": { "type": "integer", "minimum": 0 },
+    "totalPages": { "type": "integer", "minimum": 0 }
+  }
+}

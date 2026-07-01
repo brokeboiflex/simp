@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://anytech.dev/schemas/update-sms-status-input.json",
+  "title": "UpdateSmsStatusInput",
+  "description": "Body of `PATCH /devices/:id/sms-status`. Phone reports lifecycle transitions for a previously-queued SMS.",
+  "type": "object",
+  "required": ["smsId", "status"],
+  "properties": {
+    "smsId": { "type": "string", "format": "uuid" },
+    "smsBatchId": { "type": "string", "format": "uuid" },
+    "status": {
+      "type": "string",
+      "enum": ["sent", "delivered", "failed", "pending"],
+      "description": "Lower-case. See Sms.status."
+    },
+    "sentAtInMillis": { "type": "integer", "format": "int64" },
+    "deliveredAtInMillis": { "type": "integer", "format": "int64" },
+    "failedAtInMillis": { "type": "integer", "format": "int64" },
+    "errorCode": { "type": "string" },
+    "errorMessage": { "type": "string" }
+  }
+}

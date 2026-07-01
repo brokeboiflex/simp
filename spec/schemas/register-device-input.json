@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://anytech.dev/schemas/register-device-input.json",
+  "title": "RegisterDeviceInput",
+  "description": "Body of `POST /devices`. Only `fcmToken` is required.",
+  "type": "object",
+  "required": ["fcmToken"],
+  "properties": {
+    "enabled": { "type": "boolean", "default": true },
+    "fcmToken": { "type": "string" },
+    "brand": { "type": ["string", "null"] },
+    "manufacturer": { "type": ["string", "null"] },
+    "model": { "type": ["string", "null"] },
+    "serial": { "type": ["string", "null"] },
+    "buildId": { "type": ["string", "null"] },
+    "os": { "type": ["string", "null"] },
+    "osVersion": { "type": ["string", "null"] },
+    "appVersionName": { "type": ["string", "null"] },
+    "appVersionCode": { "type": ["integer", "null"] },
+    "simCardCount": { "type": ["integer", "null"] }
+  }
+}

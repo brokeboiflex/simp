@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://anytech.dev/schemas/send-sms-input.json",
+  "title": "SendSmsInput",
+  "description": "Body of `POST /devices/:id/send-sms`. The SDK accepts either `message` (canonical) or `smsBody` (legacy alias). At least one must be present and non-empty; the SDK enforces this and rejects empty sends.",
+  "type": "object",
+  "properties": {
+    "message": { "type": "string" },
+    "recipients": {
+      "type": "array",
+      "items": { "type": "string" },
+      "minItems": 1
+    },
+    "simNumber": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "1-based SIM slot index."
+    },
+    "smsBody": { "type": "string" },
+    "receivers": {
+      "type": "array",
+      "items": { "type": "string" }
+    }
+  }
+}

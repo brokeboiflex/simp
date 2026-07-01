@@ -1,0 +1,34 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://anytech.dev/schemas/webhook-notification.json",
+  "title": "WebhookNotification",
+  "description": "A single delivery attempt in the queue. Lifecycle: see spec/webhooks.md.",
+  "type": "object",
+  "required": [
+    "id",
+    "webhookSubscriptionId",
+    "event",
+    "payload",
+    "deliveryAttemptCount",
+    "createdAt",
+    "updatedAt"
+  ],
+  "properties": {
+    "id": { "type": "string", "format": "uuid" },
+    "webhookSubscriptionId": { "type": "string", "format": "uuid" },
+    "event": { "type": "string" },
+    "payload": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Event-specific payload. See webhooks.md for each event's shape."
+    },
+    "smsId": { "type": ["string", "null"], "format": "uuid" },
+    "deliveredAt": { "type": ["string", "null"], "format": "date-time" },
+    "lastDeliveryAttemptAt": { "type": ["string", "null"], "format": "date-time" },
+    "nextDeliveryAttemptAt": { "type": ["string", "null"], "format": "date-time" },
+    "deliveryAttemptCount": { "type": "integer", "minimum": 0 },
+    "deliveryAttemptAbortedAt": { "type": ["string", "null"], "format": "date-time" },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "updatedAt": { "type": "string", "format": "date-time" }
+  }
+}

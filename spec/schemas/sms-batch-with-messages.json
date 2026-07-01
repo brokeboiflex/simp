@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://anytech.dev/schemas/sms-batch-with-messages.json",
+  "title": "SmsBatchWithMessages",
+  "description": "Result of `GET /devices/:id/sms-batch/:smsBatchId` — the batch and all its messages.",
+  "type": "object",
+  "required": ["batch", "messages"],
+  "properties": {
+    "batch": { "$ref": "./sms-batch.json" },
+    "messages": {
+      "type": "array",
+      "items": { "$ref": "./sms.json" }
+    }
+  }
+}

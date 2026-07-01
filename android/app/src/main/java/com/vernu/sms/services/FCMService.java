@@ -126,34 +126,34 @@ public class FCMService extends FirebaseMessagingService {
                 this, AppConstants.SHARED_PREFS_PREFERRED_SIM_KEY, -1);
 
         int subscriptionIdToUse = subscriptionIdOverride != null ? subscriptionIdOverride : preferredSim;
-        
+
         // Send SMS to each recipient
         boolean atLeastOneSent = false;
         int sentCount = 0;
         int failedCount = 0;
-        
+
         for (String recipient : recipients) {
             boolean smsSent;
-            
+
             // Try to send using default or specific SIM based on request/preference
             if (subscriptionIdToUse == -1) {
                 // Use default SIM
                 smsSent = SMSHelper.sendSMS(
-                    recipient, 
-                    smsPayload.getMessage(), 
-                    smsPayload.getSmsId(), 
-                    smsPayload.getSmsBatchId(), 
+                    recipient,
+                    smsPayload.getMessage(),
+                    smsPayload.getSmsId(),
+                    smsPayload.getSmsBatchId(),
                     this
                 );
             } else {
                 // Use specific SIM
                 try {
                     smsSent = SMSHelper.sendSMSFromSpecificSim(
-                        recipient, 
-                        smsPayload.getMessage(), 
-                        subscriptionIdToUse, 
-                        smsPayload.getSmsId(), 
-                        smsPayload.getSmsBatchId(), 
+                        recipient,
+                        smsPayload.getMessage(),
+                        subscriptionIdToUse,
+                        smsPayload.getSmsId(),
+                        smsPayload.getSmsBatchId(),
                         this
                     );
                 } catch (Exception e) {
@@ -161,7 +161,7 @@ public class FCMService extends FirebaseMessagingService {
                     smsSent = false;
                 }
             }
-            
+
             // Track sent and failed counts
             if (smsSent) {
                 sentCount++;
@@ -207,7 +207,7 @@ public class FCMService extends FirebaseMessagingService {
             return;
         }
 
-        ApiManager.getApiService()
+        ApiManager.getApiService(this)
                 .getSmsBatchMessage(smsBatchId, apiKey, otp)
                 .enqueue(new Callback<ApiResponse<SmsBatchMessageResponseDTO>>() {
                     @Override
@@ -258,20 +258,20 @@ public class FCMService extends FirebaseMessagingService {
         // Check if device ID and API key are saved in shared preferences
         String deviceId = SharedPreferenceHelper.getSharedPreferenceString(this, AppConstants.SHARED_PREFS_DEVICE_ID_KEY, "");
         String apiKey = SharedPreferenceHelper.getSharedPreferenceString(this, AppConstants.SHARED_PREFS_API_KEY_KEY, "");
-        
+
         // Only proceed if both device ID and API key are available
         if (deviceId.isEmpty() || apiKey.isEmpty()) {
             Log.d(TAG, "Device ID or API key not available, skipping FCM token update");
             return;
         }
-        
+
         // Create update payload with new FCM token
         RegisterDeviceInputDTO updateInput = new RegisterDeviceInputDTO();
         updateInput.setFcmToken(token);
-        
+
         // Call API to update the device with new token
         Log.d(TAG, "Updating FCM token for device: " + deviceId);
-        ApiManager.getApiService()
+        ApiManager.getApiService(this)
             .updateDevice(deviceId, apiKey, updateInput)
             .enqueue(new Callback<RegisterDeviceResponseDTO>() {
                 @Override
@@ -282,7 +282,7 @@ public class FCMService extends FirebaseMessagingService {
                         Log.e(TAG, "Failed to update FCM token. Response code: " + response.code());
                     }
                 }
-                
+
                 @Override
                 public void onFailure(Call<RegisterDeviceResponseDTO> call, Throwable t) {
                     Log.e(TAG, "Error updating FCM token: " + t.getMessage());

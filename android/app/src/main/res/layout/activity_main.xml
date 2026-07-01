@@ -22,14 +22,30 @@
             android:orientation="vertical"
             android:padding="24dp">
 
-            <TextView
+            <FrameLayout
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="Anytech Sender"
-                android:textAlignment="center"
-                android:textColor="#2C2C2C"
-                android:textSize="22sp"
-                android:textStyle="bold" />
+                android:layout_height="wrap_content">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="Anytech Sender"
+                    android:textAlignment="center"
+                    android:textColor="#2C2C2C"
+                    android:textSize="22sp"
+                    android:textStyle="bold" />
+
+                <ImageButton
+                    android:id="@+id/settingsButton"
+                    android:layout_width="40dp"
+                    android:layout_height="40dp"
+                    android:layout_gravity="end|center_vertical"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="Open settings"
+                    android:padding="8dp"
+                    android:src="@drawable/ic_baseline_settings_24"
+                    android:tint="#2C2C2C" />
+            </FrameLayout>
 
             <TextView
                 android:layout_width="match_parent"
@@ -398,14 +414,14 @@
                                 android:layout_height="wrap_content"
                                 android:orientation="horizontal"
                                 android:gravity="center_vertical">
-                                
+
                                 <ImageView
                                     android:layout_width="16dp"
                                     android:layout_height="16dp"
                                     android:src="@android:drawable/ic_dialog_info"
                                     android:tint="?attr/colorPrimary"
                                     android:layout_marginEnd="4dp" />
-                                
+
                                 <TextView
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
@@ -554,7 +570,7 @@
                     </LinearLayout>
                 </LinearLayout>
             </androidx.cardview.widget.CardView>
-            
+
             <!-- App Version Info Card -->
             <androidx.cardview.widget.CardView
                 android:layout_width="match_parent"
@@ -618,7 +634,7 @@
                                     android:textColor="@color/text_primary"
                                     android:textSize="14sp"
                                     android:textStyle="bold" />
-                                    
+
                                 <TextView
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
@@ -626,7 +642,7 @@
                                     android:textColor="@color/text_secondary"
                                     android:textSize="14sp"
                                     android:layout_marginStart="4dp" />
-                                    
+
                                 <TextView
                                     android:id="@+id/appVersionCodeTxt"
                                     android:layout_width="wrap_content"
@@ -634,7 +650,7 @@
                                     android:text="100"
                                     android:textColor="@color/text_primary"
                                     android:textSize="14sp" />
-                                    
+
                                 <TextView
                                     android:layout_width="wrap_content"
                                     android:layout_height="wrap_content"
@@ -642,7 +658,7 @@
                                     android:textColor="@color/text_secondary"
                                     android:textSize="14sp" />
                             </LinearLayout>
-                            
+
                             <!-- <Button
                                 android:id="@+id/checkUpdatesBtn"
                                 android:layout_width="wrap_content"

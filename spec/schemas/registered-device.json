@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://anytech.dev/schemas/registered-device.json",
+  "title": "RegisteredDevice",
+  "description": "The shape returned by `POST /devices` on success. Same as `Device` plus the plain `apiKey`, which is returned exactly once.",
+  "allOf": [
+    { "$ref": "./device.json" },
+    {
+      "type": "object",
+      "required": ["apiKey"],
+      "properties": {
+        "apiKey": {
+          "type": "string",
+          "description": "Plain API key. Returned exactly once at registration; the server never stores it in plain text. Format: `sk_<base64url>`.",
+          "examples": ["sk_3Kj29dQw..."]
+        }
+      }
+    }
+  ]
+}

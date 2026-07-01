@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://anytech.dev/schemas/receive-sms-input.json",
+  "title": "ReceiveSmsInput",
+  "description": "Body of `POST /devices/:id/receive-sms`. Called by the phone when it receives an SMS.",
+  "type": "object",
+  "required": ["sender", "message"],
+  "properties": {
+    "sender": { "type": "string" },
+    "message": { "type": "string" },
+    "receivedAt": { "type": "string", "format": "date-time" },
+    "receivedAtInMillis": {
+      "type": "integer",
+      "format": "int64",
+      "description": "Alternative to `receivedAt`; takes precedence if both are sent."
+    }
+  }
+}

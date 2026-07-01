@@ -37,7 +37,7 @@ public class StickyNotificationService extends Service {
         boolean stickyNotificationEnabled = SharedPreferenceHelper.getSharedPreferenceBoolean(
                 getApplicationContext(),
                 AppConstants.SHARED_PREFS_STICKY_NOTIFICATION_ENABLED_KEY,
-                false
+                true
         );
 
         if (stickyNotificationEnabled) {
@@ -58,7 +58,7 @@ public class StickyNotificationService extends Service {
     @Override
     public void onDestroy() {
         super.onDestroy();
-        
+
         Log.i(TAG, "StickyNotificationService destroyed");
     }
 

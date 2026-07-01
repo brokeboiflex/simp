@@ -1,0 +1,815 @@
+/* ==============================================================
+ * Design system — minimal / editorial / Silicon Valley.
+ *
+ * Work Sans, weights 400 (regular) + 700 (bold).
+ *
+ * No boxes. No shadows on content. Sections are separated by a
+ * 1px hairline. Buttons and inputs share a flat, slightly squared
+ * silhouette. Type carries most of the hierarchy.
+ *
+ * Brand palette is preserved from the Android app so the layout
+ * still feels native when the design is ported back:
+ *   --cream       mirrors @color/colorPrimary (#F6F4F0)
+ *   --cream-ink   mirrors @color/colorOnPrimary (#2C2C2C)
+ *   --accent      mirrors @color/colorSecondary (#F35B04)
+ * ============================================================== */
+
+:root {
+    /* Surfaces */
+    --surface: #ffffff;
+    --surface-soft: #fafaf9;
+    --surface-tint: #f5f5f4;
+
+    /* Hairlines */
+    --line: #e7e5e4;
+    --line-strong: #d6d3d1;
+
+    /* Ink */
+    --ink: #1c1917;
+    --ink-muted: #57534e;
+    --ink-faint: #a8a29e;
+
+    /* Brand */
+    --cream: #f6f4f0;
+    --cream-ink: #2c2c2c;
+    --accent: #f35b04;
+    --accent-soft: #fff4ec;
+
+    /* Status */
+    --status-ok: #15803d;
+    --status-warn: #b45309;
+    --status-err: #b91c1c;
+
+    /* Type */
+    --font: "Work Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+    --font-mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, monospace;
+
+    /* Geometry */
+    --radius: 6px;
+    --radius-lg: 10px;
+    --shell-max: 720px;
+
+    /* Motion */
+    --motion: 220ms cubic-bezier(0.2, 0.7, 0.2, 1);
+}
+
+@media (prefers-color-scheme: dark) {
+    :root {
+        --surface: #0c0a09;
+        --surface-soft: #161413;
+        --surface-tint: #1f1c1a;
+        --line: #292524;
+        --line-strong: #3f3a36;
+        --ink: #f5f5f4;
+        --ink-muted: #a8a29e;
+        --ink-faint: #57534e;
+        --cream: #2a2622;
+        --cream-ink: #f5f5f4;
+        --accent: #f35b04;
+        --accent-soft: #2a1a0d;
+        --status-ok: #4ade80;
+        --status-warn: #fbbf24;
+        --status-err: #f87171;
+    }
+}
+
+* {
+    box-sizing: border-box;
+}
+
+html,
+body {
+    margin: 0;
+    padding: 0;
+    font-family: var(--font);
+    font-weight: 400;
+    font-size: 15px;
+    line-height: 1.5;
+    color: var(--ink);
+    background: var(--surface);
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+}
+
+#app {
+    min-height: 100vh;
+}
+
+/* ==============================================================
+ * Top bar — typography only, no fill or border, so it sits on the
+ * page background like any other text and doesn't read as a separate
+ * UI slab. Brand on the left, single action button on the right.
+ * ============================================================== */
+
+.topbar {
+    background: transparent;
+    color: var(--ink);
+}
+
+.topbar__inner {
+    max-width: var(--shell-max);
+    margin: 0 auto;
+    padding: 20px 24px 16px;
+    display: flex;
+    align-items: center;
+    gap: 16px;
+}
+
+.topbar__logo {
+    display: block;
+    height: 36px;
+    width: auto;
+}
+
+.topbar__spacer {
+    flex: 1;
+}
+
+.topbar__btn {
+    background: transparent;
+    border: 1px solid var(--line);
+    color: var(--ink);
+    border-radius: var(--radius);
+    width: 32px;
+    height: 32px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    transition:
+        background 120ms,
+        border-color 120ms;
+}
+
+.topbar__btn:hover {
+    background: var(--surface-tint);
+    border-color: var(--line-strong);
+}
+
+.topbar__btn--text {
+    width: auto;
+    padding: 0 12px;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+.topbar__back {
+    background: transparent;
+    border: none;
+    color: var(--ink);
+    width: 32px;
+    height: 32px;
+    border-radius: var(--radius);
+    cursor: pointer;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+}
+
+.topbar__back:hover {
+    background: var(--surface-tint);
+}
+
+.topbar__title {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--ink);
+    letter-spacing: -0.01em;
+}
+
+/* ==============================================================
+ * Page shell — everything sits in this centered, generous column.
+ * ============================================================== */
+
+.shell {
+    max-width: var(--shell-max);
+    margin: 0 auto;
+    padding: 16px 24px 96px;
+}
+
+/* ==============================================================
+ * Hero block (dashboard headline + tagline)
+ * ============================================================== */
+
+.hero {
+    margin-bottom: 48px;
+}
+
+.hero__title {
+    font-size: 44px;
+    font-weight: 700;
+    line-height: 1.05;
+    letter-spacing: -0.03em;
+    color: var(--ink);
+    margin: 0;
+}
+
+.hero__lede {
+    font-size: 17px;
+    line-height: 1.55;
+    color: var(--ink-muted);
+    margin: 16px 0 0;
+    max-width: 56ch;
+}
+
+/* ==============================================================
+ * System status banner — single row of "All systems operational"
+ * or its inverse. Lives directly above the section list.
+ * ============================================================== */
+
+.system {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 20px 0;
+    margin-bottom: 32px;
+}
+
+.system__label {
+    font-size: 13px;
+    color: var(--ink-muted);
+    margin-bottom: 4px;
+}
+
+.system__value {
+    font-size: 17px;
+    font-weight: 700;
+    color: var(--ink);
+    letter-spacing: -0.01em;
+}
+
+/* ==============================================================
+ * Sections — flat list, each separated by a hairline.
+ * A section is just a header row (label + content) followed by
+ * sub-rows. No boxes, no padding on the sides.
+ * ============================================================== */
+
+.section {
+    padding: 32px 0;
+    border-top: 1px solid var(--line);
+}
+
+.section:first-of-type {
+    border-top: none;
+    padding-top: 0;
+}
+
+.section__header {
+    margin-bottom: 16px;
+}
+
+.section__top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 6px;
+}
+
+.section__top .section__label {
+    margin: 0;
+}
+
+.section__label {
+    font-size: 13px;
+    color: var(--ink-muted);
+    margin: 0 0 6px;
+}
+
+.section__title {
+    font-size: 17px;
+    font-weight: 700;
+    color: var(--ink);
+    letter-spacing: -0.01em;
+    margin: 0;
+}
+
+.section__sub {
+    font-size: 13px;
+    color: var(--ink-muted);
+    margin-top: 2px;
+}
+
+.section__body {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 14px;
+    color: var(--ink);
+}
+
+.section__row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 8px 0;
+}
+
+.section__row + .section__row {
+    border-top: 1px dashed var(--line);
+}
+
+.section__row-key {
+    flex: 1;
+    color: var(--ink-muted);
+    font-size: 13px;
+}
+
+.section__row-value {
+    font-weight: 700;
+    color: var(--ink);
+    font-size: 13px;
+    text-align: right;
+    max-width: 60%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.section__row-value--mono {
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    font-weight: 500;
+}
+
+/* ==============================================================
+ * Pills (status indicator + text)
+ * ============================================================== */
+
+.pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    color: var(--ink-muted);
+    border: 1px solid var(--line);
+    background: var(--surface);
+    white-space: nowrap;
+}
+
+.pill__dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ink-faint);
+}
+
+.pill--ok {
+    color: var(--status-ok);
+    border-color: rgba(21, 128, 61, 0.3);
+}
+.pill--ok .pill__dot {
+    background: var(--status-ok);
+}
+.pill--warn {
+    color: var(--status-warn);
+    border-color: rgba(180, 83, 9, 0.3);
+}
+.pill--warn .pill__dot {
+    background: var(--status-warn);
+}
+.pill--err {
+    color: var(--status-err);
+    border-color: rgba(185, 28, 28, 0.3);
+}
+.pill--err .pill__dot {
+    background: var(--status-err);
+}
+
+/* ==============================================================
+ * Buttons — flat, slightly squared, no shadows.
+ * ============================================================== */
+
+.btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    padding: 10px 16px;
+    border-radius: var(--radius);
+    font: inherit;
+    font-size: 13px;
+    font-weight: 700;
+    letter-spacing: 0.01em;
+    cursor: pointer;
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--ink);
+    transition:
+        background var(--motion),
+        border-color var(--motion),
+        color var(--motion),
+        opacity var(--motion);
+    line-height: 1;
+    white-space: nowrap;
+}
+
+.btn:hover {
+    background: var(--surface-tint);
+}
+.btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+    background: transparent;
+    color: var(--ink);
+}
+
+.btn--primary {
+    background: var(--cream);
+    color: var(--cream-ink);
+    border-color: var(--cream);
+}
+.btn--primary:hover {
+    background: #efede7;
+    border-color: #efede7;
+}
+
+.btn--solid {
+    background: var(--ink);
+    color: var(--surface);
+    border-color: var(--ink);
+}
+.btn--solid:hover {
+    background: #000;
+    border-color: #000;
+}
+
+.btn--outline {
+    background: transparent;
+    color: var(--ink);
+    border-color: var(--line-strong);
+}
+.btn--outline:hover {
+    border-color: var(--ink);
+    background: transparent;
+}
+
+.btn--ghost {
+    background: transparent;
+    color: var(--ink-muted);
+    padding: 8px 10px;
+    border-color: transparent;
+}
+.btn--ghost:hover {
+    color: var(--ink);
+    background: transparent;
+}
+
+.btn--link {
+    background: transparent;
+    color: var(--ink);
+    padding: 6px 0;
+    border-color: transparent;
+}
+.btn--link:hover {
+    color: var(--accent);
+    background: transparent;
+}
+
+.btn-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.btn--xl {
+    padding: 18px 32px;
+    font-size: 16px;
+    border-radius: 999px;
+    min-width: 220px;
+    background: #000000;
+    color: #ffffff;
+    border-color: #000000;
+}
+
+.btn--xl:hover {
+    background: #292524;
+    color: #ffffff;
+    border-color: #292524;
+}
+
+.btn--xl.btn--outline {
+    background: transparent;
+    color: var(--ink);
+    border-color: var(--ink);
+}
+
+.btn--xl.btn--outline:hover {
+    background: var(--surface-tint);
+    color: var(--ink);
+    border-color: var(--ink);
+}
+
+/* ==============================================================
+ * Forms — single-line label, generous input
+ * ============================================================== */
+
+.field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.field__label {
+    font-size: 13px;
+    color: var(--ink-muted);
+}
+
+.field__helper {
+    font-size: 12.5px;
+    line-height: 1.45;
+    color: var(--ink-muted);
+}
+
+.input {
+    width: 100%;
+    padding: 12px 14px;
+    border: 1px solid var(--line);
+    background: var(--surface);
+    border-radius: var(--radius);
+    color: var(--ink);
+    font-family: inherit;
+    font-size: 14px;
+    font-weight: 400;
+    transition: border-color var(--motion);
+}
+
+.input:hover {
+    border-color: var(--line-strong);
+}
+
+.input:focus {
+    outline: none;
+    border-color: var(--ink);
+}
+
+.input--mono {
+    font-family: var(--font-mono);
+    font-size: 13px;
+    font-weight: 500;
+}
+
+.textarea {
+    min-height: 96px;
+    font-family: inherit;
+    resize: vertical;
+}
+
+/* ==============================================================
+ * Switch — minimal toggle
+ * ============================================================== */
+
+.switch {
+    position: relative;
+    display: inline-block;
+    width: 38px;
+    height: 22px;
+    flex-shrink: 0;
+}
+
+.switch input {
+    opacity: 0;
+    width: 0;
+    height: 0;
+}
+
+.switch__slider {
+    position: absolute;
+    inset: 0;
+    background: var(--line);
+    border-radius: 999px;
+    transition: background var(--motion);
+}
+
+.switch__slider::before {
+    content: "";
+    position: absolute;
+    width: 16px;
+    height: 16px;
+    left: 3px;
+    top: 3px;
+    background: var(--surface);
+    border-radius: 50%;
+    transition: transform var(--motion);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+}
+
+.switch input:checked + .switch__slider {
+    background: var(--ink);
+}
+
+.switch input:checked + .switch__slider::before {
+    transform: translateX(16px);
+}
+
+.switch-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+}
+
+.switch-row__text {
+    flex: 1;
+}
+
+.switch-row__title {
+    font-size: 14px;
+    font-weight: 700;
+    color: var(--ink);
+}
+
+.switch-row__subtitle {
+    font-size: 13px;
+    font-weight: 400;
+    color: var(--ink-muted);
+    margin-top: 2px;
+}
+
+/* ==============================================================
+ * Radio group — flat list of rows
+ * ============================================================== */
+
+.radio-group {
+    display: flex;
+    flex-direction: column;
+    gap: 0;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+}
+
+.radio {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 4px;
+    cursor: pointer;
+    font-size: 14px;
+    color: var(--ink);
+    border-bottom: 1px solid var(--line);
+}
+
+.radio:last-child {
+    border-bottom: none;
+}
+
+.radio input {
+    accent-color: var(--ink);
+    width: 16px;
+    height: 16px;
+    margin: 0;
+}
+
+.radio--selected {
+    color: var(--ink);
+    font-weight: 700;
+}
+
+/* ==============================================================
+ * Wizard (stepper) — at the entry point of the app.
+ * The hero is the step's title + lede; each step ends with an
+ * actions row (secondary "Back" on the left, primary pill on the
+ * right).
+ * ============================================================== */
+
+.wizard {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    background: var(--surface);
+}
+
+.wizard__stage {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    opacity: 0;
+    transition: opacity var(--motion);
+}
+
+.wizard__stage.is-visible {
+    opacity: 1;
+}
+
+.wizard__stage-inner {
+    flex: 1;
+    width: 100%;
+    max-width: var(--shell-max);
+    margin: 0 auto;
+    padding: 72px 24px 56px;
+    display: flex;
+    flex-direction: column;
+    gap: 32px;
+}
+
+.wizard__title {
+    font-size: 48px;
+    font-weight: 700;
+    letter-spacing: -0.035em;
+    line-height: 1.05;
+    color: var(--ink);
+    margin: 0;
+}
+
+.wizard__lede {
+    font-size: 18px;
+    line-height: 1.55;
+    color: var(--ink-muted);
+    margin: 16px 0 0;
+    max-width: 52ch;
+}
+
+.wizard__content {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    gap: 24px;
+}
+
+.wizard__actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 32px;
+    margin-top: auto;
+}
+
+/* ==============================================================
+ * Setup banner on settings view (CTA back to the wizard)
+ * ============================================================== */
+
+.setup-banner {
+    display: flex;
+    align-items: center;
+    gap: 24px;
+    padding: 24px;
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 32px;
+}
+
+.setup-banner__text {
+    flex: 1;
+}
+
+.setup-banner__title {
+    font-size: 17px;
+    font-weight: 700;
+    color: var(--ink);
+    letter-spacing: -0.01em;
+}
+
+.setup-banner__sub {
+    font-size: 13px;
+    color: var(--ink-muted);
+    margin-top: 4px;
+}
+
+/* ==============================================================
+ * Snackbar
+ * ============================================================== */
+
+.snackbar {
+    position: fixed;
+    left: 50%;
+    bottom: 24px;
+    transform: translateX(-50%);
+    background: var(--ink);
+    color: var(--surface);
+    padding: 10px 16px;
+    border-radius: var(--radius);
+    font-size: 13px;
+    font-weight: 700;
+    z-index: 1000;
+    max-width: 80vw;
+    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+}
+
+/* ==============================================================
+ * Misc
+ * ============================================================== */
+
+.divider {
+    height: 1px;
+    background: var(--line);
+    border: none;
+    margin: 32px 0;
+}
+
+.mono {
+    font-family: var(--font-mono);
+    font-size: 13px;
+}
+
+.build-footer {
+    margin-top: 56px;
+    padding-top: 24px;
+    border-top: 1px solid var(--line);
+    font-size: 12px;
+    color: var(--ink-faint);
+    font-family: var(--font-mono);
+    letter-spacing: 0;
+}

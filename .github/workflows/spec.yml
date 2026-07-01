@@ -1,0 +1,61 @@
+name: spec
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "spec/**"
+      - "sdk/bun/src/domain.ts"
+      - "sdk/bun/src/domain.generated.ts"
+      - "sdk/bun/scripts/**"
+      - "sdk/bun/package.json"
+      - ".github/workflows/spec.yml"
+  pull_request:
+    paths:
+      - "spec/**"
+      - "sdk/bun/src/domain.ts"
+      - "sdk/bun/src/domain.generated.ts"
+      - "sdk/bun/scripts/**"
+      - "sdk/bun/package.json"
+      - ".github/workflows/spec.yml"
+
+jobs:
+  lint-openapi:
+    name: Lint OpenAPI
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.1.0
+      - name: Install redocly
+        run: npm install -g @redocly/cli@1.25
+      - name: Lint spec/openapi.yaml
+        run: redocly lint --config spec/redocly.yaml spec/openapi.yaml
+
+  check-generated-types:
+    name: Verify generated SDK types are up to date
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.1.0
+      - name: Install SDK deps
+        working-directory: sdk/bun
+        run: bun install
+      - name: Regenerate types
+        working-directory: sdk/bun
+        run: bun run gen:types
+      - name: Verify no diff
+        working-directory: sdk/bun
+        run: |
+          if ! git diff --quiet -- src/domain.generated.ts; then
+            echo "::error::src/domain.generated.ts is out of date. A spec change was made without regenerating the SDK types."
+            echo "Run \`bun run gen:types\` from sdk/bun/ and commit the result."
+            git diff -- src/domain.generated.ts
+            exit 1
+          fi
+      - name: Typecheck
+        working-directory: sdk/bun
+        run: bun run typecheck

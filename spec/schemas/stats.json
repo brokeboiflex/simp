@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://anytech.dev/schemas/stats.json",
+  "title": "Stats",
+  "description": "Aggregate counts returned by `GET /stats`.",
+  "type": "object",
+  "required": [
+    "totalSentSmsCount",
+    "totalReceivedSmsCount",
+    "totalDeviceCount"
+  ],
+  "properties": {
+    "totalSentSmsCount": { "type": "integer", "minimum": 0 },
+    "totalReceivedSmsCount": { "type": "integer", "minimum": 0 },
+    "totalDeviceCount": { "type": "integer", "minimum": 0 }
+  }
+}

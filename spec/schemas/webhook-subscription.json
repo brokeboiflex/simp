@@ -1,0 +1,50 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://anytech.dev/schemas/webhook-subscription.json",
+  "title": "WebhookSubscription",
+  "description": "A subscriber that wants to be notified about events.",
+  "type": "object",
+  "required": [
+    "id",
+    "isActive",
+    "events",
+    "deliveryUrl",
+    "signingSecret",
+    "successfulDeliveryCount",
+    "deliveryFailureCount",
+    "deliveryAttemptCount",
+    "createdAt",
+    "updatedAt"
+  ],
+  "properties": {
+    "id": { "type": "string", "format": "uuid" },
+    "isActive": { "type": "boolean" },
+    "events": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "One or more of the events listed in webhooks.md."
+    },
+    "deliveryUrl": { "type": "string", "format": "uri" },
+    "signingSecret": {
+      "type": "string",
+      "description": "HMAC-SHA256 secret. Keep private."
+    },
+    "successfulDeliveryCount": { "type": "integer", "minimum": 0 },
+    "deliveryFailureCount": { "type": "integer", "minimum": 0 },
+    "deliveryAttemptCount": { "type": "integer", "minimum": 0 },
+    "lastDeliveryAttemptAt": {
+      "type": ["string", "null"],
+      "format": "date-time"
+    },
+    "lastDeliverySuccessAt": {
+      "type": ["string", "null"],
+      "format": "date-time"
+    },
+    "lastDeliveryFailureAt": {
+      "type": ["string", "null"],
+      "format": "date-time"
+    },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "updatedAt": { "type": "string", "format": "date-time" }
+  }
+}

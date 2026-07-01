@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://anytech.dev/schemas/sms.json",
+  "title": "Sms",
+  "description": "A single SMS message, sent or received. See data-model.md for the full lifecycle.",
+  "type": "object",
+  "required": [
+    "id",
+    "deviceId",
+    "type",
+    "status",
+    "createdAt",
+    "updatedAt"
+  ],
+  "properties": {
+    "id": { "type": "string", "format": "uuid" },
+    "deviceId": { "type": "string", "format": "uuid" },
+    "smsBatchId": { "type": ["string", "null"], "format": "uuid" },
+    "message": { "type": ["string", "null"] },
+    "type": { "type": "string", "enum": ["SENT", "RECEIVED"] },
+    "sender": { "type": ["string", "null"] },
+    "recipient": { "type": ["string", "null"] },
+    "status": {
+      "type": "string",
+      "description": "Lower-case. Lifecycle: `pending` -> `sent` -> `delivered`, or `pending` -> `failed`. For RECEIVED messages, status is `received`.",
+      "examples": ["pending"]
+    },
+    "receivedAt": { "type": ["string", "null"], "format": "date-time" },
+    "requestedAt": { "type": ["string", "null"], "format": "date-time" },
+    "sentAt": { "type": ["string", "null"], "format": "date-time" },
+    "deliveredAt": { "type": ["string", "null"], "format": "date-time" },
+    "failedAt": { "type": ["string", "null"], "format": "date-time" },
+    "errorCode": { "type": ["string", "null"] },
+    "errorMessage": { "type": ["string", "null"] },
+    "metadata": {
+      "type": ["object", "null"],
+      "additionalProperties": true,
+      "description": "Free-form per-SMS metadata. Used for `simNumber` etc."
+    },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "updatedAt": { "type": "string", "format": "date-time" }
+  }
+}

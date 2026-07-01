@@ -1,0 +1,218 @@
+# Data model
+
+The wire and storage shapes of the Anytech Sender protocol. The HTTP
+schema in [`openapi.yaml`](./openapi.yaml) and the storage interfaces in
+[`storage-contract.md`](./storage-contract.md) are both projections of
+this document.
+
+> **The machine-readable source of truth is [`./schemas/`](./schemas/).**
+> Each type below has a JSON Schema (2020-12) file in `schemas/`; the
+> OpenAPI spec `$ref`s those files. This document is the human-readable
+> summary — invariants, lifecycle notes, and field-by-field semantics.
+> When the two disagree, the JSON Schema wins.
+
+For the HTTP wire format, see the `$ref`s in `openapi.yaml`. For storage
+adapter implementations, map these types to your engine's idiomatic shape
+(SQL tables, documents, key-value entries, …).
+
+## Conventions
+
+- **`id`** — UUID v4 string.
+- **Timestamps** — ISO-8601, UTC, with timezone. Serialized as
+  `timestamptz` in SQL, `Date` in languages with a datetime type.
+- **`?` / nullable** — fields marked nullable may be missing, `null`, or
+  absent in the wire JSON. SDKs MUST treat them as such.
+- **Status enums** — strings, lower-case for `Sms.status` and
+  `SmsBatch.status`; upper-case for `Sms.type`.
+
+## Device
+
+A registered phone. Created by `POST /devices`. Carries the FCM token the
+backend pushes to and the hashed API key the phone uses to authenticate.
+
+```jsonc
+{
+  "id":                 "uuid",
+  "enabled":            true,                 // false = paused; backend will not push
+  "fcmToken":           "string | null",      // null = no FCM channel; sends will fail
+  "apiKeyHash":         "string | null",      // SHA-256 hex of the device's API key
+  "brand":              "string | null",
+  "manufacturer":       "string | null",
+  "model":              "string | null",
+  "serial":             "string | null",
+  "buildId":            "string | null",
+  "os":                 "string | null",
+  "osVersion":          "string | null",
+  "appVersionName":     "string | null",
+  "appVersionCode":     "number | null",
+  "simCardCount":       "number | null",
+  "sentSmsCount":       0,                     // monotonic, incremented by the SDK
+  "receivedSmsCount":   0,                     // monotonic, incremented by the SDK
+  "createdAt":          "iso8601",
+  "updatedAt":          "iso8601"
+}
+```
+
+Invariants:
+
+- `id` is assigned by the backend and is stable for the life of the row.
+- `apiKeyHash` is the SHA-256 hex digest of the plain key. The plain key
+  is returned exactly once (at `POST /devices`) and never persisted.
+- `enabled` defaults to `true` on registration unless the caller says
+  otherwise.
+- `fcmToken` may be `null` (e.g. before the phone receives its first FCM
+  token). The phone MUST refresh the token via `PATCH /devices/:id`
+  whenever Firebase rotates it.
+
+## SmsBatch
+
+A logical grouping of one or more `Sms` rows produced by a single
+`send-sms` or `send-bulk-sms` call.
+
+```jsonc
+{
+  "id":                "uuid",
+  "deviceId":          "uuid",
+  "message":           "string | null",       // template for bulk; null for single
+  "recipientCount":    "number | null",
+  "recipientPreview":  "string | null",       // human-readable summary
+  "status":            "pending | completed | failed",
+  "error":             "string | null",       // populated if status=failed
+  "completedAt":       "iso8601 | null",
+  "successCount":      0,
+  "failureCount":      0,
+  "createdAt":         "iso8601",
+  "updatedAt":         "iso8601"
+}
+```
+
+Invariants:
+
+- `status` rolls up: a batch is `completed` (or `failed`) only when every
+  sibling `Sms` is in the matching state. See
+  `update-sms-status` semantics in `openapi.yaml`.
+- `recipientPreview` is a display string the SDK builds, e.g.
+  `"+48…, +48… and 12 others"`. It's advisory only.
+
+## Sms
+
+A single message, sent or received.
+
+```jsonc
+{
+  "id":            "uuid",
+  "deviceId":      "uuid",
+  "smsBatchId":    "uuid | null",            // null for RECEIVED messages
+  "message":       "string | null",
+  "type":          "SENT | RECEIVED",
+  "sender":        "string | null",          // populated for RECEIVED
+  "recipient":     "string | null",          // populated for SENT
+  "status":        "string",                 // see lifecycle below
+  "receivedAt":    "iso8601 | null",         // RECEIVED: when phone got it
+  "requestedAt":   "iso8601 | null",         // SENT: when server queued it
+  "sentAt":        "iso8601 | null",         // SENT: when phone dispatched
+  "deliveredAt":   "iso8601 | null",         // optional, when phone gets delivery receipt
+  "failedAt":      "iso8601 | null",
+  "errorCode":     "string | null",
+  "errorMessage":  "string | null",
+  "metadata":      "object | null",          // free-form, e.g. { simNumber: 2 }
+  "createdAt":     "iso8601",
+  "updatedAt":     "iso8601"
+}
+```
+
+### Sms.type
+
+- `SENT` — created by the backend from a `send-sms` or `send-bulk-sms` call.
+- `RECEIVED` — created by the phone via `POST /devices/:id/receive-sms`.
+
+### Sms.status lifecycle (SENT)
+
+```
+pending ──► sent ──► delivered
+   │
+   └──────► failed
+```
+
+| Status | Set by | When |
+|---|---|---|
+| `pending` | backend | On `send-sms`, before FCM dispatch. |
+| `sent` | phone | `PATCH /devices/:id/sms-status` with `status: "sent"`. |
+| `delivered` | phone | `PATCH /devices/:id/sms-status` with `status: "delivered"`. |
+| `failed` | phone | `PATCH /devices/:id/sms-status` with `status: "failed"`. Also set by the backend if FCM dispatch itself fails. |
+
+### Sms.status lifecycle (RECEIVED)
+
+Single value: `received`. Set by the backend on
+`POST /devices/:id/receive-sms`. Never transitions.
+
+## WebhookSubscription
+
+A subscriber that wants to be notified about events.
+
+```jsonc
+{
+  "id":                       "uuid",
+  "isActive":                 true,
+  "events":                   ["message.received", "message.sent", "…"],
+  "deliveryUrl":              "https://…",
+  "signingSecret":            "string",          // HMAC-SHA256 secret
+  "successfulDeliveryCount":  0,
+  "deliveryFailureCount":     0,
+  "deliveryAttemptCount":     0,
+  "lastDeliveryAttemptAt":    "iso8601 | null",
+  "lastDeliverySuccessAt":    "iso8601 | null",
+  "lastDeliveryFailureAt":    "iso8601 | null",
+  "createdAt":                "iso8601",
+  "updatedAt":                "iso8601"
+}
+```
+
+Invariants:
+
+- `events` is matched exactly (no wildcards).
+- `signingSecret` is the shared secret used to sign every POST. Keep it
+  private. The backend never returns it in the wire shape except at
+  creation time; treat it like a password.
+
+## WebhookNotification
+
+A single delivery attempt in the queue. One `WebhookNotification` row is
+inserted per `(event, active subscription)` pair.
+
+```jsonc
+{
+  "id":                    "uuid",
+  "webhookSubscriptionId": "uuid",
+  "event":                 "message.received",
+  "payload":               { /* event-specific, see webhooks.md */ },
+  "smsId":                 "uuid | null",
+  "deliveredAt":           "iso8601 | null",    // null until first successful POST
+  "lastDeliveryAttemptAt": "iso8601 | null",
+  "nextDeliveryAttemptAt": "iso8601 | null",    // null when aborted or delivered
+  "deliveryAttemptCount":  0,
+  "deliveryAttemptAbortedAt": "iso8601 | null", // set when retries are exhausted
+  "createdAt":             "iso8601",
+  "updatedAt":             "iso8601"
+}
+```
+
+Lifecycle: see [`webhooks.md`](./webhooks.md).
+
+## Paginated<T>
+
+A page of results with a meta block. Used by every list endpoint.
+
+```jsonc
+{
+  "meta": {
+    "page":       1,
+    "limit":      50,
+    "total":      123,
+    "totalPages": 3
+  },
+  "data": [ /* … T … */ ]
+}
+```
+
+The metadata contract is uniform across endpoints. Page is 1-based.

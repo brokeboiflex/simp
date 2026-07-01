@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://anytech.dev/schemas/device.json",
+  "title": "Device",
+  "description": "A registered phone. Created by `POST /devices`. Carries the FCM token the backend pushes to and the hashed API key the phone uses to authenticate.",
+  "type": "object",
+  "required": [
+    "id",
+    "enabled",
+    "fcmToken",
+    "sentSmsCount",
+    "receivedSmsCount",
+    "createdAt",
+    "updatedAt"
+  ],
+  "properties": {
+    "id": { "type": "string", "format": "uuid" },
+    "enabled": { "type": "boolean" },
+    "fcmToken": { "type": ["string", "null"] },
+    "apiKeyHash": {
+      "type": ["string", "null"],
+      "description": "SHA-256 hex of the device's API key. Never the plain key."
+    },
+    "brand": { "type": ["string", "null"] },
+    "manufacturer": { "type": ["string", "null"] },
+    "model": { "type": ["string", "null"] },
+    "serial": { "type": ["string", "null"] },
+    "buildId": { "type": ["string", "null"] },
+    "os": { "type": ["string", "null"] },
+    "osVersion": { "type": ["string", "null"] },
+    "appVersionName": { "type": ["string", "null"] },
+    "appVersionCode": { "type": ["integer", "null"] },
+    "simCardCount": { "type": ["integer", "null"] },
+    "sentSmsCount": { "type": "integer" },
+    "receivedSmsCount": { "type": "integer" },
+    "createdAt": { "type": "string", "format": "date-time" },
+    "updatedAt": { "type": "string", "format": "date-time" }
+  }
+}

@@ -1,0 +1,167 @@
+import type {
+  ListNotificationsOptions,
+  NewWebhookSubscription,
+  Stores,
+  WebhookSubscriptionUpdate,
+} from "./abstractions";
+import type {
+  MessagesOptions,
+  ReceiveSMSInput,
+  SendBulkSMSInput,
+  SendSMSInput,
+  SendSMSResult,
+  UpdateSMSStatusInput,
+} from "./sms";
+import type {
+  Device,
+  Paginated,
+  Sms,
+  SmsBatch,
+  WebhookNotification,
+  WebhookSubscription,
+} from "./domain";
+import {
+  FcmClient,
+  type FcmConfig,
+  type FcmMessage,
+  type FcmSendResponse,
+} from "./fcm";
+import {
+  createWebhook,
+  enqueueWebhook,
+  getWebhook,
+  listNotifications,
+  listWebhooks,
+  startWebhookDelivery,
+  updateWebhook,
+  WebhookEvent,
+  type WebhookPayload,
+} from "./webhooks";
+import {
+  getDevice,
+  getDevices,
+  registerDevice,
+  updateDevice,
+  type RegisterDeviceInput,
+  type RegisteredDevice,
+  type UpdateDeviceInput,
+} from "./devices";
+import {
+  getMessages,
+  getReceivedSMS,
+  getSMS,
+  getSmsBatch,
+  receiveSMS,
+  sendBulkSMS,
+  sendSMS,
+  updateSMSStatus,
+} from "./sms";
+
+export interface SenderConfig {
+  stores: Stores;
+  serverSecret: string;
+  fcm: FcmConfig;
+}
+
+export interface Sender {
+  // devices
+  registerDevice(input: RegisterDeviceInput): Promise<RegisteredDevice>;
+  updateDevice(deviceId: string, input: UpdateDeviceInput): Promise<Device>;
+  getDevice(deviceId: string): Promise<Device | null>;
+  getDevices(): Promise<Device[]>;
+
+  // sms
+  sendSMS(input: SendSMSInput): Promise<SendSMSResult>;
+  sendBulkSMS(input: SendBulkSMSInput): Promise<SendSMSResult>;
+  receiveSMS(input: ReceiveSMSInput): Promise<Sms>;
+  updateSMSStatus(
+    input: UpdateSMSStatusInput,
+  ): Promise<{ success: boolean; message: string }>;
+  getMessages(
+    deviceId: string,
+    opts?: MessagesOptions,
+  ): Promise<Paginated<Sms>>;
+  getReceivedSMS(
+    deviceId: string,
+    opts?: MessagesOptions,
+  ): Promise<Paginated<Sms>>;
+  getSMS(deviceId: string, smsId: string): Promise<Sms>;
+  getSmsBatch(
+    deviceId: string,
+    batchId: string,
+  ): Promise<{ batch: SmsBatch; messages: Sms[] }>;
+
+  // stats
+  getStats(): Promise<{
+    totalSentSmsCount: number;
+    totalReceivedSmsCount: number;
+    totalDeviceCount: number;
+  }>;
+
+  // webhooks
+  createWebhook(input: NewWebhookSubscription): Promise<WebhookSubscription>;
+  listWebhooks(): Promise<WebhookSubscription[]>;
+  getWebhook(id: string): Promise<WebhookSubscription | null>;
+  updateWebhook(
+    id: string,
+    input: WebhookSubscriptionUpdate,
+  ): Promise<WebhookSubscription>;
+  listNotifications(
+    opts?: ListNotificationsOptions,
+  ): Promise<Paginated<WebhookNotification>>;
+
+  /** Start the background webhook delivery loop. Returns a stop function. */
+  startWebhookDelivery(intervalMs?: number): () => void;
+}
+
+/**
+ * Build a Sender from a config. The Sender is a thin facade over the gateway
+ * business logic; storage is fully delegated to the `Stores` adapter.
+ */
+export function createSender(config: SenderConfig): Sender {
+  const { stores, fcm: fcmConfig } = config;
+  const fcm = new FcmClient(fcmConfig);
+
+  const notify = (event: string, smsId: string) =>
+    enqueueWebhook(stores.webhooks, event, smsId);
+
+  return {
+    registerDevice: (input) => registerDevice(stores.devices, input),
+    updateDevice: (id, input) => updateDevice(stores.devices, id, input),
+    getDevice: (id) => getDevice(stores.devices, id),
+    getDevices: () => getDevices(stores.devices),
+
+    sendSMS: (input) => sendSMS(stores.devices, stores.sms, fcm, input),
+    sendBulkSMS: (input) => sendBulkSMS(stores.devices, stores.sms, fcm, input),
+    receiveSMS: (input) =>
+      receiveSMS(stores.devices, stores.sms, notify, input),
+    updateSMSStatus: (input) => updateSMSStatus(stores.sms, notify, input),
+    getMessages: (deviceId, opts) => getMessages(stores.sms, deviceId, opts),
+    getReceivedSMS: (deviceId, opts) =>
+      getReceivedSMS(stores.sms, deviceId, opts),
+    getSMS: (deviceId, smsId) => getSMS(stores.sms, deviceId, smsId),
+    getSmsBatch: (deviceId, batchId) =>
+      getSmsBatch(stores.sms, deviceId, batchId),
+
+    async getStats() {
+      const totals = await stores.devices.totals();
+      return {
+        totalSentSmsCount: totals.totalSent,
+        totalReceivedSmsCount: totals.totalReceived,
+        totalDeviceCount: totals.totalDevices,
+      };
+    },
+
+    createWebhook: (input) => createWebhook(stores.webhooks, input),
+    listWebhooks: () => listWebhooks(stores.webhooks),
+    getWebhook: (id) => getWebhook(stores.webhooks, id),
+    updateWebhook: (id, input) => updateWebhook(stores.webhooks, id, input),
+    listNotifications: (opts) => listNotifications(stores.webhooks, opts),
+
+    startWebhookDelivery: (intervalMs) =>
+      startWebhookDelivery(stores.webhooks, intervalMs),
+  };
+}
+
+export type { FcmSendResponse, FcmMessage, WebhookPayload };
+export { WebhookEvent };

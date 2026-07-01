@@ -1,5 +1,30 @@
-.vercel
+# OS / editor cruft
 .DS_Store
+Thumbs.db
+*.swp
+*.swo
+.vercel
 *-monitor
 
-.cursor
+# Tooling caches
+.cursor/
+
+# Node / Bun
+node_modules/
+
+# Bun build output (when/if we add it)
+sdk/bun/dist/
+
+# Logs (anything generated at runtime; intentional logs go elsewhere)
+*.log
+
+# Environment files — never commit secrets
+.env
+.env.*
+!.env.example
+android/local.properties
+
+# IDE
+.vscode/
+android/.idea/
+!android/.idea/.gitignore

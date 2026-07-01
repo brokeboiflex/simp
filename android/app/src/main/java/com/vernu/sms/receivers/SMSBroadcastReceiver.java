@@ -34,7 +34,7 @@ public class SMSBroadcastReceiver extends BroadcastReceiver {
 
         String deviceId = SharedPreferenceHelper.getSharedPreferenceString(context, AppConstants.SHARED_PREFS_DEVICE_ID_KEY, "");
         String apiKey = SharedPreferenceHelper.getSharedPreferenceString(context, AppConstants.SHARED_PREFS_API_KEY_KEY, "");
-        boolean receiveSMSEnabled = SharedPreferenceHelper.getSharedPreferenceBoolean(context, AppConstants.SHARED_PREFS_RECEIVE_SMS_ENABLED_KEY, false);
+        boolean receiveSMSEnabled = SharedPreferenceHelper.getSharedPreferenceBoolean(context, AppConstants.SHARED_PREFS_RECEIVE_SMS_ENABLED_KEY, true);
 
         if (deviceId.isEmpty() || apiKey.isEmpty() || !receiveSMSEnabled) {
             Log.d(TAG, "Device ID or API Key is empty or Receive SMS Feature is disabled");

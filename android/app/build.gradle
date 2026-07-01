@@ -1,6 +1,6 @@
 plugins {
     id 'com.android.application'
-    id 'org.jetbrains.kotlin.android' 
+    id 'org.jetbrains.kotlin.android'
     id 'com.google.firebase.crashlytics'
     id 'com.google.gms.google-services'
 }
@@ -46,22 +46,23 @@ android {
     }
 
     flavorDimensions "environment"
-    
+
+    // Product flavors keep dev/prod `google-services.json` and `applicationId`
+    // separate (so both builds can coexist on a single device). The API
+    // base URL is NOT baked in here — it's configured at runtime via the
+    // app's settings screen and stored in SharedPreferences. See
+    // `AppConstants.DEFAULT_API_BASE_URL` and `activities/SettingsActivity`.
     productFlavors {
         dev {
             dimension "environment"
             applicationId "com.vernu.sms.dev"
             versionNameSuffix "-dev"
-            buildConfigField "String", "API_BASE_URL", '"https://186dd5043e4d.ngrok-free.app/api/v1/sender/"'
-            buildConfigField "String", "ENVIRONMENT", '"development"'
             resValue "string", "app_name", "Sender (Dev)"
         }
-        
+
         prod {
             dimension "environment"
             applicationId "com.vernu.sms"
-            buildConfigField "String", "API_BASE_URL", '"https://backend.kancelaria.customers.anytech.click/api/v1/sender/"'
-            buildConfigField "String", "ENVIRONMENT", '"production"'
             resValue "string", "app_name", "Sender"
         }
     }
@@ -91,11 +92,10 @@ dependencies {
     implementation 'com.squareup.retrofit2:retrofit:2.9.0'
     implementation 'com.squareup.retrofit2:converter-gson:2.9.0'
     implementation 'com.journeyapps:zxing-android-embedded:4.1.0'
-    
+
     implementation 'androidx.work:work-runtime:2.7.1'
 
 //    def room_version = "2.4.2"
 //    implementation "androidx.room:room-runtime:$room_version"
 //    annotationProcessor "androidx.room:room-compiler:$room_version"
 }
-

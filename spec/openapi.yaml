@@ -1,0 +1,608 @@
+openapi: 3.1.0
+
+info:
+  title: Anytech Sender HTTP API
+  version: 0.1.0
+  summary: The contract between the Anytech Sender Android app (and any other client) and a backend SDK.
+  description: |
+    This document is the source of truth for the HTTP surface of the Anytech
+    Sender protocol. Every backend SDK (`sdk/bun/`, future `sdk/python/`,
+    `sdk/go/`, ...) MUST serve these routes with these shapes.
+
+    The path prefix shown here is the **logical** prefix. The Android app
+    points `API_BASE_URL` at the deployer's chosen mount, and the example
+    Bun server mounts the SDK at the root. Mount the SDK wherever you like;
+    the contract is path-relative to that mount.
+
+    **JSON Schemas live in [`./schemas/`](./schemas/).** This file
+    references them via `$ref`. Edit the JSON Schema files when changing
+    a shape, not the inline `components.schemas` block.
+  contact:
+    name: Anytech Sender
+    url: https://github.com/anytech/sender
+  license:
+    name: MIT
+    url: ../LICENSE
+
+servers:
+  - url: https://{host}
+    description: Production
+    variables:
+      host:
+        default: sender.example.com
+
+tags:
+  - name: Devices
+    description: Device registration, lookup, and update.
+  - name: SMS
+    description: Send and receive SMS, report status, list history.
+  - name: Stats
+    description: Aggregate counts across all devices.
+  - name: Webhooks
+    description: Event subscriptions and the delivery queue (admin).
+
+# ──────────────────────────────────────────────────────────────────────────
+# Security schemes
+# ──────────────────────────────────────────────────────────────────────────
+components:
+  securitySchemes:
+    ServerSecret:
+      type: apiKey
+      in: header
+      name: x-server-secret
+      description: |
+        Service-to-service credential. Set this once on the server and
+        distribute it to any backend that needs cross-device access.
+
+        Alternatively, send the same value in `Authorization: Bearer <secret>`.
+
+        Used for: device list, stats, webhook admin.
+    DeviceApiKey:
+      type: apiKey
+      in: header
+      name: x-api-key
+      description: |
+        Per-device API key. Returned **once** at registration and stored as
+        a SHA-256 hash on the device row. Only valid for the device it was
+        issued to.
+
+        Used for: all routes scoped to a specific device when called by the
+        phone itself.
+  parameters:
+    DeviceId:
+      name: deviceId
+      in: path
+      required: true
+      description: UUID of the device.
+      schema:
+        type: string
+        format: uuid
+  responses:
+    BadRequest:
+      description: Invalid input.
+      content:
+        application/json:
+          schema:
+            $ref: "./schemas/api-error.json"
+    Unauthorized:
+      description: Missing or invalid credentials.
+      content:
+        application/json:
+          schema:
+            $ref: "./schemas/api-error.json"
+    Forbidden:
+      description: Authenticated but not allowed for this resource.
+      content:
+        application/json:
+          schema:
+            $ref: "./schemas/api-error.json"
+    NotFound:
+      description: Resource not found.
+      content:
+        application/json:
+          schema:
+            $ref: "./schemas/api-error.json"
+
+# ──────────────────────────────────────────────────────────────────────────
+# Paths
+# ──────────────────────────────────────────────────────────────────────────
+paths:
+  /devices:
+    post:
+      tags: [Devices]
+      summary: Register a new device
+      description: |
+        Returns the device record plus the plain `apiKey`. The plain key is
+        returned **once**; the server only stores its SHA-256 hash.
+      security: [] # registration is public
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "./schemas/register-device-input.json"
+      responses:
+        "201":
+          description: Device registered.
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/registered-device.json"
+        "400": { $ref: "#/components/responses/BadRequest" }
+    get:
+      tags: [Devices]
+      summary: List all devices
+      security:
+        - ServerSecret: []
+      responses:
+        "200":
+          description: All registered devices.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "./schemas/device.json"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /devices/{deviceId}:
+    parameters:
+      - $ref: "#/components/parameters/DeviceId"
+    get:
+      tags: [Devices]
+      summary: Get one device
+      security:
+        - ServerSecret: []
+        - DeviceApiKey: []
+      responses:
+        "200":
+          description: The device.
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/device.json"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [Devices]
+      summary: Update a device
+      description: |
+        Used by the phone to refresh its FCM token, toggle `enabled`, or
+        update device-info fields. Server-secret can update any device; an
+        API key can only update its own device.
+      security:
+        - ServerSecret: []
+        - DeviceApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                enabled: { type: boolean }
+                fcmToken: { type: string }
+                brand: { type: ["string", "null"] }
+                manufacturer: { type: ["string", "null"] }
+                model: { type: ["string", "null"] }
+                serial: { type: ["string", "null"] }
+                buildId: { type: ["string", "null"] }
+                os: { type: ["string", "null"] }
+                osVersion: { type: ["string", "null"] }
+                appVersionName: { type: ["string", "null"] }
+                appVersionCode: { type: ["integer", "null"] }
+                simCardCount: { type: ["integer", "null"] }
+      responses:
+        "200":
+          description: Updated device.
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/device.json"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /devices/{deviceId}/send-sms:
+    parameters:
+      - $ref: "#/components/parameters/DeviceId"
+    post:
+      tags: [SMS]
+      summary: Send an SMS
+      description: |
+        Persists a batch + one `Sms` row per recipient, then dispatches an
+        FCM data message to the device. Sending requires the device to be
+        `enabled` and to have a non-null `fcmToken`.
+      security:
+        - ServerSecret: []
+        - DeviceApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "./schemas/send-sms-input.json"
+      responses:
+        "200":
+          description: Accepted for delivery.
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/send-sms-result.json"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /devices/{deviceId}/send-bulk-sms:
+    parameters:
+      - $ref: "#/components/parameters/DeviceId"
+    post:
+      tags: [SMS]
+      summary: Send many SMSes in one batch
+      security:
+        - ServerSecret: []
+        - DeviceApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "./schemas/send-bulk-sms-input.json"
+      responses:
+        "200":
+          description: Accepted for delivery.
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/send-sms-result.json"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /devices/{deviceId}/receive-sms:
+    parameters:
+      - $ref: "#/components/parameters/DeviceId"
+    post:
+      tags: [SMS]
+      summary: "Phone -> server: deliver an inbound SMS"
+      description: |
+        Called by the phone when it receives an SMS. Persists the message,
+        increments the device's `receivedSmsCount`, and enqueues
+        `message.received` webhook notifications.
+      security:
+        - DeviceApiKey: []
+        - ServerSecret: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "./schemas/receive-sms-input.json"
+      responses:
+        "201":
+          description: Stored.
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/sms.json"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /devices/{deviceId}/sms-status:
+    parameters:
+      - $ref: "#/components/parameters/DeviceId"
+    patch:
+      tags: [SMS]
+      summary: "Phone -> server: report status of a previously-queued SMS"
+      description: |
+        Body must include `smsId` and `status` (`sent`, `delivered`, or
+        `failed`). If the SMS belongs to a batch, the batch's status is
+        rolled up when all siblings match.
+      security:
+        - DeviceApiKey: []
+        - ServerSecret: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "./schemas/update-sms-status-input.json"
+      responses:
+        "200":
+          description: Status recorded.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  message: { type: string }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /devices/{deviceId}/messages:
+    parameters:
+      - $ref: "#/components/parameters/DeviceId"
+    get:
+      tags: [SMS]
+      summary: Paginated message history for a device
+      security:
+        - ServerSecret: []
+        - DeviceApiKey: []
+      parameters:
+        - in: query
+          name: type
+          schema:
+            type: string
+            enum: [sent, received, all]
+            default: all
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1, default: 1 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        "200":
+          description: Page of messages.
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/paginated-sms.json"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /devices/{deviceId}/get-received-sms:
+    parameters:
+      - $ref: "#/components/parameters/DeviceId"
+    get:
+      tags: [SMS]
+      summary: Paginated received-only history
+      security:
+        - ServerSecret: []
+        - DeviceApiKey: []
+      parameters:
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1, default: 1 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+      responses:
+        "200":
+          description: Page of received messages.
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/paginated-sms.json"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /devices/{deviceId}/sms/{smsId}:
+    parameters:
+      - $ref: "#/components/parameters/DeviceId"
+      - in: path
+        name: smsId
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [SMS]
+      summary: Get one SMS
+      security:
+        - ServerSecret: []
+        - DeviceApiKey: []
+      responses:
+        "200":
+          description: The SMS.
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/sms.json"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /devices/{deviceId}/sms-batch/{smsBatchId}:
+    parameters:
+      - $ref: "#/components/parameters/DeviceId"
+      - in: path
+        name: smsBatchId
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [SMS]
+      summary: Get a batch with all its messages
+      security:
+        - ServerSecret: []
+        - DeviceApiKey: []
+      responses:
+        "200":
+          description: The batch and its messages.
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/sms-batch-with-messages.json"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /sms-batch/{smsBatchId}/message:
+    parameters:
+      - in: path
+        name: smsBatchId
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [SMS]
+      summary: Fetch the message body of a batch (legacy / encrypted-body flow)
+      description: |
+        Used by the Android app when the FCM payload did not include the
+        message body. The caller supplies an `otp` and the per-device API
+        key. The server returns the unredacted message body. Most setups
+        do not need this route.
+      security:
+        - DeviceApiKey: []
+      parameters:
+        - in: query
+          name: otp
+          required: true
+          schema: { type: string }
+      responses:
+        "200":
+          description: The message body.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: { type: boolean }
+                  data:
+                    type: object
+                    properties:
+                      message: { type: string }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /stats:
+    get:
+      tags: [Stats]
+      summary: Aggregate counts
+      security:
+        - ServerSecret: []
+      responses:
+        "200":
+          description: Stats.
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/stats.json"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /webhooks:
+    get:
+      tags: [Webhooks]
+      summary: List webhook subscriptions
+      security:
+        - ServerSecret: []
+      responses:
+        "200":
+          description: All subscriptions.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: "./schemas/webhook-subscription.json"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+    post:
+      tags: [Webhooks]
+      summary: Create a webhook subscription
+      security:
+        - ServerSecret: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [events, deliveryUrl, signingSecret]
+              properties:
+                events:
+                  type: array
+                  minItems: 1
+                  items: { type: string }
+                deliveryUrl: { type: string, format: uri }
+                signingSecret: { type: string }
+                isActive: { type: boolean, default: true }
+      responses:
+        "201":
+          description: Created.
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/webhook-subscription.json"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /webhooks/{subscriptionId}:
+    parameters:
+      - in: path
+        name: subscriptionId
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [Webhooks]
+      summary: Get one subscription
+      security:
+        - ServerSecret: []
+      responses:
+        "200":
+          description: The subscription.
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/webhook-subscription.json"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+    patch:
+      tags: [Webhooks]
+      summary: Update a subscription
+      security:
+        - ServerSecret: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                isActive: { type: boolean }
+                events:
+                  type: array
+                  items: { type: string }
+                deliveryUrl: { type: string, format: uri }
+                signingSecret: { type: string }
+      responses:
+        "200":
+          description: Updated.
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/webhook-subscription.json"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /webhooks/notifications:
+    get:
+      tags: [Webhooks]
+      summary: List webhook delivery attempts
+      security:
+        - ServerSecret: []
+      parameters:
+        - in: query
+          name: page
+          schema: { type: integer, minimum: 1, default: 1 }
+        - in: query
+          name: limit
+          schema: { type: integer, minimum: 1, maximum: 200, default: 50 }
+        - in: query
+          name: webhookSubscriptionId
+          schema: { type: string, format: uuid }
+        - in: query
+          name: event
+          schema: { type: string }
+      responses:
+        "200":
+          description: Page of notifications.
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/paginated-notifications.json"
+        "401": { $ref: "#/components/responses/Unauthorized" }

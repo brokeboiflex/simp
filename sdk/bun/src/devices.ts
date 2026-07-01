@@ -1,0 +1,91 @@
+import type { DeviceStore } from "./abstractions";
+import type { Device } from "./domain";
+import { generateApiKey, hashApiKey, isUuid, pickDefined } from "./utils";
+import { badRequest, notFound } from "./errors";
+
+export interface RegisterDeviceInput {
+  enabled?: boolean;
+  fcmToken?: string;
+  brand?: string;
+  manufacturer?: string;
+  model?: string;
+  serial?: string;
+  buildId?: string;
+  os?: string;
+  osVersion?: string;
+  appVersionName?: string;
+  appVersionCode?: number;
+  simCardCount?: number;
+}
+
+export interface UpdateDeviceInput {
+  enabled?: boolean;
+  fcmToken?: string;
+  brand?: string;
+  manufacturer?: string;
+  model?: string;
+  serial?: string;
+  buildId?: string;
+  os?: string;
+  osVersion?: string;
+  appVersionName?: string;
+  appVersionCode?: number;
+  simCardCount?: number;
+}
+
+export interface RegisteredDevice {
+  device: Device;
+  /** Plain API key. Returned ONLY at registration; never stored. */
+  apiKey: string;
+}
+
+export async function registerDevice(
+  stores: DeviceStore,
+  input: RegisterDeviceInput,
+): Promise<RegisteredDevice> {
+  if (!input.fcmToken) throw badRequest("fcmToken is required");
+
+  const apiKey = generateApiKey();
+  const apiKeyHash = hashApiKey(apiKey);
+
+  const device = await stores.create({
+    enabled: input.enabled ?? true,
+    fcmToken: input.fcmToken,
+    apiKeyHash,
+    ...pickDefined(input),
+  });
+
+  return { device, apiKey };
+}
+
+export async function updateDevice(
+  stores: DeviceStore,
+  deviceId: string,
+  input: UpdateDeviceInput,
+): Promise<Device> {
+  if (!isUuid(deviceId)) throw badRequest("Invalid device id");
+  const updated = await stores.update(deviceId, pickDefined(input));
+  if (!updated) throw notFound("Device not found");
+  return updated;
+}
+
+export async function getDevice(
+  stores: DeviceStore,
+  deviceId: string,
+): Promise<Device | null> {
+  if (!isUuid(deviceId)) return null;
+  return stores.getById(deviceId);
+}
+
+export async function getDevices(stores: DeviceStore): Promise<Device[]> {
+  return stores.list();
+}
+
+export async function requireDevice(
+  stores: DeviceStore,
+  deviceId: string,
+): Promise<Device> {
+  const device = await getDevice(stores, deviceId);
+  if (!device) throw notFound("Device not found");
+  return device;
+}

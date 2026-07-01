@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://anytech.dev/schemas/api-error.json",
+  "title": "ApiError",
+  "description": "Standard error envelope. Every non-2xx response from the Anytech Sender HTTP API uses this shape.",
+  "type": "object",
+  "required": ["success", "error"],
+  "properties": {
+    "success": {
+      "type": "boolean",
+      "const": false
+    },
+    "error": {
+      "type": "string"
+    },
+    "details": {
+      "type": "object",
+      "additionalProperties": true
+    }
+  },
+  "examples": [
+    {
+      "success": false,
+      "error": "Device not found"
+    }
+  ]
+}

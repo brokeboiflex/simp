@@ -1,197 +1,187 @@
-# textbee.dev - android sms gateway
+# Anytech Sender
 
-textbee.dev is an open-source SMS gateway that enables users to send and receive SMS messages via a web dashboard or a REST API. Perfect for businesses, developers, and hobbyists who need a reliable and cost-effective way to automate SMS messaging.
-
-- **Technology stack**: React, Next.js, Node.js, NestJs, MongoDB, Android, Java
-- **Link**: [https://textbee.dev](https://textbee.dev/)
-
-![](https://ik.imagekit.io/vernu/textbee/textbee.dev-landingpage-screenshot.png?updatedAt=1749102564772)
-
-
-## Features
-
-- Send & receive SMS messages via API & dashboard
-- Use your own Android phone as an SMS gateway
-- REST API for easy integration with apps & services
-- Send Bulk SMS with CSV file
-- Multi-device support for higher SMS throughput
-- Secure API authentication with API keys
-- Webhook support
-- Self-hosting support for full control over your data
-
-
-
-
-## Getting Started
-
-1. Go to [textbee.dev](https://textbee.dev) and register or login with your account
-2. Install the app on your android phone from [textbee.dev/download](https://textbee.dev/download)
-3. Open the app and grant the permissions for SMS
-4. Go to [textbee.dev/dashboard](https://textbee.dev/dashboard) and click register device/ generate API Key
-5. Scan the QR code with the app or enter the API key manually
-6. You are ready to send SMS messages from the dashboard or from your application via the REST API
-
-**Code Snippet**: Few lines of code showing how to send an SMS message via the REST API
-
-```javascript
-const API_KEY = 'YOUR_API_KEY';
-const DEVICE_ID = 'YOUR_DEVICE_ID';
-
-await axios.post(`https://api.textbee.dev/api/v1/gateway/devices/${DEVICE_ID}/send-sms`, {
-  recipients: [ '+251912345678' ],
-  message: 'Hello World!',
-  simNumber: 1, // optional: 1 = SIM1, 2 = SIM2, ...
-}, {
-  headers: {
-    'x-api-key': API_KEY,
-  },
-});
+A generic Android SMS gateway. A phone registers with a backend, the
+backend dispatches SMS commands over Firebase Cloud Messaging, the
+phone sends via its SIM(s) and reports results back.
 
 ```
+┌──────────┐    FCM data message    ┌──────────────┐
+│  Backend │ ─────────────────────► │ Android app  │
+│   SDK    │ ◄─────── REST ──────── │  (Sender)    │
+└──────────┘                        └──────┬───────┘
+                                          │ SIM(s)
+                                          ▼
+                                    Mobile network
+```
 
-**Code Snippet**: Curl command to send an SMS message via the REST API
+## The protocol comes first
+
+> **Everything in this repo implements
+> [`./spec/`](./spec/README.md).** If you are writing a new client, a
+> new language SDK, or reviewing a change to the contract, start there.
+
+The `spec/` directory is the single source of truth:
+
+- [`spec/openapi.yaml`](./spec/openapi.yaml) — the HTTP API
+- [`spec/data-model.md`](./spec/data-model.md) — domain types
+- [`spec/storage-contract.md`](./spec/storage-contract.md) — the
+  storage interfaces a backend SDK must implement
+- [`spec/auth.md`](./spec/auth.md) — `x-server-secret` and `x-api-key`
+- [`spec/fcm.md`](./spec/fcm.md) — server → phone FCM payload
+- [`spec/webhooks.md`](./spec/webhooks.md) — event fan-out
+
+The Bun SDK's `src/domain.ts` and `src/abstractions.ts` are TypeScript
+expressions of the spec; the spec is authoritative. If the two
+disagree, fix the SDK to match the spec.
+
+## Repo layout
+
+```
+anytech-sender/
+├── android/                THE phone app (Java, branded "Sender")
+├── web/                    Web prototype (Bun + TypeScript). Dev tool — not a phone implementation.
+├── sdk/
+│   └── bun/                THE Bun/TypeScript backend SDK
+│       └── adapters/
+│           └── drizzle/    The Drizzle + Postgres storage adapter
+└── spec/                   The protocol specification (source of truth)
+```
+
+Two kinds of folder, deliberately:
+
+- **`android/`** is the only phone implementation. There is no
+  reference and there will not be another.
+- **`sdk/<language>/`** holds backend SDKs. Today: `sdk/bun/`. Adding
+  a Python, Go, or Rust backend means creating another folder and
+  expressing the `spec/` contract in that language's idioms.
+- **`web/`** is a fast-iteration preview that mirrors the Android app
+  for UI/backend work. It is **not** a phone implementation — it
+  can't send real SMS or receive real FCM. Use it to sketch flows,
+  then port the working bits to `android/`.
+
+## What's in each folder
+
+### `android/` — the phone app
+
+Java, single-module Gradle project. Two flavors exist only to keep
+`google-services.json` and `applicationId` separate so dev and prod
+builds can coexist on a single device:
+
+| Flavor | App label | applicationId |
+|---|---|---|
+| `dev` | "Sender (Dev)" | `com.vernu.sms.dev` |
+| `prod` | "Sender" | `com.vernu.sms` |
+
+**The API base URL is NOT baked in at build time.** The user enters it
+in-app from the **Settings** screen (gear icon, top-right of the main
+view) and it's stored in SharedPreferences. The default the app uses
+the very first time you open it is
+`http://10.0.2.2:3000/api/v1/sender/`, which is the Android emulator's
+loopback to the host machine — change it to point at whatever backend
+you actually run.
+
+Build (Windows):
 
 ```bash
-curl -X POST "https://api.textbee.dev/api/v1/gateway/devices/YOUR_DEVICE_ID/send-sms" \
-  -H 'x-api-key: YOUR_API_KEY' \
-  -H 'Content-Type: application/json' \
-  -d '{
-    "recipients": [ "+251912345678" ],
-    "message": "Hello World!",
-    "simNumber": 1
-  }'
+cd android
+.\gradlew.bat assembleDevDebug
+.\gradlew.bat assembleProdDebug
+.\gradlew.bat test
 ```
 
-### Receiving SMS Messages
+Firebase config (`google-services.json`) is gitignored. Drop yours into
+`app/src/dev/`, `app/src/prod/`, or `app/`.
 
-To receive SMS messages, you can enable the feature from the mobile app. You can then fetch the received SMS messages via the REST API or view them in the dashboard. (Webhook notifications are coming soon)
+Critical files:
 
-**Code Snippet**: Few lines of code showing how to fetch received SMS messages via the REST API
+- FCM receive + send: `app/src/main/java/com/vernu/sms/services/FCMService.java`
+- Retrofit interface: `app/src/main/java/com/vernu/sms/services/GatewayApiService.java`
+- API base URL resolution: `app/src/main/java/com/vernu/sms/ApiManager.java`
+- Settings UI: `app/src/main/java/com/vernu/sms/activities/SettingsActivity.java`
+- Status callbacks: `app/src/main/java/com/vernu/sms/receivers/SMSStatusReceiver.java`
+- Inbound SMS: `app/src/main/java/com/vernu/sms/receivers/SMSBroadcastReceiver.java`
 
-```javascript
-const API_KEY = 'YOUR_API_KEY';
-const DEVICE_ID = 'YOUR_DEVICE_ID';
+The Android app does **not** talk to anything in this repo directly.
+You point it (via the Settings screen) at whatever backend SDK you
+run.
 
-await axios.get(`https://api.textbee.dev/api/v1/gateway/devices/${DEVICE_ID}/get-received-sms`, {
-  headers: {
-    'x-api-key': API_KEY,
-  },
-});
+### `web/` — the browser prototype
 
-```
-
-**Code Snippet**: Curl command to fetch received SMS messages
+A Bun + TypeScript SPA that mirrors the Android app's UI and talks to
+the same backend endpoints. Used for fast UI/backend iteration. The
+prototype is layout-focused: Android-only behavior (real FCM, real SMS
+via SIM, foreground services, broadcast receivers) is intentionally
+absent — the Android app is the only place that runs those code paths.
+See [`web/README.md`](./web/README.md).
 
 ```bash
-curl -X GET "https://api.textbee.dev/api/v1/gateway/devices/YOUR_DEVICE_ID/get-received-sms"\
-  -H "x-api-key: YOUR_API_KEY"
+cd web
+bun install
+bun dev          # http://localhost:5173
 ```
 
-## Self-Hosting
+### `sdk/bun/` — the Bun SDK
 
-### Setting Up Database
+Library + Drizzle/Postgres adapter + example server. See
+[`sdk/bun/README.md`](./sdk/bun/README.md).
 
-1. **Install MongoDB on Your Server**: Follow the official MongoDB installation guide for your operating system.
-2. **Using MongoDB Atlas**: Alternatively, you can create a free database on MongoDB Atlas. Sign up at [MongoDB Atlas](https://www.mongodb.com/cloud/atlas) and follow the instructions to set up your database.
+```bash
+cd sdk/bun
+bun install
+psql "$DATABASE_URL" -f schema.sql
+bun example/server.ts
+```
 
-### Firebase Setup
+### `spec/` — the protocol
 
-1. Create a Firebase project.
-2. Enable Firebase Cloud Messaging (FCM) in your Firebase project.
-3. Obtain the Firebase credentials for backend use and the Android app.
+The HTTP, data, storage, auth, FCM, and webhook contract. Language-
+neutral, machine-readable (OpenAPI 3.1), and authoritative. See
+[`spec/README.md`](./spec/README.md).
 
-### Building the Android App
+## Use it
 
-1. Clone the repository and navigate to the Android project directory.
-2. Update the `google-services.json` file with your Firebase project configuration.
-3. Update every occurrence of `textbee.dev` with your own domain in the project.
-4. Build the app using Android Studio or the command line:
-   ```bash
-   ./gradlew assembleRelease
-   ```
+1. Pick a backend SDK. Today: `sdk/bun/`. Tomorrow: `sdk/python/`,
+   `sdk/go/`, … (any language whose community wants to maintain one).
+2. Read [`spec/`](./spec/README.md) so you know what your backend
+   promises.
+3. Apply the schema (e.g. `sdk/bun/schema.sql` for Postgres) to your
+   database, or write a new adapter for your engine.
+4. Configure env: `DATABASE_URL`, `SERVER_SECRET`, `FIREBASE_PROJECT_ID`,
+   `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`.
+5. Run the example server (or wire the SDK into your own HTTP
+   framework).
+6. Build the Android app and install on a phone.
+7. Open the app, tap the gear icon, enter your backend's base URL
+   (e.g. `http://10.0.2.2:3000/api/v1/sender/` for the emulator or
+   `https://your.host/api/v1/sender/` for production).
+8. Register the device from the main screen (paste an API key or scan
+   the QR your backend produced) — this calls `POST /devices`.
+9. Send SMS: `POST /devices/:id/send-sms` with
+   `{ recipients, message, simNumber? }` from your backend. The phone
+   receives the FCM data message, sends via the chosen SIM, and reports
+   status back.
 
-### Building the Web
+## Adding another backend SDK
 
-1. Navigate to the `web` directory.
-2. Copy the `.env.example` file to `.env`:
-   ```bash
-   cp .env.example .env
-   ```
-3. Update the `.env` file with your own credentials.
-4. Install dependencies:
-   ```bash
-   pnpm install
-   ```
-5. Build the web application:
-   ```bash
-   pnpm build
-   ```
+1. Read [`spec/`](./spec/README.md) — particularly
+   [`data-model.md`](./spec/data-model.md) and
+   [`storage-contract.md`](./spec/storage-contract.md). Do not read
+   the Bun SDK's `src/domain.ts` or `src/abstractions.ts`; those are
+   the Bun-specific expression, not the protocol.
+2. Create `sdk/<language>/` as a sibling of `sdk/bun/`.
+3. Express the three `*Store` interfaces in your language's idioms.
+4. Translate `sdk/bun/schema.sql` to your database dialect, or use the
+   Drizzle schema as a starting point.
+5. Document in the SDK folder's `README.md` and add a line to this
+   file's repo-layout block.
 
-### Building the API
+The Android app talks to whichever SDK you point it at. It doesn't
+care which language the backend runs in.
 
-1. Navigate to the `api` directory.
-2. Copy the `.env.example` file to `.env`:
-   ```bash
-   cp .env.example .env
-   ```
-3. Update the `.env` file with your own credentials.
-4. Install dependencies:
-   ```bash
-   pnpm install
-   ```
-5. Build the API:
-   ```bash
-   pnpm build
-   ```
+## History
 
-### Hosting on a VPS
-
-1. Install `pnpm`, `pm2`, and `Caddy` on your VPS.
-2. Use `pm2` to manage your Node.js processes:
-   ```bash
-   pm2 start dist/main.js --name textbee-api
-   ```
-3. Configure `Caddy` to serve your web application and API. Example Caddyfile:
-   ```
-   textbee.dev {
-       reverse_proxy /api/* localhost:3000
-       reverse_proxy /* localhost:3001
-   }
-   ```
-4. Ensure your domain points to your VPS and Caddy is configured properly.
-
-### Dockerized env
-#### Requirements:   
-- Docker installed
-1. After setting up Firebase, update your `.env` in `web` && `api` folder.
-   ```bash
-   cd web && cp .env.example .env \
-   && cd ../api && cp .env.example .env
-   ```
-2. Navigate to root folder and execute docker-compose.yml file.    
-   This will spin up `web` container, `api` container alongside with `MongoDB` and `MongoExpress`. `TextBee` database will be automatically created.
-   ```bash
-   docker compose up -d
-   ```
-   To stop the containers simply type
-   ```bash
-   docker compose down
-   ```   
-
-## Contributing
-
-Contributions are welcome!
-
-1. [Fork](https://github.com/vernu/textbee/fork) the project.
-2. Create a feature or bugfix branch from `main` branch.
-3. Make sure your commit messages and PR comment summaries are descriptive.
-4. Create a pull request to the `main` branch.
-
-## Bug Reporting and Feature Requests
-
-Please feel free to [create an issue](https://github.com/vernu/textbee/issues/new) in the repository for any bug reports or feature requests. Make sure to provide a detailed description of the issue or feature you are requesting and properly label whether it is a bug or a feature request.
-
-Please note that if you discover any vulnerability or security issue, we kindly request that you refrain from creating a public issue. Instead, send an email detailing the vulnerability to contact@textbee.dev.
-
-## For support, feedback, and questions
-Feel free to reach out to us at contact@textbee.dev or [Join our Discord server](https://discord.gg/d7vyfBpWbQ)
+Forked from [textbee.dev](https://textbee.dev), rebranded as **Sender**.
+The original textbee NestJS/MongoDB and an earlier Express/Drizzle
+rewrite were removed; the protocol now lives in [`./spec/`](./spec/)
+and the Bun SDK's `src/{domain,abstractions}.ts` is a derived
+TypeScript expression of that spec.

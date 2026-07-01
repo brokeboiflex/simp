@@ -28,7 +28,7 @@
             android:name="androidx.startup.InitializationProvider"
             android:authorities="${applicationId}.androidx-startup"
             tools:node="remove" />
-        
+
         <service
             android:name=".services.FCMService"
             android:exported="false"
@@ -79,6 +79,12 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity
+            android:name=".activities.SettingsActivity"
+            android:exported="false"
+            android:label="Settings"
+            android:parentActivityName=".activities.MainActivity"
+            android:theme="@style/Theme.SMSGateway.NoActionBar" />
         <activity
             android:name="com.journeyapps.barcodescanner.CaptureActivity"
             android:screenOrientation="portrait"

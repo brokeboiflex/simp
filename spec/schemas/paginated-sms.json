@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://anytech.dev/schemas/paginated-sms.json",
+  "title": "PaginatedSms",
+  "description": "A page of `Sms` records.",
+  "type": "object",
+  "required": ["meta", "data"],
+  "properties": {
+    "meta": { "$ref": "./paginated-meta.json" },
+    "data": {
+      "type": "array",
+      "items": { "$ref": "./sms.json" }
+    }
+  }
+}
