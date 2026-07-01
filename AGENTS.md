@@ -1,6 +1,6 @@
 # Agent operating guide
 
-This repo contains four top-level folders:
+This repo contains five top-level folders:
 
 - `android/` — the phone app (Java, Android). The only phone
   implementation; there is no reference and there won't be another.
@@ -10,6 +10,11 @@ This repo contains four top-level folders:
   module-for-module so working bits can be ported across.
 - `sdk/<language>/` — backend SDKs. Today: `sdk/bun/`. Adding
   `sdk/python/`, `sdk/go/`, … is expected.
+- `sender-mcp/` — a standalone, Firebase-backed Sender backend packaged
+  as a Model Context Protocol server. Uses Firestore for storage and
+  FCM for messaging, so the only third-party service a user has to run
+  is one Firebase project. Reuses `sdk/bun` as a local dependency;
+  the Firestore adapter lives in `sender-mcp/src/firestore/`.
 - `spec/` — the **authoritative source of truth** for the protocol
   (data model, HTTP, storage, auth, FCM, webhooks). OpenAPI 3.1 +
   markdown. Language-neutral.
@@ -42,6 +47,16 @@ does not move.
 - Typecheck: `bunx tsc --noEmit`
 - Apply schema: `psql "$DATABASE_URL" -f schema.sql`
 
+### sender-mcp (`sender-mcp/`) (Windows)
+
+- Install: `cd sender-mcp && bun install`
+- Run: `bun start` (env: `FIREBASE_SERVICE_ACCOUNT_PATH`,
+  `SERVER_SECRET`)
+- Typecheck: `bunx tsc --noEmit`
+- Deploy Firestore composite indexes:
+  `firebase deploy --only firestore:indexes --project <id>`
+  (uses `sender-mcp/firestore.indexes.json`)
+
 ## Non-obvious repo facts (don't rediscover these)
 
 - **The contract lives in `spec/`, not in `sdk/bun/src/`.** The
@@ -62,10 +77,20 @@ does not move.
   `postgres` are `peerDependencies` with `optional: true` so they
   only install when the adapter is actually used. To swap storage,
   add another `adapters/<name>/` folder and a subpath export.
+  (`sender-mcp/` takes a different route — its Firestore adapter is
+  a sibling implementation that lives inside `sender-mcp/` rather
+  than under `sdk/bun/`, and it uses `firebase-admin` as a regular
+  dependency.)
 - **Auth**: `x-server-secret` (or `Authorization: Bearer <secret>`)
   for service-to-service; `x-api-key` per device for phone-app calls.
   SDK enforces both via `requireDeviceAccess()`. Full model in
-  `spec/auth.md`.
+  `spec/auth.md`. (The `sender-mcp/` host is itself the server, so it
+  doesn't translate these — every MCP tool runs with admin scope; gate
+  per-device access at the host layer if you need it.)
+- **sender-mcp / sdk/bun coupling**: `sender-mcp` declares
+  `anytech-sender` as a workspace dependency. After editing files
+  under `sdk/bun/`, re-run `bun install` from the repo root if
+  `sdk/bun/package.json`'s `exports` map changed.
 - **Server → phone**: FCM **data** messages with key `smsData`
   containing a JSON string. The payload shape is in `spec/fcm.md`;
   the SDK ships the contract; the Android app parses it.
@@ -74,6 +99,8 @@ does not move.
 - **Webhook delivery**: background loop with exponential backoff
   (30 s → 6 h, max 6 attempts). HMAC-SHA256 signed payloads in
   `X-Anytech-Signature`. Full event spec in `spec/webhooks.md`.
+  Both `sdk/bun/example/server.ts` and `sender-mcp/bin/sender-mcp.ts`
+  start this loop on boot.
 
 ## End-to-end flows (source of truth)
 

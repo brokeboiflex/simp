@@ -44,6 +44,7 @@ anytech-sender/
 │   └── bun/                THE Bun/TypeScript backend SDK
 │       └── adapters/
 │           └── drizzle/    The Drizzle + Postgres storage adapter
+├── sender-mcp/             Standalone backend packaged as a Model Context Protocol server. Firebase (Firestore + FCM) only.
 └── spec/                   The protocol specification (source of truth)
 ```
 
@@ -132,6 +133,21 @@ psql "$DATABASE_URL" -f schema.sql
 bun example/server.ts
 ```
 
+### `sender-mcp/` — the MCP server
+
+A pre-wired, self-contained Sender backend exposed to AI agents via the
+[Model Context Protocol](https://modelcontextprotocol.io). Storage and
+messaging both live in Firebase, so the only third-party service you need
+is one Firebase project. See [`sender-mcp/README.md`](./sender-mcp/README.md).
+
+```bash
+cd sender-mcp
+bun install
+cp .env.example .env   # then fill in FIREBASE_SERVICE_ACCOUNT_PATH and SERVER_SECRET
+firebase deploy --only firestore:indexes --project <your-project>
+bun start
+```
+
 ### `spec/` — the protocol
 
 The HTTP, data, storage, auth, FCM, and webhook contract. Language-
@@ -142,6 +158,8 @@ neutral, machine-readable (OpenAPI 3.1), and authoritative. See
 
 1. Pick a backend SDK. Today: `sdk/bun/`. Tomorrow: `sdk/python/`,
    `sdk/go/`, … (any language whose community wants to maintain one).
+   Or use the pre-wired [`sender-mcp/`](./sender-mcp/) if you want a
+   Firebase-backed MCP server out of the box.
 2. Read [`spec/`](./spec/README.md) so you know what your backend
    promises.
 3. Apply the schema (e.g. `sdk/bun/schema.sql` for Postgres) to your
