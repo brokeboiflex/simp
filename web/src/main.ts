@@ -1,11 +1,10 @@
 /**
- * Entry point. Boots the router.
+ * Entry point. Boots the app coordinator.
  *
- * The router itself owns the route table. `#/` shows the stepper
- * when setup is incomplete and the dashboard otherwise; `#/setup`
- * always shows the stepper (for manual re-runs); `#/settings` shows
- * the settings view.
+ * Setup is the only alternate view. Once setup is complete, the main
+ * utility sheet owns day-to-day controls inline.
  */
 
 import * as router from "./router";
+
 router.start();

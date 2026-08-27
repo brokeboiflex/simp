@@ -4,7 +4,7 @@
  * - Resolves the base URL from `storage.getString(PREF_API_BASE_URL)`,
  *   falling back to `DEFAULT_API_BASE_URL`.
  * - `invalidateCache()` after the user saves a new URL in the
- *   settings screen, so the next request rebuilds headers.
+ *   main utility sheet, so the next request rebuilds headers.
  * - Provides a `request()` helper that mirrors the Retrofit annotations
  *   declared in `services/GatewayApiService.java`. The Android app
  *   also calls /receive-sms, /sms-status, and /sms-batch/:id/message;

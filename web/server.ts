@@ -129,6 +129,13 @@ const server = Bun.serve({
       });
     }
 
+    if (url.pathname === "/favicon.ico") {
+      const file = Bun.file(`${SERVE_DIR}/public/anytech-logo.png`);
+      return new Response(file, {
+        headers: { "cache-control": "no-store, must-revalidate" },
+      });
+    }
+
     if (url.pathname.startsWith("/src/")) {
       return serveSrc(url.pathname.slice("/".length));
     }
@@ -151,5 +158,5 @@ console.log(
   `anytech-sender web prototype on http://localhost:${server.port}\n` +
     `  backend proxy → ${BACKEND_URL}  (optional — the page renders without it)\n` +
     `  TS is transpiled on the fly by Bun.Transpiler\n` +
-    `  change the runtime base URL from the in-app Settings screen`,
+    `  change the runtime base URL from the web utility sheet`,
 );

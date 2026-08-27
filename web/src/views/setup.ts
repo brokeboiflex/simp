@@ -1,6 +1,5 @@
 /**
- * Three-step onboarding wizard. Reachable from the entry route
- * (`#/`) and from settings.
+ * Three-step onboarding wizard.
  *
  *   1. Permissions   grant SMS permissions (auto-advances on grant)
  *   2. Server        point the app at the backend
@@ -72,7 +71,7 @@ function showStep(step: Step, withFade: boolean): void {
       requestAnimationFrame(() => stage.classList.add("is-visible"));
     });
   } else {
-    // First render — show immediately.
+    // First render - show immediately.
     stage.classList.add("is-visible");
   }
 }
@@ -134,7 +133,7 @@ function actionsRow(children: HTMLElement[]): HTMLElement {
 }
 
 // ---------------------------------------------------------------------------
-// Step 1 — Permissions (auto-advances on grant)
+// Step 1 - Permissions (auto-advances on grant)
 // ---------------------------------------------------------------------------
 
 function permissionsStep(): HTMLElement {
@@ -154,7 +153,7 @@ function permissionsStep(): HTMLElement {
 }
 
 // ---------------------------------------------------------------------------
-// Step 2 — Server connection
+// Step 2 - Server connection
 // ---------------------------------------------------------------------------
 
 function serverStep(): HTMLElement {
@@ -203,7 +202,7 @@ function serverStep(): HTMLElement {
 }
 
 // ---------------------------------------------------------------------------
-// Step 3 — Registration (mock: accepts any input)
+// Step 3 - Registration (mock: accepts any input)
 // ---------------------------------------------------------------------------
 
 function registrationStep(): HTMLElement {
@@ -234,7 +233,7 @@ function registrationStep(): HTMLElement {
         storage.setString(PREF_API_KEY, apiKey);
         storage.setBool(PREF_GATEWAY_ENABLED, true);
         snackbar("Registered. Welcome aboard.");
-        router.go("#/");
+        router.showDashboard();
       },
     },
     ["Register"],

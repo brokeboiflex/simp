@@ -1,75 +1,56 @@
 /* ==============================================================
- * Design system — minimal / editorial / Silicon Valley.
+ * Design system - restrained phone utility.
  *
- * Work Sans, weights 400 (regular) + 700 (bold).
- *
- * No boxes. No shadows on content. Sections are separated by a
- * 1px hairline. Buttons and inputs share a flat, slightly squared
- * silhouette. Type carries most of the hierarchy.
- *
- * Brand palette is preserved from the Android app so the layout
- * still feels native when the design is ported back:
- *   --cream       mirrors @color/colorPrimary (#F6F4F0)
- *   --cream-ink   mirrors @color/colorOnPrimary (#2C2C2C)
- *   --accent      mirrors @color/colorSecondary (#F35B04)
+ * Flat surface, hairline sections, precise controls. No route-driven
+ * secondary page and no dashboard decoration.
  * ============================================================== */
 
 :root {
-    /* Surfaces */
-    --surface: #ffffff;
-    --surface-soft: #fafaf9;
-    --surface-tint: #f5f5f4;
+    --surface: #fdfcf9;
+    --surface-soft: #f7f5f0;
+    --surface-tint: #f0ede6;
 
-    /* Hairlines */
-    --line: #e7e5e4;
-    --line-strong: #d6d3d1;
+    --line: #e2ded6;
+    --line-strong: #ccc5b8;
 
-    /* Ink */
-    --ink: #1c1917;
-    --ink-muted: #57534e;
-    --ink-faint: #a8a29e;
+    --ink: #201d19;
+    --ink-muted: #5f574e;
+    --ink-faint: #9b9389;
 
-    /* Brand */
     --cream: #f6f4f0;
     --cream-ink: #2c2c2c;
-    --accent: #f35b04;
-    --accent-soft: #fff4ec;
+    --accent: #d9571f;
+    --accent-soft: #fff2e9;
 
-    /* Status */
-    --status-ok: #15803d;
-    --status-warn: #b45309;
-    --status-err: #b91c1c;
+    --status-ok: #207545;
+    --status-warn: #9a650f;
+    --status-err: #ad332d;
 
-    /* Type */
     --font: "Work Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
     --font-mono: ui-monospace, "JetBrains Mono", "SF Mono", Menlo, monospace;
 
-    /* Geometry */
     --radius: 6px;
-    --radius-lg: 10px;
-    --shell-max: 720px;
-
-    /* Motion */
-    --motion: 220ms cubic-bezier(0.2, 0.7, 0.2, 1);
+    --shell-max: 760px;
+    --motion: 180ms cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 
 @media (prefers-color-scheme: dark) {
     :root {
-        --surface: #0c0a09;
-        --surface-soft: #161413;
-        --surface-tint: #1f1c1a;
-        --line: #292524;
-        --line-strong: #3f3a36;
-        --ink: #f5f5f4;
-        --ink-muted: #a8a29e;
-        --ink-faint: #57534e;
+        --surface: #0f0d0b;
+        --surface-soft: #191613;
+        --surface-tint: #221e1a;
+        --line: #302a24;
+        --line-strong: #4b433a;
+        --ink: #f4efe8;
+        --ink-muted: #b5aa9d;
+        --ink-faint: #746a60;
         --cream: #2a2622;
-        --cream-ink: #f5f5f4;
-        --accent: #f35b04;
-        --accent-soft: #2a1a0d;
-        --status-ok: #4ade80;
-        --status-warn: #fbbf24;
-        --status-err: #f87171;
+        --cream-ink: #f4efe8;
+        --accent: #f07230;
+        --accent-soft: #2d1c12;
+        --status-ok: #67bf88;
+        --status-warn: #dca642;
+        --status-err: #ea7f78;
     }
 }
 
@@ -81,6 +62,7 @@ html,
 body {
     margin: 0;
     padding: 0;
+    min-height: 100%;
     font-family: var(--font);
     font-weight: 400;
     font-size: 15px;
@@ -91,15 +73,15 @@ body {
     -moz-osx-font-smoothing: grayscale;
 }
 
+button,
+input,
+textarea {
+    font: inherit;
+}
+
 #app {
     min-height: 100vh;
 }
-
-/* ==============================================================
- * Top bar — typography only, no fill or border, so it sits on the
- * page background like any other text and doesn't read as a separate
- * UI slab. Brand on the left, single action button on the right.
- * ============================================================== */
 
 .topbar {
     background: transparent;
@@ -109,10 +91,10 @@ body {
 .topbar__inner {
     max-width: var(--shell-max);
     margin: 0 auto;
-    padding: 20px 24px 16px;
+    padding: 18px 24px 12px;
     display: flex;
     align-items: center;
-    gap: 16px;
+    gap: 10px;
 }
 
 .topbar__logo {
@@ -126,12 +108,11 @@ body {
 }
 
 .topbar__btn {
+    min-height: 32px;
     background: transparent;
     border: 1px solid var(--line);
     color: var(--ink);
     border-radius: var(--radius);
-    width: 32px;
-    height: 32px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
@@ -148,111 +129,103 @@ body {
 
 .topbar__btn--text {
     width: auto;
-    padding: 0 12px;
+    padding: 0 11px;
     font-size: 13px;
     font-weight: 700;
 }
-
-.topbar__back {
-    background: transparent;
-    border: none;
-    color: var(--ink);
-    width: 32px;
-    height: 32px;
-    border-radius: var(--radius);
-    cursor: pointer;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-}
-
-.topbar__back:hover {
-    background: var(--surface-tint);
-}
-
-.topbar__title {
-    font-size: 15px;
-    font-weight: 700;
-    color: var(--ink);
-    letter-spacing: -0.01em;
-}
-
-/* ==============================================================
- * Page shell — everything sits in this centered, generous column.
- * ============================================================== */
 
 .shell {
     max-width: var(--shell-max);
     margin: 0 auto;
-    padding: 16px 24px 96px;
+    padding: 14px 24px 80px;
 }
 
-/* ==============================================================
- * Hero block (dashboard headline + tagline)
- * ============================================================== */
-
 .hero {
-    margin-bottom: 48px;
+    margin-bottom: 20px;
+}
+
+.hero--compact {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 16px;
+}
+
+.hero__eyebrow {
+    margin: 0 0 3px;
+    font-size: 13px;
+    color: var(--ink-muted);
 }
 
 .hero__title {
-    font-size: 44px;
+    font-size: 34px;
     font-weight: 700;
-    line-height: 1.05;
-    letter-spacing: -0.03em;
+    line-height: 1.12;
+    letter-spacing: 0;
     color: var(--ink);
     margin: 0;
 }
 
-.hero__lede {
-    font-size: 17px;
-    line-height: 1.55;
-    color: var(--ink-muted);
-    margin: 16px 0 0;
-    max-width: 56ch;
+.status-strip {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    border-top: 1px solid var(--line);
+    border-bottom: 1px solid var(--line);
+    margin-bottom: 16px;
 }
 
-/* ==============================================================
- * System status banner — single row of "All systems operational"
- * or its inverse. Lives directly above the section list.
- * ============================================================== */
+.status-cell {
+    min-width: 0;
+    padding: 12px 14px;
+    border-right: 1px solid var(--line);
+}
 
-.system {
-    display: flex;
+.status-cell:last-child {
+    border-right: none;
+}
+
+.status-cell__label,
+.status-cell__value {
+    display: block;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.status-cell__label {
+    font-size: 12px;
+    color: var(--ink-muted);
+}
+
+.status-cell__value {
+    display: inline-flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 16px;
-    padding: 20px 0;
-    margin-bottom: 32px;
-}
-
-.system__label {
-    font-size: 13px;
-    color: var(--ink-muted);
-    margin-bottom: 4px;
-}
-
-.system__value {
-    font-size: 17px;
+    gap: 6px;
+    margin-top: 2px;
+    font-size: 14px;
     font-weight: 700;
-    color: var(--ink);
-    letter-spacing: -0.01em;
 }
 
-/* ==============================================================
- * Sections — flat list, each separated by a hairline.
- * A section is just a header row (label + content) followed by
- * sub-rows. No boxes, no padding on the sides.
- * ============================================================== */
+.status-cell--ok .status-cell__value {
+    color: var(--status-ok);
+}
+
+.status-cell--warn .status-cell__value {
+    color: var(--status-warn);
+}
+
+.status-cell--err .status-cell__value {
+    color: var(--status-err);
+}
 
 .section {
-    padding: 32px 0;
+    padding: 30px 0;
     border-top: 1px solid var(--line);
 }
 
 .section:first-of-type {
     border-top: none;
-    padding-top: 0;
 }
 
 .section__header {
@@ -274,29 +247,44 @@ body {
 .section__label {
     font-size: 13px;
     color: var(--ink-muted);
-    margin: 0 0 6px;
+    margin: 0 0 8px;
 }
 
 .section__title {
     font-size: 17px;
+    line-height: 1.3;
     font-weight: 700;
     color: var(--ink);
-    letter-spacing: -0.01em;
+    letter-spacing: 0;
     margin: 0;
 }
 
 .section__sub {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
     font-size: 13px;
     color: var(--ink-muted);
-    margin-top: 2px;
+    margin: 2px 0 0;
 }
 
 .section__body {
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 10px;
     font-size: 14px;
     color: var(--ink);
+}
+
+.section__body--grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+}
+
+.section__span {
+    grid-column: 1 / -1;
 }
 
 .section__row {
@@ -327,73 +315,47 @@ body {
     white-space: nowrap;
 }
 
-.section__row-value--mono {
-    font-family: var(--font-mono);
-    font-size: 12.5px;
-    font-weight: 500;
-}
-
-/* ==============================================================
- * Pills (status indicator + text)
- * ============================================================== */
-
-.pill {
+.state-text {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 4px 10px;
-    border-radius: 999px;
     font-size: 12px;
+    font-weight: 700;
     color: var(--ink-muted);
-    border: 1px solid var(--line);
-    background: var(--surface);
     white-space: nowrap;
 }
 
-.pill__dot {
+.state-text--ok {
+    color: var(--status-ok);
+}
+
+.state-text--warn {
+    color: var(--status-warn);
+}
+
+.state-text--err {
+    color: var(--status-err);
+}
+
+.status-dot {
     width: 6px;
     height: 6px;
+    flex: 0 0 auto;
     border-radius: 50%;
-    background: var(--ink-faint);
+    background: currentColor;
 }
-
-.pill--ok {
-    color: var(--status-ok);
-    border-color: rgba(21, 128, 61, 0.3);
-}
-.pill--ok .pill__dot {
-    background: var(--status-ok);
-}
-.pill--warn {
-    color: var(--status-warn);
-    border-color: rgba(180, 83, 9, 0.3);
-}
-.pill--warn .pill__dot {
-    background: var(--status-warn);
-}
-.pill--err {
-    color: var(--status-err);
-    border-color: rgba(185, 28, 28, 0.3);
-}
-.pill--err .pill__dot {
-    background: var(--status-err);
-}
-
-/* ==============================================================
- * Buttons — flat, slightly squared, no shadows.
- * ============================================================== */
 
 .btn {
+    min-height: 36px;
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 6px;
-    padding: 10px 16px;
+    padding: 9px 14px;
     border-radius: var(--radius);
-    font: inherit;
     font-size: 13px;
     font-weight: 700;
-    letter-spacing: 0.01em;
+    letter-spacing: 0;
     cursor: pointer;
     border: 1px solid transparent;
     background: transparent;
@@ -410,21 +372,10 @@ body {
 .btn:hover {
     background: var(--surface-tint);
 }
+
 .btn:disabled {
     opacity: 0.45;
     cursor: not-allowed;
-    background: transparent;
-    color: var(--ink);
-}
-
-.btn--primary {
-    background: var(--cream);
-    color: var(--cream-ink);
-    border-color: var(--cream);
-}
-.btn--primary:hover {
-    background: #efede7;
-    border-color: #efede7;
 }
 
 .btn--solid {
@@ -432,9 +383,10 @@ body {
     color: var(--surface);
     border-color: var(--ink);
 }
+
 .btn--solid:hover {
-    background: #000;
-    border-color: #000;
+    background: #312d27;
+    border-color: #312d27;
 }
 
 .btn--outline {
@@ -442,30 +394,9 @@ body {
     color: var(--ink);
     border-color: var(--line-strong);
 }
+
 .btn--outline:hover {
     border-color: var(--ink);
-    background: transparent;
-}
-
-.btn--ghost {
-    background: transparent;
-    color: var(--ink-muted);
-    padding: 8px 10px;
-    border-color: transparent;
-}
-.btn--ghost:hover {
-    color: var(--ink);
-    background: transparent;
-}
-
-.btn--link {
-    background: transparent;
-    color: var(--ink);
-    padding: 6px 0;
-    border-color: transparent;
-}
-.btn--link:hover {
-    color: var(--accent);
     background: transparent;
 }
 
@@ -475,20 +406,24 @@ body {
     gap: 8px;
 }
 
+.btn-row--end {
+    justify-content: flex-end;
+}
+
 .btn--xl {
     padding: 18px 32px;
     font-size: 16px;
     border-radius: 999px;
     min-width: 220px;
-    background: #000000;
-    color: #ffffff;
-    border-color: #000000;
+    background: #201d19;
+    color: #fdfcf9;
+    border-color: #201d19;
 }
 
 .btn--xl:hover {
-    background: #292524;
-    color: #ffffff;
-    border-color: #292524;
+    background: #312d27;
+    color: #fdfcf9;
+    border-color: #312d27;
 }
 
 .btn--xl.btn--outline {
@@ -503,10 +438,6 @@ body {
     border-color: var(--ink);
 }
 
-/* ==============================================================
- * Forms — single-line label, generous input
- * ============================================================== */
-
 .field {
     display: flex;
     flex-direction: column;
@@ -519,6 +450,7 @@ body {
 }
 
 .field__helper {
+    margin: 0;
     font-size: 12.5px;
     line-height: 1.45;
     color: var(--ink-muted);
@@ -526,12 +458,11 @@ body {
 
 .input {
     width: 100%;
-    padding: 12px 14px;
+    padding: 11px 13px;
     border: 1px solid var(--line);
     background: var(--surface);
     border-radius: var(--radius);
     color: var(--ink);
-    font-family: inherit;
     font-size: 14px;
     font-weight: 400;
     transition: border-color var(--motion);
@@ -551,16 +482,6 @@ body {
     font-size: 13px;
     font-weight: 500;
 }
-
-.textarea {
-    min-height: 96px;
-    font-family: inherit;
-    resize: vertical;
-}
-
-/* ==============================================================
- * Switch — minimal toggle
- * ============================================================== */
 
 .switch {
     position: relative;
@@ -594,7 +515,7 @@ body {
     background: var(--surface);
     border-radius: 50%;
     transition: transform var(--motion);
-    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+    box-shadow: 0 1px 2px rgba(32, 29, 25, 0.2);
 }
 
 .switch input:checked + .switch__slider {
@@ -610,10 +531,16 @@ body {
     align-items: center;
     justify-content: space-between;
     gap: 16px;
+    padding: 7px 0;
+}
+
+.switch-row + .switch-row {
+    border-top: 1px dashed var(--line);
 }
 
 .switch-row__text {
     flex: 1;
+    min-width: 0;
 }
 
 .switch-row__title {
@@ -624,14 +551,9 @@ body {
 
 .switch-row__subtitle {
     font-size: 13px;
-    font-weight: 400;
     color: var(--ink-muted);
     margin-top: 2px;
 }
-
-/* ==============================================================
- * Radio group — flat list of rows
- * ============================================================== */
 
 .radio-group {
     display: flex;
@@ -664,16 +586,8 @@ body {
 }
 
 .radio--selected {
-    color: var(--ink);
     font-weight: 700;
 }
-
-/* ==============================================================
- * Wizard (stepper) — at the entry point of the app.
- * The hero is the step's title + lede; each step ends with an
- * actions row (secondary "Back" on the left, primary pill on the
- * right).
- * ============================================================== */
 
 .wizard {
     min-height: 100vh;
@@ -708,7 +622,7 @@ body {
 .wizard__title {
     font-size: 48px;
     font-weight: 700;
-    letter-spacing: -0.035em;
+    letter-spacing: 0;
     line-height: 1.05;
     color: var(--ink);
     margin: 0;
@@ -737,41 +651,6 @@ body {
     margin-top: auto;
 }
 
-/* ==============================================================
- * Setup banner on settings view (CTA back to the wizard)
- * ============================================================== */
-
-.setup-banner {
-    display: flex;
-    align-items: center;
-    gap: 24px;
-    padding: 24px;
-    border-top: 1px solid var(--line);
-    border-bottom: 1px solid var(--line);
-    margin-bottom: 32px;
-}
-
-.setup-banner__text {
-    flex: 1;
-}
-
-.setup-banner__title {
-    font-size: 17px;
-    font-weight: 700;
-    color: var(--ink);
-    letter-spacing: -0.01em;
-}
-
-.setup-banner__sub {
-    font-size: 13px;
-    color: var(--ink-muted);
-    margin-top: 4px;
-}
-
-/* ==============================================================
- * Snackbar
- * ============================================================== */
-
 .snackbar {
     position: fixed;
     left: 50%;
@@ -785,31 +664,62 @@ body {
     font-weight: 700;
     z-index: 1000;
     max-width: 80vw;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
+    box-shadow: 0 8px 24px rgba(32, 29, 25, 0.18);
 }
-
-/* ==============================================================
- * Misc
- * ============================================================== */
 
 .divider {
     height: 1px;
     background: var(--line);
     border: none;
-    margin: 32px 0;
-}
-
-.mono {
-    font-family: var(--font-mono);
-    font-size: 13px;
+    margin: 12px 0;
 }
 
 .build-footer {
-    margin-top: 56px;
-    padding-top: 24px;
+    margin-top: 24px;
+    padding-top: 20px;
     border-top: 1px solid var(--line);
     font-size: 12px;
     color: var(--ink-faint);
     font-family: var(--font-mono);
     letter-spacing: 0;
+}
+
+@media (max-width: 680px) {
+    .topbar__inner,
+    .shell,
+    .wizard__stage-inner {
+        padding-left: 16px;
+        padding-right: 16px;
+    }
+
+    .hero--compact {
+        align-items: flex-start;
+        flex-direction: column;
+    }
+
+    .status-strip,
+    .section__body--grid {
+        grid-template-columns: 1fr;
+    }
+
+    .status-cell {
+        border-right: none;
+        border-bottom: 1px solid var(--line);
+    }
+
+    .status-cell:last-child {
+        border-bottom: none;
+    }
+
+    .section__sub {
+        white-space: normal;
+    }
+
+    .btn-row--end {
+        justify-content: stretch;
+    }
+
+    .btn-row--end .btn {
+        flex: 1;
+    }
 }

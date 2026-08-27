@@ -1,16 +1,14 @@
 /**
- * Dashboard view — read-only health summary.
+ * Main utility screen for the web prototype.
  *
- * Editorial layout: a hero headline, a single system-status banner,
- * then four hairline-separated sections (Device, Gateway, Server,
- * Permissions). No cards, no shadows; type carries the hierarchy.
- * Build info lives in the settings page footer.
- *
- * Sections are read-only. To change anything, open settings from
- * the topbar gear icon.
+ * There is no separate configuration route. The daily controls live in this
+ * flat operational sheet: status, server, device, gateway, permissions.
  */
 
+import * as api from "../api";
 import {
+  APP_VERSION_CODE,
+  APP_VERSION_NAME,
   DEFAULT_API_BASE_URL,
   PREF_API_BASE_URL,
   PREF_API_KEY,
@@ -20,7 +18,7 @@ import {
   PREF_RECEIVE_SMS_ENABLED,
   PREF_STICKY_NOTIFICATION_ENABLED,
 } from "../constants";
-import { el, Icon, mount } from "../components";
+import { el, mount, snackbar } from "../components";
 import * as router from "../router";
 import * as storage from "../storage";
 
@@ -30,9 +28,12 @@ const MODEL =
     ? `${navigator.platform || "Web"} Browser`
     : "Web";
 
-// ---------------------------------------------------------------------------
-// Public entry
-// ---------------------------------------------------------------------------
+const SIM_SLOTS: { id: number; label: string }[] = [
+  { id: 1, label: "SIM 1 - T-Mobile" },
+  { id: 2, label: "SIM 2 - Vodafone" },
+];
+
+type Status = "ok" | "warn" | "err";
 
 export function renderMainView(): void {
   mount(
@@ -41,19 +42,16 @@ export function renderMainView(): void {
       renderTopbar(),
       el("main", { class: "shell" }, [
         renderHero(),
-        renderSystemBanner(),
+        renderStatusStrip(),
+        renderServerSection(),
         renderDeviceSection(),
         renderGatewaySection(),
-        renderServerSection(),
         renderPermissionsSection(),
+        renderBuildFooter(),
       ]),
     ]),
   );
 }
-
-// ---------------------------------------------------------------------------
-// Top bar
-// ---------------------------------------------------------------------------
 
 function renderTopbar(): HTMLElement {
   return el("header", { class: "topbar" }, [
@@ -68,213 +66,409 @@ function renderTopbar(): HTMLElement {
       el(
         "button",
         {
-          class: "topbar__btn",
-          "aria-label": "Settings",
-          title: "Settings",
-          onclick: () => router.go("#/settings"),
+          class: "topbar__btn topbar__btn--text",
+          onclick: () => router.showSetup(),
         },
-        [el("span", { html: Icon.settings })],
+        ["Setup"],
+      ),
+      el(
+        "button",
+        {
+          class: "topbar__btn topbar__btn--text",
+          onclick: () => location.reload(),
+        },
+        ["Reload"],
       ),
     ]),
   ]);
 }
 
-// ---------------------------------------------------------------------------
-// Hero
-// ---------------------------------------------------------------------------
-
 function renderHero(): HTMLElement {
-  return el("section", { class: "hero" }, [
-    el("h1", { class: "hero__title" }, [statusTitle(overallHealth())]),
-    el("p", { class: "hero__lede" }, [
-      "No further action on this phone required. You should be able to send SMS messages using this device now.",
-    ]),
-  ]);
-}
-
-function statusTitle(status: Status): string {
-  if (status === "ok") return "All systems operational.";
-  if (status === "warn") return "Some settings need attention.";
-  return "Setup is incomplete.";
-}
-
-// ---------------------------------------------------------------------------
-// System banner
-// ---------------------------------------------------------------------------
-
-function renderSystemBanner(): HTMLElement {
   const status = overallHealth();
-  const label =
-    status === "ok"
-      ? "Operational"
-      : status === "warn"
-        ? "Degraded"
-        : "Setup required";
-  return el("section", { class: "system" }, [
+  return el("section", { class: "hero hero--compact" }, [
     el("div", {}, [
-      el("div", { class: "system__label" }, ["System status"]),
-      el("div", { class: "system__value" }, [label]),
+      el("p", { class: "hero__eyebrow" }, ["Device console"]),
+      el("h1", { class: "hero__title" }, ["SMS gateway"]),
     ]),
-    pill(status, label),
+    stateText(status, statusTitle(status)),
   ]);
 }
 
-// ---------------------------------------------------------------------------
-// Section: Device
-// ---------------------------------------------------------------------------
-
-function renderDeviceSection(): HTMLElement {
-  const deviceId = storage.getString(PREF_DEVICE_ID, "");
-  const apiKey = storage.getString(PREF_API_KEY, "");
-  const registered = !!(deviceId && apiKey);
-  const status: Status = registered ? "ok" : "err";
-
-  return el("section", { class: "section" }, [
-    el("div", { class: "section__header" }, [
-      el("div", { class: "section__top" }, [
-        el("p", { class: "section__label" }, ["Device"]),
-        pill(status, registered ? "Registered" : "Missing"),
-      ]),
-      el("h2", { class: "section__title" }, [
-        registered ? BRAND + " " + MODEL : "Not registered",
-      ]),
-      el("p", { class: "section__sub", title: deviceId }, [
-        registered
-          ? `ID ${deviceId || "—"}`
-          : "No device has been registered with the backend yet.",
-      ]),
-    ]),
+function renderStatusStrip(): HTMLElement {
+  const server = serverState();
+  const registered = isRegistered();
+  const gateway = storage.getBool(PREF_GATEWAY_ENABLED, false);
+  const permissions = permissionsGranted();
+  return el("section", { class: "status-strip", "aria-label": "Status" }, [
+    statusCell("Server", server.label, server.status),
+    statusCell(
+      "Device",
+      registered ? "Registered" : "Missing",
+      registered ? "ok" : "err",
+    ),
+    statusCell("Gateway", gateway ? "On" : "Off", gateway ? "ok" : "warn"),
+    statusCell(
+      "SMS access",
+      permissions ? "Granted" : "Missing",
+      permissions ? "ok" : "err",
+    ),
   ]);
 }
-
-// ---------------------------------------------------------------------------
-// Section: Gateway
-// ---------------------------------------------------------------------------
-
-function renderGatewaySection(): HTMLElement {
-  const enabled = storage.getBool(PREF_GATEWAY_ENABLED, false);
-  const receive = storage.getBool(PREF_RECEIVE_SMS_ENABLED, true);
-  const sticky = storage.getBool(PREF_STICKY_NOTIFICATION_ENABLED, true);
-  const simRaw = storage.getInt(PREF_PREFERRED_SIM, -1);
-
-  const simLabel =
-    simRaw === -1
-      ? "Phone default"
-      : simRaw === 1
-        ? "SIM 1 · T-Mobile"
-        : simRaw === 2
-          ? "SIM 2 · Vodafone"
-          : `SIM ${simRaw}`;
-
-  const status: Status = enabled ? "ok" : "warn";
-
-  return el("section", { class: "section" }, [
-    el("div", { class: "section__header" }, [
-      el("div", { class: "section__top" }, [
-        el("p", { class: "section__label" }, ["Gateway"]),
-        pill(status, enabled ? "On" : "Off"),
-      ]),
-      el("h2", { class: "section__title" }, [enabled ? "Enabled" : "Disabled"]),
-      el("p", { class: "section__sub" }, [
-        "The runtime state of the SMS gateway on this device.",
-      ]),
-    ]),
-    el("div", { class: "section__body" }, [
-      row("Receiving SMS", receive ? "On" : "Off"),
-      row("Sticky notifications", sticky ? "On" : "Off"),
-      row("Default SIM", simLabel),
-    ]),
-  ]);
-}
-
-// ---------------------------------------------------------------------------
-// Section: Server
-// ---------------------------------------------------------------------------
 
 function renderServerSection(): HTMLElement {
-  const saved = storage.getString(PREF_API_BASE_URL, "").trim();
-  const url = saved === "" ? DEFAULT_API_BASE_URL : saved;
-  const isDefault = saved === "";
-  const status: Status = isDefault ? "warn" : "ok";
+  const server = serverState();
+  const input = el("input", {
+    class: "input input--mono",
+    type: "url",
+    value: server.url,
+    placeholder: DEFAULT_API_BASE_URL,
+  }) as HTMLInputElement;
 
   return el("section", { class: "section" }, [
-    el("div", { class: "section__header" }, [
-      el("div", { class: "section__top" }, [
-        el("p", { class: "section__label" }, ["Server"]),
-        pill(status, isDefault ? "Default" : "Configured"),
-      ]),
-      el("h2", { class: "section__title" }, [
-        isDefault ? "Default emulator URL" : "Custom URL",
-      ]),
-      el("p", { class: "section__sub" }, [
-        "The backend SDK this device talks to.",
-      ]),
-    ]),
+    sectionHeader("Server", server.status, server.label, "Backend URL"),
     el("div", { class: "section__body" }, [
-      el("div", { class: "section__row" }, [
-        el("div", { class: "section__row-key" }, ["URL"]),
+      el("div", { class: "field" }, [
+        el("label", { class: "field__label" }, ["URL"]),
+        input,
+        el("p", { class: "field__helper" }, [
+          "Dev proxy: http://localhost:5173/",
+        ]),
+      ]),
+      el("div", { class: "btn-row btn-row--end" }, [
         el(
-          "div",
+          "button",
           {
-            class: "section__row-value section__row-value--mono",
-            title: url,
+            class: "btn btn--outline",
+            onclick: () => {
+              storage.clear(PREF_API_BASE_URL);
+              api.invalidateCache();
+              snackbar("Reset to default endpoint.");
+              renderMainView();
+            },
           },
-          [url],
+          ["Reset"],
+        ),
+        el(
+          "button",
+          {
+            class: "btn btn--solid",
+            onclick: () => {
+              const value = input.value.trim();
+              if (!value) {
+                snackbar("URL can't be empty.");
+                return;
+              }
+              if (
+                !value.startsWith("http://") &&
+                !value.startsWith("https://")
+              ) {
+                snackbar("URL must start with http:// or https://.");
+                return;
+              }
+              storage.setString(PREF_API_BASE_URL, value);
+              api.invalidateCache();
+              snackbar("Endpoint saved.");
+              renderMainView();
+            },
+          },
+          ["Save"],
         ),
       ]),
     ]),
   ]);
 }
 
-// ---------------------------------------------------------------------------
-// Section: Permissions
-// ---------------------------------------------------------------------------
+function renderDeviceSection(): HTMLElement {
+  const deviceId = storage.getString(PREF_DEVICE_ID, "");
+  const apiKey = storage.getString(PREF_API_KEY, "");
+  const registered = !!(deviceId && apiKey);
 
-function renderPermissionsSection(): HTMLElement {
-  const granted = storage.getBool("WEB_PERMS_OK", false);
-  const status: Status = granted ? "ok" : "err";
+  const deviceIdInput = el("input", {
+    class: "input input--mono",
+    type: "text",
+    placeholder: "Device id",
+    value: deviceId,
+  }) as HTMLInputElement;
+
+  const apiKeyInput = el("input", {
+    class: "input input--mono",
+    type: "text",
+    placeholder: "API key",
+    value: apiKey,
+  }) as HTMLInputElement;
+
+  const actions: HTMLElement[] = [];
+  if (registered) {
+    actions.push(
+      el(
+        "button",
+        {
+          class: "btn btn--outline",
+          onclick: () => {
+            storage.clear(PREF_DEVICE_ID);
+            storage.clear(PREF_API_KEY);
+            storage.setBool(PREF_GATEWAY_ENABLED, false);
+            snackbar("Device unregistered.");
+            renderMainView();
+          },
+        },
+        ["Unregister"],
+      ),
+    );
+  }
+  actions.push(
+    el(
+      "button",
+      {
+        class: "btn btn--solid",
+        onclick: () => void onRegister(deviceIdInput.value, apiKeyInput.value),
+      },
+      [registered ? "Update" : "Connect"],
+    ),
+  );
 
   return el("section", { class: "section" }, [
-    el("div", { class: "section__header" }, [
-      el("div", { class: "section__top" }, [
-        el("p", { class: "section__label" }, ["Permissions"]),
-        pill(status, granted ? "Granted" : "Missing"),
+    sectionHeader(
+      "Device",
+      registered ? "ok" : "err",
+      registered ? "Registered" : "Missing",
+      registered ? `${BRAND} ${MODEL}` : "Device credentials",
+      registered ? `ID ${deviceId}` : "Paste the backend API key.",
+    ),
+    el("div", { class: "section__body section__body--grid" }, [
+      el("div", { class: "field" }, [
+        el("label", { class: "field__label" }, ["Device ID"]),
+        deviceIdInput,
       ]),
-      el("h2", { class: "section__title" }, [
-        granted ? "All granted" : "Required permissions missing",
+      el("div", { class: "field" }, [
+        el("label", { class: "field__label" }, ["API key"]),
+        apiKeyInput,
       ]),
-      el("p", { class: "section__sub" }, [
-        "SEND_SMS · READ_SMS · RECEIVE_SMS · READ_PHONE_STATE.",
+      el("div", { class: "btn-row btn-row--end section__span" }, actions),
+    ]),
+  ]);
+}
+
+async function onRegister(
+  deviceIdInput: string,
+  apiKey: string,
+): Promise<void> {
+  if (!apiKey.trim()) {
+    snackbar("API key is required.");
+    return;
+  }
+  const apiKeyTrimmed = apiKey.trim();
+  const typedDeviceId = deviceIdInput.trim();
+  const existing = storage.getString(PREF_DEVICE_ID, "");
+  const payload = {
+    enabled: true,
+    fcmToken: `web-${crypto.randomUUID()}`,
+    simCardCount: SIM_SLOTS.length,
+    brand: BRAND,
+    manufacturer: BRAND,
+    model: MODEL,
+    buildId: "web",
+    os: navigator.userAgent,
+    appVersionCode: APP_VERSION_CODE,
+    appVersionName: APP_VERSION_NAME,
+  };
+  try {
+    let deviceId = typedDeviceId;
+    if (existing || typedDeviceId) {
+      const target = typedDeviceId || existing;
+      const res = await api.updateDevice(target, apiKeyTrimmed, payload);
+      deviceId = (res.data?._id as string) ?? target;
+    } else {
+      const res = await api.registerDevice(apiKeyTrimmed, payload);
+      deviceId = (res.data?._id as string) ?? "";
+    }
+    if (!deviceId) throw new Error("Backend did not return a device id");
+    storage.setString(PREF_DEVICE_ID, deviceId);
+    storage.setString(PREF_API_KEY, apiKeyTrimmed);
+    storage.setBool(PREF_GATEWAY_ENABLED, true);
+    snackbar("Device saved.");
+    renderMainView();
+  } catch (err) {
+    snackbar(`Registration failed: ${(err as Error).message}`);
+  }
+}
+
+function renderGatewaySection(): HTMLElement {
+  const enabled = storage.getBool(PREF_GATEWAY_ENABLED, false);
+  return el("section", { class: "section" }, [
+    sectionHeader(
+      "Gateway",
+      enabled ? "ok" : "warn",
+      enabled ? "On" : "Off",
+      "Runtime controls",
+    ),
+    el("div", { class: "section__body" }, [
+      switchRow({
+        title: "Gateway",
+        subtitle: "Outbound SMS worker",
+        prefKey: PREF_GATEWAY_ENABLED,
+        defaultOn: false,
+      }),
+      switchRow({
+        title: "Receive SMS",
+        subtitle: "Inbound forwarding",
+        prefKey: PREF_RECEIVE_SMS_ENABLED,
+        defaultOn: true,
+      }),
+      switchRow({
+        title: "Sticky notification",
+        subtitle: "Foreground keep-alive",
+        prefKey: PREF_STICKY_NOTIFICATION_ENABLED,
+        defaultOn: true,
+      }),
+      el("div", { class: "divider" }),
+      el("div", {}, [
+        el("p", { class: "section__label" }, ["Default SIM"]),
+        renderSimRadioGroup(),
       ]),
     ]),
   ]);
 }
 
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-type Status = "ok" | "warn" | "err";
-
-function overallHealth(): Status {
-  const registered = !!(
-    storage.getString(PREF_DEVICE_ID, "") && storage.getString(PREF_API_KEY, "")
+function renderPermissionsSection(): HTMLElement {
+  const granted = permissionsGranted();
+  const actions = granted
+    ? [
+        el(
+          "button",
+          {
+            class: "btn btn--outline",
+            onclick: () => {
+              storage.setBool("WEB_PERMS_OK", false);
+              snackbar("Permissions cleared.");
+              renderMainView();
+            },
+          },
+          ["Clear"],
+        ),
+      ]
+    : [];
+  actions.push(
+    el(
+      "button",
+      {
+        class: "btn btn--solid",
+        onclick: () => {
+          storage.setBool("WEB_PERMS_OK", true);
+          snackbar("Permissions granted.");
+          renderMainView();
+        },
+      },
+      [granted ? "Re-grant" : "Grant"],
+    ),
   );
-  const granted = storage.getBool("WEB_PERMS_OK", false);
-  if (!registered || !granted) return "err";
-  return "ok";
+
+  return el("section", { class: "section" }, [
+    sectionHeader(
+      "Permissions",
+      granted ? "ok" : "err",
+      granted ? "Granted" : "Missing",
+      "SMS permissions",
+    ),
+    el("div", { class: "section__body" }, [
+      row("SEND_SMS", granted ? "Ready" : "Missing"),
+      row("READ_SMS", granted ? "Ready" : "Missing"),
+      row("RECEIVE_SMS", granted ? "Ready" : "Missing"),
+      row("READ_PHONE_STATE", granted ? "Ready" : "Missing"),
+      el("div", { class: "btn-row btn-row--end" }, actions),
+    ]),
+  ]);
 }
 
-function pill(status: Status, label: string): HTMLElement {
-  const cls =
-    status === "ok"
-      ? "pill pill--ok"
-      : status === "warn"
-        ? "pill pill--warn"
-        : "pill pill--err";
-  return el("span", { class: cls }, [
-    el("span", { class: "pill__dot" }),
+function switchRow(opts: {
+  title: string;
+  subtitle: string;
+  prefKey: string;
+  defaultOn?: boolean;
+}): HTMLElement {
+  const checkbox = el("input", {
+    type: "checkbox",
+    checked: storage.getBool(opts.prefKey, opts.defaultOn ?? false),
+    onchange: (e: Event) => {
+      const next = (e.target as HTMLInputElement).checked;
+      storage.setBool(opts.prefKey, next);
+      snackbar(`${opts.title}: ${next ? "on" : "off"}`);
+      renderMainView();
+    },
+  }) as HTMLInputElement;
+
+  return el("div", { class: "switch-row" }, [
+    el("div", { class: "switch-row__text" }, [
+      el("div", { class: "switch-row__title" }, [opts.title]),
+      el("div", { class: "switch-row__subtitle" }, [opts.subtitle]),
+    ]),
+    el("label", { class: "switch" }, [
+      checkbox,
+      el("span", { class: "switch__slider" }),
+    ]),
+  ]);
+}
+
+function renderSimRadioGroup(): HTMLElement {
+  const preferredSim = storage.getInt(PREF_PREFERRED_SIM, -1);
+  const group = el("div", { class: "radio-group" });
+  group.appendChild(simRadio(-1, "Phone default", preferredSim === -1));
+  for (const slot of SIM_SLOTS) {
+    group.appendChild(simRadio(slot.id, slot.label, preferredSim === slot.id));
+  }
+  return group;
+}
+
+function simRadio(id: number, label: string, selected: boolean): HTMLElement {
+  const radio = el("input", {
+    type: "radio",
+    name: "preferred-sim",
+    value: String(id),
+    checked: selected,
+    onchange: () => {
+      if (id === -1) storage.clear(PREF_PREFERRED_SIM);
+      else storage.setInt(PREF_PREFERRED_SIM, id);
+      snackbar(`Default SIM: ${label}`);
+      renderMainView();
+    },
+  }) as HTMLInputElement;
+
+  return el("label", { class: selected ? "radio radio--selected" : "radio" }, [
+    radio,
     label,
+  ]);
+}
+
+function renderBuildFooter(): HTMLElement {
+  return el("footer", { class: "build-footer" }, [
+    `Anytech Sender - v${APP_VERSION_NAME} - build ${APP_VERSION_CODE}`,
+  ]);
+}
+
+function sectionHeader(
+  label: string,
+  status: Status,
+  statusLabel: string,
+  title: string,
+  sub?: string,
+): HTMLElement {
+  return el("div", { class: "section__header" }, [
+    el("div", { class: "section__top" }, [
+      el("p", { class: "section__label" }, [label]),
+      stateText(status, statusLabel),
+    ]),
+    el("h2", { class: "section__title" }, [title]),
+    sub ? el("p", { class: "section__sub" }, [sub]) : el("span"),
+  ]);
+}
+
+function statusCell(label: string, value: string, status: Status): HTMLElement {
+  return el("div", { class: `status-cell status-cell--${status}` }, [
+    el("span", { class: "status-cell__label" }, [label]),
+    el("span", { class: "status-cell__value" }, [
+      el("span", { class: "status-dot" }),
+      value,
+    ]),
   ]);
 }
 
@@ -282,5 +476,43 @@ function row(key: string, value: string): HTMLElement {
   return el("div", { class: "section__row" }, [
     el("div", { class: "section__row-key" }, [key]),
     el("div", { class: "section__row-value" }, [value]),
+  ]);
+}
+
+function overallHealth(): Status {
+  if (!isRegistered() || !permissionsGranted()) return "err";
+  if (!storage.getBool(PREF_GATEWAY_ENABLED, false)) return "warn";
+  if (serverState().status === "warn") return "warn";
+  return "ok";
+}
+
+function statusTitle(status: Status): string {
+  if (status === "ok") return "Ready";
+  if (status === "warn") return "Attention";
+  return "Blocked";
+}
+
+function isRegistered(): boolean {
+  return !!(
+    storage.getString(PREF_DEVICE_ID, "") && storage.getString(PREF_API_KEY, "")
+  );
+}
+
+function permissionsGranted(): boolean {
+  return storage.getBool("WEB_PERMS_OK", false);
+}
+
+function serverState(): { url: string; label: string; status: Status } {
+  const saved = storage.getString(PREF_API_BASE_URL, "").trim();
+  if (!saved) {
+    return { url: DEFAULT_API_BASE_URL, label: "Default", status: "warn" };
+  }
+  return { url: saved, label: "Configured", status: "ok" };
+}
+
+function stateText(status: Status, label: string): HTMLElement {
+  return el("span", { class: `state-text state-text--${status}` }, [
+    el("span", { class: "status-dot" }),
+    label,
   ]);
 }
