@@ -3,6 +3,7 @@ package com.vernu.sms.activities;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
+import androidx.core.content.ContextCompat;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -47,8 +48,13 @@ public class MainActivity extends AppCompatActivity {
     private Button registerDeviceBtn, grantSMSPermissionBtn, scanQRBtn, checkUpdatesBtn;
     private ImageButton copyDeviceIdImgBtn;
     private TextView deviceBrandAndModelTxt, deviceIdTxt, appVersionNameTxt, appVersionCodeTxt, smsPermissionsRequiredTxt;
+    private TextView overallStatusTxt, statusServerValueTxt, statusDeviceValueTxt, statusGatewayValueTxt, statusPermissionsValueTxt;
+    private View overallStatusDot, statusServerDot, statusDeviceDot, statusGatewayDot, statusPermissionsDot;
     private RadioGroup defaultSimSlotRadioGroup;
     private ImageButton settingsButton;
+    private static final int STATUS_OK = 0;
+    private static final int STATUS_WARN = 1;
+    private static final int STATUS_ERR = 2;
     private static final int SCAN_QR_REQUEST_CODE = 49374;
     private static final int PERMISSION_REQUEST_CODE = 0;
     private String deviceId = null;
@@ -78,9 +84,19 @@ public class MainActivity extends AppCompatActivity {
         appVersionNameTxt = findViewById(R.id.appVersionNameTxt);
         appVersionCodeTxt = findViewById(R.id.appVersionCodeTxt);
         settingsButton = findViewById(R.id.settingsButton);
+        overallStatusTxt = findViewById(R.id.overallStatusTxt);
+        statusServerValueTxt = findViewById(R.id.statusServerValueTxt);
+        statusDeviceValueTxt = findViewById(R.id.statusDeviceValueTxt);
+        statusGatewayValueTxt = findViewById(R.id.statusGatewayValueTxt);
+        statusPermissionsValueTxt = findViewById(R.id.statusPermissionsValueTxt);
+        overallStatusDot = findViewById(R.id.overallStatusDot);
+        statusServerDot = findViewById(R.id.statusServerDot);
+        statusDeviceDot = findViewById(R.id.statusDeviceDot);
+        statusGatewayDot = findViewById(R.id.statusGatewayDot);
+        statusPermissionsDot = findViewById(R.id.statusPermissionsDot);
         // checkUpdatesBtn = findViewById(R.id.checkUpdatesBtn);
 
-        deviceIdTxt.setText(deviceId);
+        deviceIdTxt.setText(deviceId == null || deviceId.isEmpty() ? "Not registered" : deviceId);
         deviceIdEditText.setText(deviceId);
         deviceBrandAndModelTxt.setText(Build.BRAND + " " + Build.MODEL);
 
@@ -110,20 +126,16 @@ public class MainActivity extends AppCompatActivity {
             Log.d(TAG, "Starting sticky notification service on app start");
         }
 
-        if (deviceId == null || deviceId.isEmpty()) {
-            registerDeviceBtn.setText("Zarejestruj");
-        } else {
-            registerDeviceBtn.setText("Zaktualizuj");
-        }
+        refreshRegisterButtonLabel();
 
         String[] missingPermissions = Arrays.stream(AppConstants.requiredPermissions).filter(permission -> !TextBeeUtils.isPermissionGranted(mContext, permission)).toArray(String[]::new);
         if (missingPermissions.length == 0) {
-            smsPermissionsRequiredTxt.setVisibility(View.GONE);
+            renderPermissionMessage(true);
             grantSMSPermissionBtn.setEnabled(false);
-            grantSMSPermissionBtn.setText("Uprawnienia nadane");
+            grantSMSPermissionBtn.setText("Permissions granted");
             renderAvailableSimOptions();
         } else {
-            smsPermissionsRequiredTxt.setVisibility(View.VISIBLE);
+            renderPermissionMessage(false);
             Snackbar.make(grantSMSPermissionBtn, "Please Grant Required Permissions to continue: " + Arrays.toString(missingPermissions), Snackbar.LENGTH_SHORT).show();
             grantSMSPermissionBtn.setEnabled(true);
             grantSMSPermissionBtn.setOnClickListener(this::handleRequestPermissions);
@@ -174,10 +186,11 @@ public class MainActivity extends AppCompatActivity {
                                             if (SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_STICKY_NOTIFICATION_ENABLED_KEY, true)) {
                                                 TextBeeUtils.startStickyNotificationService(mContext);
                                             }
-                                        } else {
+                    } else {
                         TextBeeUtils.stopStickyNotificationService(mContext);
                     }
                     compoundButton.setEnabled(true);
+                    refreshStatusIndicators();
                 }
                 @Override
                 public void onFailure(Call<RegisterDeviceResponseDTO> call, Throwable t) {
@@ -229,6 +242,8 @@ public class MainActivity extends AppCompatActivity {
             intentIntegrator.initiateScan();
         });
 
+        refreshStatusIndicators();
+
         // checkUpdatesBtn.setOnClickListener(view -> {
         //     String versionInfo = BuildConfig.VERSION_NAME + "(" + BuildConfig.VERSION_CODE + ")";
         //     String encodedVersionInfo = android.net.Uri.encode(versionInfo);
@@ -236,6 +251,73 @@ public class MainActivity extends AppCompatActivity {
         //     Intent browserIntent = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(downloadUrl));
         //     startActivity(browserIntent);
         // });
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        if (overallStatusTxt != null) {
+            refreshStatusIndicators();
+        }
+    }
+
+    private void refreshStatusIndicators() {
+        String savedServer = SharedPreferenceHelper.getSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_API_BASE_URL_KEY, "");
+        boolean serverConfigured = savedServer != null && !savedServer.trim().isEmpty();
+        boolean registered = isDeviceRegistered();
+        boolean gatewayEnabled = SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_GATEWAY_ENABLED_KEY, false);
+        boolean permissionsGranted = hasRequiredPermissions();
+
+        setStatus(statusServerDot, statusServerValueTxt, serverConfigured ? "Configured" : "Default", serverConfigured ? STATUS_OK : STATUS_WARN);
+        setStatus(statusDeviceDot, statusDeviceValueTxt, registered ? "Registered" : "Missing", registered ? STATUS_OK : STATUS_ERR);
+        setStatus(statusGatewayDot, statusGatewayValueTxt, gatewayEnabled ? "On" : "Off", gatewayEnabled ? STATUS_OK : STATUS_WARN);
+        setStatus(statusPermissionsDot, statusPermissionsValueTxt, permissionsGranted ? "Granted" : "Missing", permissionsGranted ? STATUS_OK : STATUS_ERR);
+
+        int overallStatus = STATUS_OK;
+        String overallLabel = "Ready";
+        if (!registered || !permissionsGranted) {
+            overallStatus = STATUS_ERR;
+            overallLabel = "Blocked";
+        } else if (!gatewayEnabled || !serverConfigured) {
+            overallStatus = STATUS_WARN;
+            overallLabel = "Attention";
+        }
+        setStatus(overallStatusDot, overallStatusTxt, overallLabel, overallStatus);
+    }
+
+    private void setStatus(View dot, TextView label, String text, int status) {
+        int colorRes = R.color.status_err;
+        int dotRes = R.drawable.status_dot_err;
+        if (status == STATUS_OK) {
+            colorRes = R.color.status_ok;
+            dotRes = R.drawable.status_dot_ok;
+        } else if (status == STATUS_WARN) {
+            colorRes = R.color.status_warn;
+            dotRes = R.drawable.status_dot_warn;
+        }
+        dot.setBackgroundResource(dotRes);
+        label.setText(text);
+        label.setTextColor(ContextCompat.getColor(this, colorRes));
+    }
+
+    private void renderPermissionMessage(boolean granted) {
+        smsPermissionsRequiredTxt.setVisibility(View.VISIBLE);
+        smsPermissionsRequiredTxt.setText(granted ? "All required SMS permissions granted" : "Missing required SMS permissions");
+        smsPermissionsRequiredTxt.setTextColor(ContextCompat.getColor(this, granted ? R.color.status_ok : R.color.status_err));
+    }
+
+    private boolean hasRequiredPermissions() {
+        return Arrays.stream(AppConstants.requiredPermissions).allMatch(permission -> TextBeeUtils.isPermissionGranted(mContext, permission));
+    }
+
+    private boolean isDeviceRegistered() {
+        String savedDeviceId = SharedPreferenceHelper.getSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_DEVICE_ID_KEY, "");
+        String savedApiKey = SharedPreferenceHelper.getSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_API_KEY_KEY, "");
+        return savedDeviceId != null && !savedDeviceId.isEmpty() && savedApiKey != null && !savedApiKey.isEmpty();
+    }
+
+    private void refreshRegisterButtonLabel() {
+        registerDeviceBtn.setText(isDeviceRegistered() ? "Update" : "Connect");
     }
 
     private void renderAvailableSimOptions() {
@@ -248,7 +330,7 @@ public class MainActivity extends AppCompatActivity {
 
             // Create the default radio button with proper styling
             RadioButton defaultSimSlotRadioBtn = new RadioButton(mContext);
-            defaultSimSlotRadioBtn.setText("Według ustawień telefonu");
+            defaultSimSlotRadioBtn.setText("Phone default");
             defaultSimSlotRadioBtn.setId((int)123456);
             applyRadioButtonStyle(defaultSimSlotRadioBtn);
             defaultSimSlotRadioGroup.addView(defaultSimSlotRadioBtn);
@@ -278,7 +360,7 @@ public class MainActivity extends AppCompatActivity {
                     return;
                 }
                 radioButton.setChecked(true);
-                if("Device Default".equals(radioButton.getText().toString())) {
+                if(radioButton.getId() == defaultSimSlotRadioBtn.getId()) {
                     SharedPreferenceHelper.clearSharedPreference(mContext, AppConstants.SHARED_PREFS_PREFERRED_SIM_KEY);
                 } else {
                     SharedPreferenceHelper.setSharedPreferenceInt(mContext, AppConstants.SHARED_PREFS_PREFERRED_SIM_KEY, radioButton.getId());
@@ -336,14 +418,15 @@ public class MainActivity extends AppCompatActivity {
         boolean allPermissionsGranted = Arrays.stream(permissions).allMatch(permission -> TextBeeUtils.isPermissionGranted(mContext, permission));
         if (allPermissionsGranted) {
             Snackbar.make(findViewById(R.id.grantSMSPermissionBtn), "All Permissions Granted", Snackbar.LENGTH_SHORT).show();
-            smsPermissionsRequiredTxt.setVisibility(View.GONE);
+            renderPermissionMessage(true);
             grantSMSPermissionBtn.setEnabled(false);
-            grantSMSPermissionBtn.setText("Permission Granted");
+            grantSMSPermissionBtn.setText("Permissions granted");
             renderAvailableSimOptions();
         } else {
-            smsPermissionsRequiredTxt.setVisibility(View.VISIBLE);
+            renderPermissionMessage(false);
             Snackbar.make(findViewById(R.id.grantSMSPermissionBtn), "Please Grant Required Permissions to continue", Snackbar.LENGTH_SHORT).show();
         }
+        refreshStatusIndicators();
     }
 
     private void handleRegisterDevice() {
@@ -351,7 +434,7 @@ public class MainActivity extends AppCompatActivity {
         String deviceIdInput = deviceIdEditText.getText().toString();
 
         registerDeviceBtn.setEnabled(false);
-        registerDeviceBtn.setText("Loading...");
+        registerDeviceBtn.setText("Saving...");
         View view = findViewById(R.id.registerDeviceBtn);
 
         FirebaseMessaging.getInstance().getToken()
@@ -359,7 +442,7 @@ public class MainActivity extends AppCompatActivity {
                     if (!task.isSuccessful()) {
                         Snackbar.make(view, "Failed to obtain FCM Token :(", Snackbar.LENGTH_LONG).show();
                         registerDeviceBtn.setEnabled(true);
-                        registerDeviceBtn.setText("Zaktualizuj");
+                        refreshRegisterButtonLabel();
                         return;
                     }
                     String token = task.getResult();
@@ -388,7 +471,7 @@ public class MainActivity extends AppCompatActivity {
                                 if (!response.isSuccessful()) {
                                     Snackbar.make(view, response.message().isEmpty() ? "An error occurred :( "+ response.code() : response.message(), Snackbar.LENGTH_LONG).show();
                                     registerDeviceBtn.setEnabled(true);
-                                    registerDeviceBtn.setText("Update");
+                                    refreshRegisterButtonLabel();
                                     return;
                                 }
                                 SharedPreferenceHelper.setSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_API_KEY_KEY, newKey);
@@ -408,7 +491,8 @@ public class MainActivity extends AppCompatActivity {
                                 VersionTracker.updateStoredVersion(mContext);
 
                                 registerDeviceBtn.setEnabled(true);
-                                registerDeviceBtn.setText("Update");
+                                refreshRegisterButtonLabel();
+                                refreshStatusIndicators();
                             }
 
                             @Override
@@ -418,7 +502,7 @@ public class MainActivity extends AppCompatActivity {
                                 Log.e(TAG, "API_ERROR "+ t.getLocalizedMessage());
                                 TextBeeUtils.logException(t, "Error registering device");
                                 registerDeviceBtn.setEnabled(true);
-                                registerDeviceBtn.setText("Update");
+                                refreshRegisterButtonLabel();
                             }
                         });
                         return;
@@ -432,7 +516,7 @@ public class MainActivity extends AppCompatActivity {
                             if (!response.isSuccessful()) {
                                 Snackbar.make(view, response.message().isEmpty() ? "An error occurred :( "+ response.code() : response.message(), Snackbar.LENGTH_LONG).show();
                                 registerDeviceBtn.setEnabled(true);
-                                registerDeviceBtn.setText("Update");
+                                refreshRegisterButtonLabel();
                                 return;
                             }
                             SharedPreferenceHelper.setSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_API_KEY_KEY, newKey);
@@ -451,7 +535,8 @@ public class MainActivity extends AppCompatActivity {
                             VersionTracker.updateStoredVersion(mContext);
 
                             registerDeviceBtn.setEnabled(true);
-                            registerDeviceBtn.setText("Update");
+                            refreshRegisterButtonLabel();
+                            refreshStatusIndicators();
                         }
                         @Override
                         public void onFailure(Call<RegisterDeviceResponseDTO> call, Throwable t) {
@@ -460,7 +545,7 @@ public class MainActivity extends AppCompatActivity {
                             Log.e(TAG, "API_ERROR "+ t.getLocalizedMessage());
                             TextBeeUtils.logException(t, "Error registering device");
                             registerDeviceBtn.setEnabled(true);
-                            registerDeviceBtn.setText("Update");
+                            refreshRegisterButtonLabel();
                         }
                     });
                 });
@@ -472,7 +557,7 @@ public class MainActivity extends AppCompatActivity {
         String deviceIdToUse = !deviceIdInput.isEmpty() ? deviceIdInput : deviceId;
 
         registerDeviceBtn.setEnabled(false);
-        registerDeviceBtn.setText("Loading...");
+        registerDeviceBtn.setText("Saving...");
         View view = findViewById(R.id.registerDeviceBtn);
 
         FirebaseMessaging.getInstance().getToken()
@@ -480,7 +565,7 @@ public class MainActivity extends AppCompatActivity {
                     if (!task.isSuccessful()) {
                         Snackbar.make(view, "Failed to obtain FCM Token :(", Snackbar.LENGTH_LONG).show();
                         registerDeviceBtn.setEnabled(true);
-                        registerDeviceBtn.setText("Update");
+                        refreshRegisterButtonLabel();
                         return;
                     }
                     String token = task.getResult();
@@ -506,7 +591,7 @@ public class MainActivity extends AppCompatActivity {
                             if (!response.isSuccessful()) {
                                 Snackbar.make(view, response.message().isEmpty() ? "An error occurred :( "+ response.code() : response.message(), Snackbar.LENGTH_LONG).show();
                                 registerDeviceBtn.setEnabled(true);
-                                registerDeviceBtn.setText("Update");
+                                refreshRegisterButtonLabel();
                                 return;
                             }
                             SharedPreferenceHelper.setSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_API_KEY_KEY, apiKey);
@@ -524,7 +609,8 @@ public class MainActivity extends AppCompatActivity {
 
                             Snackbar.make(view, "Device Updated Successfully :)", Snackbar.LENGTH_LONG).show();
                             registerDeviceBtn.setEnabled(true);
-                            registerDeviceBtn.setText("Update");
+                            refreshRegisterButtonLabel();
+                            refreshStatusIndicators();
                         }
 
                         @Override
@@ -534,7 +620,7 @@ public class MainActivity extends AppCompatActivity {
                             Log.e(TAG, "API_ERROR "+ t.getLocalizedMessage());
                             TextBeeUtils.logException(t, "Error updating device");
                             registerDeviceBtn.setEnabled(true);
-                            registerDeviceBtn.setText("Update");
+                            refreshRegisterButtonLabel();
                         }
                     });
                 });
