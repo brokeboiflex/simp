@@ -11,7 +11,7 @@
     <color name="text_faint">#9B9389</color>
     <color name="divider">#E2DED6</color>
     <color name="divider_strong">#CCC5B8</color>
-    <color name="accent">#D9571F</color>
+    <color name="accent">@color/brand_primary</color>
 
     <color name="status_ok">#207545</color>
     <color name="status_warn">#9A650F</color>

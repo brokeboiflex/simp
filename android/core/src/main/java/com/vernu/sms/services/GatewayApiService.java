@@ -1,0 +1,38 @@
+package com.vernu.sms.services;
+
+import com.vernu.sms.dtos.ApiResponse;
+import com.vernu.sms.dtos.SMSDTO;
+import com.vernu.sms.dtos.SMSForwardResponseDTO;
+import com.vernu.sms.dtos.RegisterDeviceInputDTO;
+import com.vernu.sms.dtos.RegisterDeviceResponseDTO;
+import com.vernu.sms.dtos.SmsBatchMessageResponseDTO;
+
+import retrofit2.Call;
+import retrofit2.http.Body;
+import retrofit2.http.Header;
+import retrofit2.http.PATCH;
+import retrofit2.http.POST;
+import retrofit2.http.Path;
+import retrofit2.http.GET;
+import retrofit2.http.Query;
+
+public interface GatewayApiService {
+    @POST("devices")
+    Call<RegisterDeviceResponseDTO> registerDevice(@Header("x-enrollment-token") String apiKey, @Body() RegisterDeviceInputDTO body);
+
+    @PATCH("devices/{deviceId}")
+    Call<RegisterDeviceResponseDTO> updateDevice(@Path("deviceId") String deviceId, @Header("x-api-key") String apiKey, @Body() RegisterDeviceInputDTO body);
+
+    @POST("devices/{deviceId}/receive-sms")
+    Call<SMSForwardResponseDTO> sendReceivedSMS(@Path("deviceId") String deviceId, @Header("x-api-key") String apiKey, @Body() SMSDTO body);
+
+    @PATCH("devices/{deviceId}/sms-status")
+    Call<SMSForwardResponseDTO> updateSMSStatus(@Path("deviceId") String deviceId, @Header("x-api-key") String apiKey, @Body() SMSDTO body);
+
+    @GET("sms-batch/{smsBatchId}/message")
+    Call<ApiResponse<SmsBatchMessageResponseDTO>> getSmsBatchMessage(
+            @Path("smsBatchId") String smsBatchId,
+            @Header("x-api-key") String apiKey,
+            @Query("otp") String otp
+    );
+}

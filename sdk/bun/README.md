@@ -1,6 +1,6 @@
-# anytech-sender (Bun SDK)
+# @anytech/simp (Bun SDK)
 
-The Bun / TypeScript implementation of the **Anytech Sender** protocol.
+The Bun / TypeScript implementation of the **SIMP** protocol.
 
 > **Read [`../../spec/`](../../spec/) first.** That directory is the
 > authoritative source of truth for the data model, the HTTP surface, the
@@ -42,7 +42,7 @@ The Bun / TypeScript implementation of the **Anytech Sender** protocol.
 ```
 
 The SDK core does not import any storage library. The Drizzle adapter
-is loaded only via the `'anytech-sender/adapters/drizzle'` subpath,
+is loaded only via the `'@anytech/simp/adapters/drizzle'` subpath,
 so consumers who don't use it don't pay for it.
 
 ## Public API
@@ -52,15 +52,15 @@ your bundler will tree-shake the rest.
 
 | Subpath | What you get | Required peer deps |
 |---|---|---|
-| `anytech-sender` | Core: `createSender`, types, auth, FCM, error helpers. Zero storage. | none |
-| `anytech-sender/abstractions` | The `Stores` interfaces. Useful if you're writing a custom adapter. | none |
-| `anytech-sender/domain` | Pure data types (`Device`, `Sms`, …). | none |
-| `anytech-sender/adapters/drizzle` | `createStores(db)` for Drizzle + Postgres. | `drizzle-orm`, `postgres` |
+| `@anytech/simp` | Core: `createSender`, types, auth, FCM, error helpers. Zero storage. | none |
+| `@anytech/simp/abstractions` | The `Stores` interfaces. Useful if you're writing a custom adapter. | none |
+| `@anytech/simp/domain` | Pure data types (`Device`, `Sms`, …). | none |
+| `@anytech/simp/adapters/drizzle` | `createStores(db)` for Drizzle + Postgres. | `drizzle-orm`, `postgres` |
 
 Core consumer (no storage):
 
 ```ts
-import { createSender, type Sender } from 'anytech-sender'
+import { createSender, type Sender } from '@anytech/simp'
 
 // implement Stores yourself, or pull in an adapter
 const sender = createSender({
@@ -73,8 +73,8 @@ const sender = createSender({
 With the Drizzle adapter:
 
 ```ts
-import { createSender } from 'anytech-sender'
-import { createStores } from 'anytech-sender/adapters/drizzle'
+import { createSender } from '@anytech/simp'
+import { createStores } from '@anytech/simp/adapters/drizzle'
 import { drizzle } from 'drizzle-orm/postgres-js'  // or node-postgres, neon, pglite
 import postgres from 'postgres'
 
@@ -96,6 +96,13 @@ const sender = createSender({
 The adapter is driver-agnostic: it accepts any Drizzle Postgres client
 (`postgres-js`, `node-postgres`, `neon-http`, `pglite`). Pick whichever
 you already use.
+
+FCM authentication uses `google-auth-library`. The explicit email/private-key
+pair above takes precedence; omit both to use Google's Application Default
+Credentials (ADC), such as an existing trusted file selected by
+`GOOGLE_APPLICATION_CREDENTIALS` or a workload identity. `projectId` remains
+required and must match the Android Firebase project. Google handles credential
+discovery and token refresh; a partial email/private-key pair fails immediately.
 
 Wire HTTP routes however you like (Hono, Elysia, Express, Bun.serve,
 …). See [`example/server.ts`](./example/server.ts) for a complete
@@ -156,7 +163,7 @@ export function createStores(qb: Kysely<Database>): Stores {
 Consumers opt in via subpath:
 
 ```ts
-import { createStores } from 'anytech-sender/adapters/kysely'
+import { createStores } from '@anytech/simp/adapters/kysely'
 ```
 
 Adding the adapter folder does not bloat anyone who doesn't import it.
@@ -207,3 +214,17 @@ To stay generic, the SDK does NOT include:
   however you want.
 
 Add these in your app layer.
+
+## Phase 0–1 control plane
+
+`ControlPlane`, `CommandInput`, `CommandRecord`, `Scope` and `StateStore` are
+exported from `@anytech/simp`. `createStateStore(db)` is exported from the
+Drizzle subpath and requires the `simp_state` table in `schema.sql`. It stores
+signed command queues, idempotency records, enrollment and device health.
+
+The runnable reference host now lives in `../../server/`; `example/server.ts`
+forwards there inside this monorepo. `createSender` remains an embeddable SMS
+API and defaults to legacy FCM delivery. The reference host injects its durable
+SMS transport through `smsTransport`; voice uses `ControlPlane`. Never import
+the reference host from a published SDK consumer. See
+[phone-gateway.md](../../docs/phone-gateway.md) for enrollment and voice setup.

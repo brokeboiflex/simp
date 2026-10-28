@@ -33,7 +33,7 @@ public class BootCompletedReceiver extends BroadcastReceiver {
                             true
                         );
 
-            if(stickyNotificationEnabled && TextBeeUtils.isPermissionGranted(context, Manifest.permission.RECEIVE_SMS)){
+            if(stickyNotificationEnabled){
                 Log.i(TAG, "Device booted, starting sticky notification service");
                 TextBeeUtils.startStickyNotificationService(context);
             }
@@ -62,6 +62,7 @@ public class BootCompletedReceiver extends BroadcastReceiver {
      * Updates device information on the server after boot
      */
     private void updateDeviceInfo(Context context, String deviceId, String apiKey) {
+        if (com.google.firebase.FirebaseApp.getApps(context).isEmpty()) return;
         FirebaseMessaging.getInstance().getToken()
             .addOnCompleteListener(task -> {
                 if (!task.isSuccessful()) {

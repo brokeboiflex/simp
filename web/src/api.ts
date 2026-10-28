@@ -1,5 +1,5 @@
 /**
- * Mirrors `android/app/src/main/java/com/vernu/sms/ApiManager.java`.
+ * Mirrors `android/core/src/main/java/com/vernu/sms/ApiManager.java`.
  *
  * - Resolves the base URL from `storage.getString(PREF_API_BASE_URL)`,
  *   falling back to `DEFAULT_API_BASE_URL`.
@@ -63,28 +63,28 @@ async function request<T>(
 }
 
 /**
- * Mirrors `@POST("gateway/devices") registerDevice(...)`.
+ * Mirrors `@POST("devices") registerDevice(...)`.
  */
 export function registerDevice(
   apiKey: string,
   body: RegisterDeviceInput,
 ): Promise<ApiResponse<Record<string, unknown>>> {
-  return request("gateway/devices", {
+  return request("devices", {
     method: "POST",
-    headers: { "x-api-key": apiKey },
+    headers: { "x-enrollment-token": apiKey },
     body: JSON.stringify(body),
   });
 }
 
 /**
- * Mirrors `@PATCH("gateway/devices/{deviceId}") updateDevice(...)`.
+ * Mirrors `@PATCH("devices/{deviceId}") updateDevice(...)`.
  */
 export function updateDevice(
   deviceId: string,
   apiKey: string,
   body: RegisterDeviceInput,
 ): Promise<ApiResponse<Record<string, unknown>>> {
-  return request(`gateway/devices/${encodeURIComponent(deviceId)}`, {
+  return request(`devices/${encodeURIComponent(deviceId)}`, {
     method: "PATCH",
     headers: { "x-api-key": apiKey },
     body: JSON.stringify(body),

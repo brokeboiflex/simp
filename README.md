@@ -1,205 +1,101 @@
-# Anytech Sender
+# SIMP
 
-A generic Android SMS gateway. A phone registers with a backend, the
-backend dispatches SMS commands over Firebase Cloud Messaging, the
-phone sends via its SIM(s) and reports results back.
+SIMP (Shizuku-Integrated Mobile Proxy) turns an Android phone into an SMS and
+SIM-to-VoIP gateway. Phase 0 provides enrollment, signed commands, REST,
+WebSockets and FCM wake. Phase 1 provides Sender SMS, a SIP/TLS + SRTP bridge,
+and raw call audio over WSS. Later roadmap phases are not implemented.
 
-```
-┌──────────┐    FCM data message    ┌──────────────┐
-│  Backend │ ─────────────────────► │ Android app  │
-│   SDK    │ ◄─────── REST ──────── │  (Sender)    │
-└──────────┘                        └──────┬───────┘
-                                          │ SIM(s)
-                                          ▼
-                                    Mobile network
-```
+**Start with [phone setup and requirements](docs/phone-gateway.md).** SMS supports
+Android 7+. Voice requires Android 11+, Shizuku, the default dialer role, and a
+vendor image that permits two-way telephony audio. A passing preflight is not a
+successful call test. Outgoing SMS delivery is recipient-confirmed on the
+connected phone, and the recipient accepted prompt and echo quality on the
+latest short outgoing SIM/PBX call as "clear enough."
+See [validation status](docs/validation.md).
 
-## The protocol comes first
+The selected SIP service is [Flexisip](server/flexisip/README.md), running a
+single proxy with digest authentication and encrypted-media relay. MergeDirect
+and the connected phone have completed live TLS registration and encrypted
+calls using G.711 and G.722. Outgoing audio now starts before SIP connects, and
+G.722 decoding no longer overwrites queued audio. Incoming flows and sustained
+call stability remain unverified. The control/SMS backend currently runs locally
+through USB forwarding.
 
-> **Everything in this repo implements
-> [`./spec/`](./spec/README.md).** If you are writing a new client, a
-> new language SDK, or reviewing a change to the contract, start there.
+## Layout
 
-The `spec/` directory is the single source of truth:
-
-- [`spec/openapi.yaml`](./spec/openapi.yaml) — the HTTP API
-- [`spec/data-model.md`](./spec/data-model.md) — domain types
-- [`spec/storage-contract.md`](./spec/storage-contract.md) — the
-  storage interfaces a backend SDK must implement
-- [`spec/auth.md`](./spec/auth.md) — `x-server-secret` and `x-api-key`
-- [`spec/fcm.md`](./spec/fcm.md) — server → phone FCM payload
-- [`spec/webhooks.md`](./spec/webhooks.md) — event fan-out
-
-The Bun SDK's `src/domain.ts` and `src/abstractions.ts` are TypeScript
-expressions of the spec; the spec is authoritative. If the two
-disagree, fix the SDK to match the spec.
-
-## Repo layout
-
-```
-anytech-sender/
-├── android/                THE phone app (Java, branded "Sender")
-├── web/                    Web prototype (Bun + TypeScript). Dev tool — not a phone implementation.
-├── sdk/
-│   └── bun/                THE Bun/TypeScript backend SDK
-│       └── adapters/
-│           └── drizzle/    The Drizzle + Postgres storage adapter
-├── sender-mcp/             Standalone backend packaged as a Model Context Protocol server. Firebase (Firestore + FCM) only.
-└── spec/                   The protocol specification (source of truth)
+```text
+android/app/             app shell, registration, settings, FCM and foreground service
+android/core/            transport, auth, command journal and provider interface
+android/providers/sms/   SMS send/receive/status
+android/providers/voice/ SIP, call lifecycle and PCM/SRTP media
+android/privileged/      Shizuku UserService audio broker
+android/branding/        APK identity, colors, Firebase config and assets
+server/                 reference REST/WebSocket/FCM control plane (PostgreSQL)
+simp-mcp/               same control plane with Firestore and MCP tools
+sdk/bun/                @anytech/simp SDK with optional storage adapters
+spec/                   authoritative, language-neutral protocol
+web/                    browser prototype, not a phone or a call-audio simulator
+tools/                  APK build and read-only device preflight
 ```
 
-Two kinds of folder, deliberately:
+## Local development
 
-- **`android/`** is the only phone implementation. There is no
-  reference and there will not be another.
-- **`sdk/<language>/`** holds backend SDKs. Today: `sdk/bun/`. Adding
-  a Python, Go, or Rust backend means creating another folder and
-  expressing the `spec/` contract in that language's idioms.
-- **`web/`** is a fast-iteration preview that mirrors the Android app
-  for UI/backend work. It is **not** a phone implementation — it
-  can't send real SMS or receive real FCM. Use it to sketch flows,
-  then port the working bits to `android/`.
+Use Bun, JDK 17, Android SDK platform 36 and build-tools 36.0.0. Install dependencies
+from the repository root:
 
-## What's in each folder
-
-### `android/` — the phone app
-
-Java, single-module Gradle project. Two flavors exist only to keep
-`google-services.json` and `applicationId` separate so dev and prod
-builds can coexist on a single device:
-
-| Flavor | App label | applicationId |
-|---|---|---|
-| `dev` | "Sender (Dev)" | `com.vernu.sms.dev` |
-| `prod` | "Sender" | `com.vernu.sms` |
-
-**The API base URL is NOT baked in at build time.** The user enters it
-in-app from the **Settings** screen (gear icon, top-right of the main
-view) and it's stored in SharedPreferences. The default the app uses
-the very first time you open it is
-`http://10.0.2.2:3000/api/v1/sender/`, which is the Android emulator's
-loopback to the host machine — change it to point at whatever backend
-you actually run.
-
-Build (Windows):
-
-```bash
-cd android
-.\gradlew.bat assembleDevDebug
-.\gradlew.bat assembleProdDebug
-.\gradlew.bat test
-```
-
-Firebase config (`google-services.json`) is gitignored. Drop yours into
-`app/src/dev/`, `app/src/prod/`, or `app/`.
-
-Critical files:
-
-- FCM receive + send: `app/src/main/java/com/vernu/sms/services/FCMService.java`
-- Retrofit interface: `app/src/main/java/com/vernu/sms/services/GatewayApiService.java`
-- API base URL resolution: `app/src/main/java/com/vernu/sms/ApiManager.java`
-- Settings UI: `app/src/main/java/com/vernu/sms/activities/SettingsActivity.java`
-- Status callbacks: `app/src/main/java/com/vernu/sms/receivers/SMSStatusReceiver.java`
-- Inbound SMS: `app/src/main/java/com/vernu/sms/receivers/SMSBroadcastReceiver.java`
-
-The Android app does **not** talk to anything in this repo directly.
-You point it (via the Settings screen) at whatever backend SDK you
-run.
-
-### `web/` — the browser prototype
-
-A Bun + TypeScript SPA that mirrors the Android app's UI and talks to
-the same backend endpoints. Used for fast UI/backend iteration. The
-prototype is layout-focused: Android-only behavior (real FCM, real SMS
-via SIM, foreground services, broadcast receivers) is intentionally
-absent — the Android app is the only place that runs those code paths.
-See [`web/README.md`](./web/README.md).
-
-```bash
-cd web
+```sh
 bun install
-bun dev          # http://localhost:5173
+bun run typecheck
+bun test sdk/bun/tests server/tests
 ```
 
-### `sdk/bun/` — the Bun SDK
+For the PostgreSQL server, copy `server/.env.example` to `server/.env`, fill in
+your database, server secret and Firebase project/credentials, and apply
+`sdk/bun/schema.sql` to that database. Existing installations also need the new
+`simp_state` table; the schema uses `CREATE TABLE IF NOT EXISTS`.
 
-Library + Drizzle/Postgres adapter + example server. See
-[`sdk/bun/README.md`](./sdk/bun/README.md).
+Existing Google Application Default Credentials work through
+`GOOGLE_APPLICATION_CREDENTIALS`; leave the Firebase email/private-key pair empty
+when using ADC. Explicit service-account credentials remain supported. See the
+[authentication setup](docs/phone-gateway.md#1-start-a-backend).
 
-```bash
-cd sdk/bun
-bun install
-psql "$DATABASE_URL" -f schema.sql
-bun example/server.ts
+```sh
+bun --env-file=server/.env server/src/main.ts
 ```
 
-### `sender-mcp/` — the MCP server
+The server binds to `127.0.0.1:3000` by default. Use an HTTPS/WSS reverse proxy
+for a phone outside local development. Set `HOST` explicitly for a LAN listener.
+Run **one gateway process per database**; live sockets and audio pairing are
+process-local. [simp-mcp](simp-mcp/README.md) is the alternative Firestore host.
 
-A pre-wired, self-contained Sender backend exposed to AI agents via the
-[Model Context Protocol](https://modelcontextprotocol.io). Storage and
-messaging both live in Firebase, so the only third-party service you need
-is one Firebase project. See [`sender-mcp/README.md`](./sender-mcp/README.md).
+Build a configured Android APK:
 
-```bash
-cd sender-mcp
-bun install
-cp .env.example .env   # then fill in FIREBASE_SERVICE_ACCOUNT_PATH and SERVER_SECRET
-firebase deploy --only firestore:indexes --project <your-project>
-bun start
+```sh
+tools/make-apk.sh --brand simp --features sms,voice
+# Also supported: --features sms, --features voice, --release
 ```
 
-### `spec/` — the protocol
+The wrapper requires your Firebase Android config. Direct Gradle debug builds
+can compile without it for development, but cannot register or receive FCM.
+Release builds require HTTPS branding and your release signing keystore. Dev
+uses `com.vernu.sms.dev`; prod preserves `com.vernu.sms` and existing app data.
+Do not replace an installed production app with a differently signed APK.
 
-The HTTP, data, storage, auth, FCM, and webhook contract. Language-
-neutral, machine-readable (OpenAPI 3.1), and authoritative. See
-[`spec/README.md`](./spec/README.md).
+The app's Settings screen overrides the brand's default API URL. Root paths,
+`/api/v1/sender/`, and `/gateway/` work on the reference server. Enrollment uses
+a one-use token; the phone saves the device API key returned by registration.
+Never put the server secret into the phone.
 
-## Use it
+## Protocol and integrations
 
-1. Pick a backend SDK. Today: `sdk/bun/`. Tomorrow: `sdk/python/`,
-   `sdk/go/`, … (any language whose community wants to maintain one).
-   Or use the pre-wired [`sender-mcp/`](./sender-mcp/) if you want a
-   Firebase-backed MCP server out of the box.
-2. Read [`spec/`](./spec/README.md) so you know what your backend
-   promises.
-3. Apply the schema (e.g. `sdk/bun/schema.sql` for Postgres) to your
-   database, or write a new adapter for your engine.
-4. Configure env: `DATABASE_URL`, `SERVER_SECRET`, `FIREBASE_PROJECT_ID`,
-   `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`.
-5. Run the example server (or wire the SDK into your own HTTP
-   framework).
-6. Build the Android app and install on a phone.
-7. Open the app, tap the gear icon, enter your backend's base URL
-   (e.g. `http://10.0.2.2:3000/api/v1/sender/` for the emulator or
-   `https://your.host/api/v1/sender/` for production).
-8. Register the device from the main screen (paste an API key or scan
-   the QR your backend produced) — this calls `POST /devices`.
-9. Send SMS: `POST /devices/:id/send-sms` with
-   `{ recipients, message, simNumber? }` from your backend. The phone
-   receives the FCM data message, sends via the chosen SIM, and reports
-   status back.
+Read [spec/README.md](spec/README.md), [transport](spec/core/transport.md),
+[SMS](spec/modules/sms/README.md), and [voice](spec/modules/voice/README.md).
+The SDK core has no database imports. PostgreSQL and Firestore implement the
+same transactional state contract. Existing SMS HTTP routes, status callbacks
+and webhooks remain available; old `smsData` FCM hosts remain supported.
 
-## Adding another backend SDK
-
-1. Read [`spec/`](./spec/README.md) — particularly
-   [`data-model.md`](./spec/data-model.md) and
-   [`storage-contract.md`](./spec/storage-contract.md). Do not read
-   the Bun SDK's `src/domain.ts` or `src/abstractions.ts`; those are
-   the Bun-specific expression, not the protocol.
-2. Create `sdk/<language>/` as a sibling of `sdk/bun/`.
-3. Express the three `*Store` interfaces in your language's idioms.
-4. Translate `sdk/bun/schema.sql` to your database dialect, or use the
-   Drizzle schema as a starting point.
-5. Document in the SDK folder's `README.md` and add a line to this
-   file's repo-layout block.
-
-The Android app talks to whichever SDK you point it at. It doesn't
-care which language the backend runs in.
-
-## History
-
-Forked from [textbee.dev](https://textbee.dev), rebranded as **Sender**.
-The original textbee NestJS/MongoDB and an earlier Express/Drizzle
-rewrite were removed; the protocol now lives in [`./spec/`](./spec/)
-and the Bun SDK's `src/{domain,abstractions}.ts` is a derived
-TypeScript expression of that spec.
+The SIP/RTP implementation includes MIT-licensed code from
+[gsm2sip](https://github.com/pulpoff/gsm2sip); provenance and license are in the
+[voice vendor directory](android/providers/voice/src/main/java/com/vernu/sms/providers/voice/vendor/README.md).
+This project originated from [textbee.dev](https://textbee.dev) and was previously
+named Anytech Sender. Sender is now the SMS capability inside SIMP.

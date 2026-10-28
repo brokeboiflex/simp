@@ -1,0 +1,196 @@
+# SIMP — roadmap & architecture
+
+**SIMP** = **S**hizuku-**I**ntegrated **M**obile **P**roxy.
+
+Status: **Phase 0–1 implementation present; real-device acceptance pending.**
+Updated 2026-10-26. See [setup and requirements](phone-gateway.md) and
+[validation evidence](validation.md). Phases 2 onward remain proposals.
+
+## The pivot
+
+Today this repo is an SMS gateway: a backend tells an Android phone to send or
+receive SMS. We are turning it into a **bridge** — a platform for remotely
+controlling Android phones you own and exposing their abilities as clean APIs.
+
+SMS is no longer the product; it is the first *capability module*. Voice is the
+second. UI automation, screen control, notifications and device data come later.
+
+"Anytech Sender" becomes **SIMP**. The SMS piece keeps the "Sender" name as
+a module. Phase 0 renames the SDK to `@anytech/simp` and the host to `simp-mcp`.
+
+## Decisions locked in
+
+| Decision | Choice | Why |
+|---|---|---|
+| Privilege model | **Shizuku first** | No root. The app borrows the adb shell user's permissions through Shizuku. Root stays an optional backend behind the same interface. |
+| Voice/VoIP | **SIP trunk first, raw audio stream second** | SIP reuses the two working reference apps and any softphone/PBX. The raw stream is the track for AI voice agents. |
+| Automation scope | **All four** on the map | UI automation, screen capture + input, notification mirroring, device data. Built in later phases. |
+| Control plane | **One protocol, many transports** | REST + WebSocket + FCM wake now; gRPC later. See below. |
+
+### What "Shizuku first" means
+
+A privileged phone like a factory-reset device you keep on a charger. Install
+the app + [Shizuku](https://github.com/RikkaApps/Shizuku), start Shizuku once
+over wireless debugging, and the app can then run privileged operations as the
+shell user (uid 2000) — call audio, input injection, screen capture, some
+device data. The catch: **Shizuku must be restarted by hand after each
+reboot.** Root removes that catch and is supported later as an alternate
+backend, not required.
+
+### What "one protocol, many transports" means
+
+We define the command/event contract **once** in `spec/` — an envelope (command
+id, type, params, target device, auth scope, idempotency key) and an event
+shape. Each transport is a thin adapter over the same dispatcher on both the
+server and the phone:
+
+- **REST** — request/response for simple commands (send SMS, place a call).
+  This is today's style; keep it for compatibility and simple integrations.
+- **WebSocket** — the always-on channel for live control and streaming events
+  (call audio control, screen frames, automation steps). Primary for anything
+  real-time.
+- **FCM** — not a transport. A wake signal: when a backgrounded phone's socket
+  is down, FCM tells it to reconnect or pull pending commands. Works like today.
+- **gRPC** — an optional typed binding generated from the same contract, added
+  in a later phase for consumers who want generated clients.
+
+The point: the protocol and the command handlers are written once; adding a
+transport is an adapter, not a rewrite. That is how we get broad compatibility
+without maintaining three independent stacks.
+
+### Voice, explained plainly
+
+A **SIP trunk** makes the phone look like a phone line plugged into a small
+phone-system server you run (Asterisk / FreePBX). Incoming calls to the SIM ring
+into that server; outgoing calls are placed by sending the server a request.
+From there you can route calls to a softphone, a queue, or an AI agent. Two
+open-source apps already do exactly this —
+[android-voice-sip-agent](https://github.com/sparkcyf/android-voice-sip-agent)
+(no root, Shizuku) and [gsm2sip](https://github.com/pulpoff/gsm2sip) (rooted,
+MIT) — and `docs/research/voip-gateway-apps.md` has the details.
+
+The **raw audio stream API** is the alternative: the phone streams call audio to
+our backend over the WebSocket, and we hand it to an AI voice agent or a WebRTC
+client ourselves. More control, more work. SIP lands first; the raw stream is a
+second track in the voice phase.
+
+## Target monorepo layout
+
+```
+simp/
+  spec/                       # authoritative protocol — now modular
+    core/                     # envelope, auth, device registry
+      data-model.md
+      transport.md            # REST, WebSocket, FCM wake, gRPC
+      auth.md
+    modules/
+      sms/                    # today's sms + fcm + webhook specs, moved here
+      voice/                  # NEW — SIP trunk + raw audio stream
+      notifications/          # future
+      ui-automation/          # future
+      screen/                 # future
+      device-data/            # future
+    openapi.yaml
+    proto/                    # gRPC definitions (later)
+  android/                    # the bridge app
+    app/                      # core: transport, auth, device registry, UI
+    providers/                # one module per capability (sms, voice, ...)
+    privileged/               # Shizuku UserService broker (root backend later)
+    branding/                 # brand config files consumed by the build script
+  web/                        # prototype, still mirrors android module-for-module
+  sdk/
+    bun/                      # backend SDK (package renamed to @anytech/simp)
+    python/  go/              # future
+  server/                     # NEW — reference control plane (WS + REST + FCM)
+  simp-mcp/                   # today's sender-mcp, generalised to all modules
+  tools/                      # cross-stack scripts, incl. the APK build script
+  docs/
+```
+
+Tooling stays polyglot: **bun workspaces** for the TS side (`sdk/*`, `server`,
+`simp-mcp`, `web`), **Gradle** for Android, language-neutral `spec/`. A
+top-level `Makefile` wraps the common cross-stack commands. No heavy new
+monorepo tool unless we outgrow this.
+
+## The Android build & branding script
+
+One command produces a branded, feature-trimmed APK:
+
+```
+tools/make-apk.sh --brand acme --features sms,voice --release
+```
+
+- **Branding** comes from `android/branding/<brand>.json`: app name,
+  `applicationId`, default server URL, theme colors, icon/splash, and the
+  Firebase `google-services.json` to use. The script feeds these into Gradle as
+  manifest placeholders, `BuildConfig` fields and a resource overlay.
+- **Features** is the list of capability providers compiled in. Each provider
+  ships a manifest fragment declaring only its own permissions, so an
+  `--features sms` build never requests call-audio, accessibility or screen
+  permissions. Fewer features → smaller APK, narrower permission surface.
+- Built on Gradle product flavors + the manifest merger, wrapped by the script
+  so callers never touch Gradle directly. The existing `dev`/`prod` flavors fold
+  into this.
+
+This app cannot ship on the Play Store (hidden APIs, Shizuku, broad
+permissions). Distribution is self-hosted / GitHub releases. The feature
+trimming keeps a minimal-permission build possible for narrow deployments.
+
+## Phased roadmap
+
+Estimates are rough and assume one developer who knows this stack.
+
+### Phase 0 — Foundation (enabling refactor) · ~2–3 weeks
+Restructure to the modular layout. Define the command/event envelope and the
+device/auth model in `spec/core/`. Add the WebSocket channel and FCM wake
+alongside today's REST. Build the branding/features APK script. Rename to the
+umbrella brand. No new user-facing capability — this is the groundwork.
+
+### Phase 1 — SIM domain · ~3–5 weeks
+- **SMS**: port the existing send/receive/status flows into the module +
+  transport structure. No behaviour change.
+- **Voice**: SIP trunk (register to a PBX; inbound rings a DID, outbound via a
+  request), a Shizuku call-audio broker, and the device preflight
+  (`TELEPHONY_TX`/`RX` check). Raw audio stream API as the second track.
+
+### Phase 2 — Signals & notifications · ~2–3 weeks
+Notification mirroring (`NotificationListenerService`), call-log / SMS-log sync,
+SIM & device status (signal, carrier, dual-SIM, battery/health). Low privilege,
+high value, a good warm-up before heavy automation.
+
+### Phase 3 — UI automation · ~3–4 weeks
+`AccessibilityService` provider: read the on-screen element tree; tap, type,
+scroll; run scripted flows. Command protocol for element queries and actions.
+
+### Phase 4 — Screen capture + input · ~3–4 weeks
+`MediaProjection` screen stream over WebSocket + input injection via Shizuku
+(scrcpy-style). The highest-bandwidth capability; depends on the persistent
+channel from Phase 0.
+
+### Phase 5 — Device data & app management · ~2–3 weeks
+Contacts, clipboard, files/media, app install/launch/uninstall. Mostly through
+the Shizuku broker.
+
+### Phase 6+ — Fleet & orchestration
+Multi-phone fleet management, scheduling, cross-device automation workflows,
+gRPC binding, more SDK languages.
+
+## Cross-cutting concerns
+
+- **Security.** Remote control is a high-value target. Per-device auth exists
+  today (API key). Add per-capability auth scopes, TLS everywhere, a device
+  enrollment flow, and signed commands. One phone's key must not grant another
+  phone's control.
+- **Consent & law.** Call audio and remote control carry legal constraints
+  (two-party-consent recording in some regions). These are your own phones used
+  as a gateway, which is fine; surface recording/disclosure the way the
+  reference apps do, and keep emergency numbers unroutable.
+- **Reliability.** Phones reboot, Doze kicks in, Wi-Fi drops, Shizuku stops
+  after reboot. The control plane must treat a phone as frequently-offline and
+  reconcile on reconnect. Health/heartbeat is a Phase 0 primitive.
+
+## Open questions for later
+
+1. Whether `web/` keeps mirroring Android once providers get large.
+
+See `docs/research/voip-gateway-apps.md` for the voice-capability prior art.

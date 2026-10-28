@@ -1,7 +1,7 @@
 # Authentication
 
-Two flat layers, both equally generic. The protocol has no roles beyond
-these; finer-grained RBAC is a per-app concern layered on top.
+SIMP adds enrollment and capability scopes as specified in [core/auth.md](core/auth.md).
+The two existing credentials remain valid for SMS.
 
 ## The two credentials
 
@@ -46,7 +46,7 @@ The protocol is HTTP-header-based, not cookie-based, and not OAuth-based.
 
 | Endpoint shape | ServerSecret | DeviceApiKey |
 |---|---|---|
-| `POST /devices` (registration) | n/a (no credentials required) | n/a |
+| `POST /devices` (registration) | required, or one-use enrollment token | rejected |
 | `GET /devices` (list) | required | rejected |
 | `GET /stats` | required | rejected |
 | `/webhooks/...` (all) | required | rejected |
@@ -75,7 +75,7 @@ indifferent, but the split is what the reference Bun SDK does.
 
 ## What the protocol is NOT
 
-- Not OAuth. No bearer tokens, scopes, refresh flows, or auth servers.
+- Not OAuth. Capability grants are local to SIMP; no OAuth server is required.
 - Not cookie-based. The Android app stores the API key in
   SharedPreferences and sends it as a header.
 - Not mTLS. Optional, and entirely up to the deployer.

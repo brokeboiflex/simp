@@ -59,7 +59,7 @@ function renderTopbar(): HTMLElement {
       el("img", {
         class: "topbar__logo",
         src: "/public/anytech-logo.png",
-        alt: "Anytech Sender",
+        alt: "SIMP",
         height: 36,
       }),
       el("div", { class: "topbar__spacer" }),
@@ -193,7 +193,7 @@ function renderDeviceSection(): HTMLElement {
   const apiKeyInput = el("input", {
     class: "input input--mono",
     type: "text",
-    placeholder: "API key",
+    placeholder: "Enrollment token / device API key",
     value: apiKey,
   }) as HTMLInputElement;
 
@@ -274,17 +274,20 @@ async function onRegister(
   };
   try {
     let deviceId = typedDeviceId;
+    let savedKey = apiKeyTrimmed;
     if (existing || typedDeviceId) {
       const target = typedDeviceId || existing;
       const res = await api.updateDevice(target, apiKeyTrimmed, payload);
-      deviceId = (res.data?._id as string) ?? target;
+      deviceId = (res.data?.id as string) ?? target;
     } else {
       const res = await api.registerDevice(apiKeyTrimmed, payload);
-      deviceId = (res.data?._id as string) ?? "";
+      deviceId = (res.data?.id as string) ?? "";
+      savedKey = res.data?.apiKey as string;
+      if (!savedKey) throw new Error("Backend did not return a device API key");
     }
     if (!deviceId) throw new Error("Backend did not return a device id");
     storage.setString(PREF_DEVICE_ID, deviceId);
-    storage.setString(PREF_API_KEY, apiKeyTrimmed);
+    storage.setString(PREF_API_KEY, savedKey);
     storage.setBool(PREF_GATEWAY_ENABLED, true);
     snackbar("Device saved.");
     renderMainView();
@@ -441,7 +444,7 @@ function simRadio(id: number, label: string, selected: boolean): HTMLElement {
 
 function renderBuildFooter(): HTMLElement {
   return el("footer", { class: "build-footer" }, [
-    `Anytech Sender - v${APP_VERSION_NAME} - build ${APP_VERSION_CODE}`,
+    `SIMP - v${APP_VERSION_NAME} - build ${APP_VERSION_CODE}`,
   ]);
 }
 

@@ -1,0 +1,63 @@
+[global]
+default-servers=proxy
+aliases=@HOST@
+transports=sips:@HOST@:5061;maddr=0.0.0.0
+unique-id=@INSTANCE_ID@
+tls-certificates-file=/etc/flexisip/tls/fullchain.pem
+tls-certificates-private-key=/etc/flexisip/tls/privkey.pem
+tls-certificates-check-interval=1
+log-directory=/tmp
+log-level=error
+sofia-level=1
+
+[module::Authentication]
+enabled=true
+auth-domains=@HOST@
+db-implementation=file
+file-path=/etc/flexisip/users.db.txt
+available-algorithms=SHA-256 MD5
+disable-qop-auth=false
+
+# File digest authentication is enforced by Authentication. Authorization
+# is for the separate bearer-token authentication path in Flexisip 2.6.
+[module::GarbageIn]
+enabled=true
+filter=is_request && (from.uri.domain != '@HOST@' || to.uri.domain != '@HOST@' || (request.method in 'INVITE MESSAGE REGISTER' && request.uri.domain != '@HOST@'))
+
+# This container cannot and must not modify the host firewall.
+[module::DoSProtection]
+enabled=false
+
+[module::Registrar]
+enabled=true
+reg-domains=@HOST@
+db-implementation=internal
+max-contacts-by-aor=1
+
+# A softphone follows 302 to the phone account, keeping the original To
+# number (RFC 3261 8.1.3.4). SIMP uses that number as the cellular target.
+[module::Redirect]
+enabled=true
+filter=is_request && request.method == 'INVITE' && request.uri.domain == '@HOST@' && request.uri.user regex '[+][1-9][0-9]{6,14}'
+contact=<sip:simp@@HOST@;transport=tls>
+
+[module::MediaRelay]
+enabled=true
+sdp-port-range=10000-10099
+force-public-ip-for-sdp-masquerading=true
+inactivity-period=60
+
+[module::Transcoder]
+enabled=false
+
+[module::Presence]
+enabled=false
+
+[module::PushNotification]
+enabled=false
+
+[module::RegEvent]
+enabled=false
+
+[module::B2bua]
+enabled=false

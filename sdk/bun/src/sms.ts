@@ -7,7 +7,7 @@ import {
   normalizeRecipients,
   parseSimNumber,
 } from "./utils";
-import type { FcmClient, FcmSendResponse } from "./fcm";
+import type { SmsTransport, FcmSendResponse } from "./fcm";
 
 export interface SendSMSInput {
   deviceId: string;
@@ -88,7 +88,7 @@ function buildSmsDataPayload(args: {
 export async function sendSMS(
   devices: DeviceStore,
   smsStore: SmsStore,
-  fcm: FcmClient,
+  fcm: SmsTransport,
   input: SendSMSInput,
 ): Promise<SendSMSResult> {
   if (!isUuid(input.deviceId)) throw badRequest("Invalid device id");
@@ -151,7 +151,7 @@ export async function sendSMS(
 
   let fcmResponse: FcmSendResponse;
   try {
-    fcmResponse = await fcm.sendEach(fcmMessages);
+    fcmResponse = await fcm.sendEach(fcmMessages, input.deviceId);
   } catch (err) {
     await smsStore.updateBatch(batch.id, {
       status: "failed",
@@ -177,7 +177,7 @@ export async function sendSMS(
 export async function sendBulkSMS(
   devices: DeviceStore,
   smsStore: SmsStore,
-  fcm: FcmClient,
+  fcm: SmsTransport,
   input: SendBulkSMSInput,
 ): Promise<SendSMSResult> {
   if (!isUuid(input.deviceId)) throw badRequest("Invalid device id");
@@ -251,7 +251,7 @@ export async function sendBulkSMS(
     throw badRequest("No messages could be queued");
   }
 
-  const fcmResponse = await fcm.sendEach(fcmMessages);
+  const fcmResponse = await fcm.sendEach(fcmMessages, input.deviceId);
 
   await devices.incrementSentCount(device.id, fcmResponse.successCount);
   await smsStore.updateBatch(batch.id, { status: "completed" });

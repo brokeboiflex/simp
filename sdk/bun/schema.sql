@@ -100,3 +100,9 @@ create index if not exists webhook_notifications_next_attempt_idx
   on webhook_notifications (next_delivery_attempt_at);
 create index if not exists webhook_notifications_subscription_idx
   on webhook_notifications (webhook_subscription_id);
+
+-- SIMP Phase 0 control state. Safe to apply to an existing Sender database.
+CREATE TABLE IF NOT EXISTS simp_state (
+  id text PRIMARY KEY,
+  data jsonb NOT NULL DEFAULT '{}'::jsonb
+);

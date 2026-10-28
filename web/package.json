@@ -1,5 +1,5 @@
 {
-  "name": "anytech-sender-web",
+  "name": "@anytech/simp-web",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -12,6 +12,7 @@
   "devDependencies": {
     "@types/bun": "latest",
     "jsdom": "^29.1.1",
-    "typescript": "^5.4.5"
+    "typescript": "^5.4.5",
+    "bun-types": "^1.1.0"
   }
 }

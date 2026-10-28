@@ -1,254 +1,33 @@
 package com.vernu.sms.services;
-
-import android.annotation.SuppressLint;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
-import android.content.Context;
-import android.content.Intent;
-import android.media.RingtoneManager;
-import android.net.Uri;
-import android.os.Build;
 import android.util.Log;
-import androidx.core.app.NotificationCompat;
 import com.google.firebase.messaging.FirebaseMessagingService;
 import com.google.firebase.messaging.RemoteMessage;
-import com.google.gson.Gson;
+import com.vernu.sms.ApiManager;
 import com.vernu.sms.AppConstants;
-import com.vernu.sms.R;
-import com.vernu.sms.TextBeeUtils;
-import com.vernu.sms.activities.MainActivity;
-import com.vernu.sms.helpers.SMSHelper;
 import com.vernu.sms.helpers.SharedPreferenceHelper;
-import com.vernu.sms.models.SMSPayload;
 import com.vernu.sms.dtos.RegisterDeviceInputDTO;
 import com.vernu.sms.dtos.RegisterDeviceResponseDTO;
-import com.vernu.sms.dtos.SmsBatchMessageResponseDTO;
-import com.vernu.sms.dtos.ApiResponse;
-import com.vernu.sms.ApiManager;
-import android.telephony.SubscriptionInfo;
+import com.vernu.sms.core.GatewayRuntime;
+import com.vernu.sms.TextBeeUtils;
 import retrofit2.Call;
 import retrofit2.Callback;
 import retrofit2.Response;
-
 public class FCMService extends FirebaseMessagingService {
-
-    private static final String TAG = "FirebaseMessagingService";
-    private static final String DEFAULT_NOTIFICATION_CHANNEL_ID = "N1";
-
-    @Override
-    public void onMessageReceived(RemoteMessage remoteMessage) {
-        Log.d(TAG, remoteMessage.getData().toString());
-
-        try {
-            // Parse SMS payload data
-            Gson gson = new Gson();
-            SMSPayload smsPayload = gson.fromJson(remoteMessage.getData().get("smsData"), SMSPayload.class);
-
-            // Check if message contains a data payload
-            if (remoteMessage.getData().size() > 0) {
-                sendSMS(smsPayload);
-            }
-
-            // Handle any notification message
-            if (remoteMessage.getNotification() != null) {
-                // sendNotification("notif msg", "msg body");
-            }
-        } catch (Exception e) {
-            Log.e(TAG, "Error processing FCM message: " + e.getMessage());
+    private static final String TAG = "SIMP-FCM";
+    @Override public void onMessageReceived(RemoteMessage message) {
+        GatewayRuntime runtime = GatewayRuntime.get(this);
+        if ("1".equals(message.getData().get("simpWake"))) {
+            keepAlive();
+            runtime.connect();
+        } else if (message.getData().containsKey("smsData")) {
+            keepAlive();
+            runtime.legacySms(message.getData().get("smsData"));
         }
     }
-
-    /**
-     * Send SMS to recipients using the provided payload
-     */
-    private void sendSMS(SMSPayload smsPayload) {
-        if (smsPayload == null) {
-            Log.e(TAG, "SMS payload is null");
-            return;
-        }
-
-        final String batchId = smsPayload.getSmsBatchId() != null ? smsPayload.getSmsBatchId() : "unknown";
-
-        // Check if SMS payload contains valid recipients
-        String[] recipients = smsPayload.getRecipients();
-        if (recipients == null || recipients.length == 0) {
-            Log.e(TAG, "No recipients found in SMS payload");
-            return;
-        }
-
-        if (smsPayload.getMessage() == null || smsPayload.getMessage().isEmpty()) {
-            fetchMessageAndSend(smsPayload);
-            return;
-        }
-
-        sendNotification("SMS Sending", "Batch " + batchId + " sending to " + recipients.length + " recipient(s)");
-
-        Integer simNumber = smsPayload.getSimNumber();
-        Integer subscriptionIdOverride = null;
-
-        if (simNumber != null) {
-            if (simNumber < 1) {
-                Log.e(TAG, "Invalid simNumber: " + simNumber);
-                SMSHelper.reportError(
-                        this,
-                        smsPayload.getSmsId(),
-                        smsPayload.getSmsBatchId(),
-                        "INVALID_SIM_NUMBER",
-                        "Invalid simNumber: " + simNumber
-                );
-                return;
-            }
-
-            int requestedSlotIndex = simNumber - 1;
-            for (SubscriptionInfo subscriptionInfo : TextBeeUtils.getAvailableSimSlots(this)) {
-                if (subscriptionInfo != null && subscriptionInfo.getSimSlotIndex() == requestedSlotIndex) {
-                    subscriptionIdOverride = subscriptionInfo.getSubscriptionId();
-                    break;
-                }
-            }
-
-            if (subscriptionIdOverride == null) {
-                Log.e(TAG, "Requested SIM " + simNumber + " is not available on this device");
-                SMSHelper.reportError(
-                        this,
-                        smsPayload.getSmsId(),
-                        smsPayload.getSmsBatchId(),
-                        "SIM_NOT_AVAILABLE",
-                        "Requested SIM " + simNumber + " is not available on this device"
-                );
-                return;
-            }
-        }
-
-        // Get preferred SIM (subscription ID) if set
-        int preferredSim = SharedPreferenceHelper.getSharedPreferenceInt(
-                this, AppConstants.SHARED_PREFS_PREFERRED_SIM_KEY, -1);
-
-        int subscriptionIdToUse = subscriptionIdOverride != null ? subscriptionIdOverride : preferredSim;
-
-        // Send SMS to each recipient
-        boolean atLeastOneSent = false;
-        int sentCount = 0;
-        int failedCount = 0;
-
-        for (String recipient : recipients) {
-            boolean smsSent;
-
-            // Try to send using default or specific SIM based on request/preference
-            if (subscriptionIdToUse == -1) {
-                // Use default SIM
-                smsSent = SMSHelper.sendSMS(
-                    recipient,
-                    smsPayload.getMessage(),
-                    smsPayload.getSmsId(),
-                    smsPayload.getSmsBatchId(),
-                    this
-                );
-            } else {
-                // Use specific SIM
-                try {
-                    smsSent = SMSHelper.sendSMSFromSpecificSim(
-                        recipient,
-                        smsPayload.getMessage(),
-                        subscriptionIdToUse,
-                        smsPayload.getSmsId(),
-                        smsPayload.getSmsBatchId(),
-                        this
-                    );
-                } catch (Exception e) {
-                    Log.e(TAG, "Error sending SMS from specific SIM: " + e.getMessage());
-                    smsSent = false;
-                }
-            }
-
-            // Track sent and failed counts
-            if (smsSent) {
-                sentCount++;
-                atLeastOneSent = true;
-            } else {
-                failedCount++;
-            }
-        }
-
-        // Log summary
-        Log.d(TAG, "SMS sending complete - Batch: " + smsPayload.getSmsBatchId() +
-                ", Sent: " + sentCount + ", Failed: " + failedCount);
-
-        if (sentCount > 0 && failedCount == 0) {
-            sendNotification("SMS Sent", "Batch " + batchId + " sent successfully.");
-        } else if (sentCount > 0) {
-            sendNotification("SMS Partially delivered", "Batch " + batchId + ": " + sentCount + " sent, " + failedCount + " failed.");
-        } else {
-            sendNotification("SMS Failed", "Batch " + batchId + " failed to send.");
-        }
+    private void keepAlive() {
+        try { TextBeeUtils.startStickyNotificationService(this); }
+        catch (IllegalStateException error) { Log.w(TAG, "Android deferred foreground startup; attempting pending delivery"); }
     }
-
-    private void fetchMessageAndSend(SMSPayload smsPayload) {
-        if (smsPayload == null) {
-            Log.e(TAG, "Cannot fetch message for null payload");
-            return;
-        }
-
-        final String batchId = smsPayload.getSmsBatchId() != null ? smsPayload.getSmsBatchId() : "unknown";
-        String smsBatchId = batchId;
-        String otp = smsPayload.getOtp();
-        String apiKey = SharedPreferenceHelper.getSharedPreferenceString(
-                this,
-                AppConstants.SHARED_PREFS_API_KEY_KEY,
-                ""
-        );
-
-        if (smsBatchId == null || smsBatchId.isEmpty() ||
-                otp == null || otp.isEmpty() || apiKey.isEmpty()) {
-            Log.e(TAG, "Missing OTP, batch ID, or API key required to fetch the SMS body");
-            reportFetchError(smsPayload, "OTP_FETCH_DATA_INCOMPLETE",
-                    "Missing OTP, batch ID, or API key");
-            return;
-        }
-
-        ApiManager.getApiService(this)
-                .getSmsBatchMessage(smsBatchId, apiKey, otp)
-                .enqueue(new Callback<ApiResponse<SmsBatchMessageResponseDTO>>() {
-                    @Override
-                    public void onResponse(Call<ApiResponse<SmsBatchMessageResponseDTO>> call,
-                                           Response<ApiResponse<SmsBatchMessageResponseDTO>> response) {
-                        if (response.isSuccessful() && response.body() != null
-                                && response.body().data != null
-                                && response.body().data.getMessage() != null) {
-                            smsPayload.setMessage(response.body().data.getMessage());
-                            sendSMS(smsPayload);
-                        } else {
-                            Log.e(TAG, "Failed to retrieve SMS body, status=" + response.code());
-                            sendNotification("SMS Fetch Failed", "Batch " + batchId + " could not retrieve content.");
-                            reportFetchError(smsPayload, "OTP_FETCH_FAILED",
-                                    "Unable to retrieve SMS body");
-                        }
-                    }
-
-                    @Override
-                    public void onFailure(Call<ApiResponse<SmsBatchMessageResponseDTO>> call, Throwable t) {
-                        Log.e(TAG, "Error fetching SMS body: " + t.getMessage());
-                        sendNotification("SMS Fetch Failed", "Batch " + batchId + " could not retrieve content.");
-                        reportFetchError(smsPayload, "OTP_FETCH_FAILED",
-                                "Unable to retrieve SMS body: " + t.getMessage());
-                    }
-                });
-    }
-
-    private void reportFetchError(SMSPayload smsPayload, String errorCode, String errorMessage) {
-        if (smsPayload == null) {
-            return;
-        }
-        SMSHelper.reportError(
-                this,
-                smsPayload.getSmsId(),
-                smsPayload.getSmsBatchId(),
-                errorCode,
-                errorMessage
-        );
-    }
-
     @Override
     public void onNewToken(String token) {
         sendRegistrationToServer(token);
@@ -290,47 +69,4 @@ public class FCMService extends FirebaseMessagingService {
             });
     }
 
-    /* build and show notification */
-    private void sendNotification(String title, String messageBody) {
-        Intent intent = new Intent(this, MainActivity.class);
-        intent.addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP);
-
-        int flags = PendingIntent.FLAG_ONE_SHOT;
-        // Android 12+ (API 31+) requires an explicit mutability flag.
-        // We don't need to mutate this PendingIntent, so use IMMUTABLE.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            flags |= PendingIntent.FLAG_IMMUTABLE;
-        }
-
-        PendingIntent pendingIntent = PendingIntent.getActivity(
-                this,
-                0 /* Request code */,
-                intent,
-                flags
-        );
-
-        String channelId = DEFAULT_NOTIFICATION_CHANNEL_ID;
-        Uri defaultSoundUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION);
-        NotificationCompat.Builder notificationBuilder =
-                new NotificationCompat.Builder(this, DEFAULT_NOTIFICATION_CHANNEL_ID)
-                        .setSmallIcon(R.drawable.ic_launcher_foreground)
-                        .setContentTitle(title)
-                        .setContentText(messageBody)
-                        .setAutoCancel(true)
-                        .setSound(defaultSoundUri)
-                        .setContentIntent(pendingIntent);
-
-        NotificationManager notificationManager =
-                (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-
-        // Since android Oreo notification channel is needed.
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            NotificationChannel channel = new NotificationChannel(channelId,
-                    "Channel human readable title",
-                    NotificationManager.IMPORTANCE_DEFAULT);
-            notificationManager.createNotificationChannel(channel);
-        }
-
-        notificationManager.notify(0 /* ID of notification */, notificationBuilder.build());
-    }
 }

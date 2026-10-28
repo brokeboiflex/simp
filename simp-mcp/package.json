@@ -1,0 +1,39 @@
+{
+  "name": "@anytech/simp-mcp",
+  "version": "0.1.0",
+  "description": "SIMP SMS and voice gateway with Firestore, FCM, REST/WebSocket and MCP tools.",
+  "type": "module",
+  "bin": {
+    "simp-mcp": "./bin/simp-mcp.ts"
+  },
+  "files": [
+    "bin",
+    "src",
+    "firestore.indexes.json",
+    "README.md",
+    "firebase.json"
+  ],
+  "scripts": {
+    "start": "bun bin/simp-mcp.ts",
+    "dev": "bun --watch bin/simp-mcp.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.29.0",
+    "firebase-admin": "^13.0.0",
+    "zod": "^4.2.0",
+    "@anytech/simp": "workspace:*",
+    "@anytech/simp-server": "workspace:*"
+  },
+  "devDependencies": {
+    "@types/node": "^22.9.0",
+    "bun-types": "^1.1.0",
+    "typescript": "^5.6.3"
+  },
+  "engines": {
+    "bun": ">=1.1.0"
+  },
+  "overrides": {
+    "zod": "^4.2.0"
+  }
+}

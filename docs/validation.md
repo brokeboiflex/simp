@@ -1,0 +1,296 @@
+# Phase 0–1 validation
+
+Updated 2026-10-28. Flexisip 2.6.2 is deployed
+on MergeDirect; the control/SMS backend remains local. An authorized SMS was
+delivered on the replacement SIM and confirmed by its recipient. After fixing
+outgoing audio startup and a G.722 buffer-ownership bug, the recipient accepted
+the latest prompt and echo as "clear enough." That outgoing call lasted about
+18 seconds; the recipient did not confirm whether they hung up. This establishes
+acceptable audio on that short test, not long-duration stability or incoming
+call acceptance. The other unverified flows are listed below.
+
+## Implementation present
+
+| Phase | Delivered |
+| --- | --- |
+| 0 | Modular Android core/providers/broker, SIMP naming, enrollment/scopes, signed durable commands, REST + WebSocket + FCM wake, transactional PostgreSQL/Firestore state, health/reconnect, branding/feature APK tooling |
+| 1 SMS | Send/receive/status provider, original SIM selection and SMS callbacks, OTP body-fetch compatibility and notifications, shared command dispatcher |
+| 1 voice | Local setup/consent, Shizuku audio broker and preflight, Telecom dialer/call lifecycle, SIP TLS + SRTP using MIT gsm2sip components, G.722/G.711, DTMF, raw PCM WSS, call cleanup |
+| Later phases | Not implemented |
+
+## Verified locally
+
+- All four TypeScript workspaces pass `bun run typecheck`.
+- Fifteen backend tests (59 assertions) cover enrollment/auth isolation, scopes, expiry, idempotency,
+  reconnect/results/events, raw PCM routing and revocation. A PGlite PostgreSQL
+  test runs the actual schema and adapters through SMS queue/status/receive,
+  plus concurrent state updates, rollback and durable idempotency. This is not a
+  live external PostgreSQL server or carrier test.
+- Twenty-four Android JVM tests cover signed commands, wrong key/target/tampering,
+  an independent libSRTP ciphertext vector, replay/tamper rejection, sequence
+  rollover, RTP extensions/truncation, G.711 mu-law samples, all 256 A-law decoder
+  values against FFmpeg, and playout timing through scheduling jitter, stalls
+  and variable packet duration. Four tests cover 8/16 kHz PCM conversion,
+  continuity across packets, and 20-ms frame sizes for G.722/G.711 at both
+  hardware rates. Two tests reproduce retained G.722 packets being overwritten
+  and shorter packets containing stale trailing samples, using independent
+  FFmpeg PCM fixtures; both failed before the decoder fix and pass afterward.
+  Six tests cover RFC digest authentication, proxy challenges,
+  repeated Via/Record-Route headers, loose/strict routing, transaction ACKs,
+  registration identity and preserved cellular caller ID. The combined APK
+  was rebuilt and installed on the connected dev app after these changes.
+- Combined, SMS-only and voice-only debug APKs compile. Packaged manifest checks
+  confirm SMS-only has no CALL_PHONE or Shizuku permission and voice-only has no
+  SEND_SMS, RECEIVE_SMS or READ_SMS permission.
+- OpenAPI validates. Existing operation-ID warnings and the validator's 2xx
+  expectation for the two legitimate HTTP 101 WebSocket routes remain warnings.
+
+## Connected hardware
+
+| Observation | Result |
+| --- | --- |
+| USB debugging | Authorized |
+| Device model | `23129RN51X` |
+| Android | 14, API 34 |
+| Android application ABI | `armeabi-v7a` (32-bit) |
+| Static audio policy | TELEPHONY_RX and TELEPHONY_TX both exposed |
+| Shizuku | User authorized SIMP in v13.6.0, but its UserService crashed in the vendor's `LoadedApk.makeApplicationInner` before SIMP code ran. Official, signature-verified v13.5.4 is installed, running as shell UID 2000, and authorized again by the user; SIMP's audio broker starts successfully |
+| Separate development app | `com.vernu.sms.dev` installed; MainActivity launch returned success, process remained alive, no AndroidRuntime startup exception |
+| Screen/UI verification | User unlocked the phone; Android reported SIMP MainActivity resumed. No screenshot-based visual acceptance claimed |
+| SMS readiness | SEND_SMS, READ_SMS, RECEIVE_SMS and READ_PHONE_STATE remain granted; the backend reports SMS permission ready. On 2026-10-28 the replacement T-Mobile SIM is loaded in slot 2 and registered on LTE with voice and SMS service; slot 1 is absent |
+| Original carrier SMS attempt | On 2026-10-26 at 13:15:55 CET, the original Orange SIM returned `RESULT_ERROR_GENERIC_FAILURE` (1). The user confirmed it needed activation or credit |
+| Replacement SIM delivery | On 2026-10-28, one authorized `SIMP gateway test` SMS used T-Mobile in slot 2. Backend timestamps: requested 11:58:44 UTC, sent 11:58:45 UTC, delivered 11:58:46 UTC. The recipient confirmed receipt. SMS ID `0cf0ba77-b7b0-4790-b216-9b85e41b1355` |
+| Local voice consent | Voice enabled, CALL_PHONE/READ_PHONE_STATE/ANSWER_PHONE_CALLS/READ_PHONE_NUMBERS granted, and `com.vernu.sms.dev` is the default dialer |
+| Live audio preflight | Signed `voice.preflight` succeeded with UID 2000, Android 34, `telephonyRx:true`, `telephonyTx:true`, `callRedirection:true`, and `supported:true`. `audioVerified:false` remains: preflight does not certify real-call quality, and the vendor's redirection track failed despite its advertised support |
+| Real SIP/cellular audio | Nine authorized outgoing test calls used SIM 2 and Flexisip. Two startup failures were fixed; calls three through eight stayed connected for the test client's 35-second duration. Early hardware preparation removed the previous startup gap, but call eight still degraded with prompt and echo played separately. A G.722 buffer-ownership defect was subsequently reproduced and fixed. The recipient accepted call nine's prompt and echo as "clear enough." That call lasted about 18 seconds; the early hangup's origin remains unconfirmed |
+| Idle Shizuku recovery | With both SIM call states idle, stopping Shizuku removed the audio broker and cleared audio readiness. Restarting official v13.5.4 created a new broker and restored passed preflight automatically, without restarting SIMP or granting consent again |
+| Firebase in development APK | Real `textbee-acd58` configuration downloaded with the existing Google Cloud CLI login, compiled and installed |
+| Local backend connection | Phone enrolled against a dedicated local PostgreSQL 16 database and gateway through USB port forwarding; control WebSocket online |
+| Signed commands on hardware | `voice.preflight`, `voice.configure`, `sms.send` and `voice.dial` completed on hardware. The replacement SIM produced separate sent/delivered SMS callbacks; voice events progressed through dialing, active and ended |
+| FCM on hardware | Existing Google user ADC authenticated; FCM accepted a high-priority `simpWake` data message and Android logged the resulting foreground-service start at 12:29:30 CET |
+
+The existing `com.vernu.sms` installation was not replaced. No permissions,
+default phone role, or Shizuku authorization were granted silently. Enrollment
+used the real REST API and the debug app's private settings through ADB, not the
+interactive registration UI. Static route presence does not certify
+capture/injection or actual hardware compatibility.
+
+The Shizuku v13.6.0 crash matches [upstream issue 1198](https://github.com/RikkaApps/Shizuku/issues/1198).
+Android blocked an in-place downgrade, including a data-retaining reinstall;
+the Shizuku installation added for this setup was replaced with official
+v13.5.4. SIMP's enrollment, settings, phone permissions and dialer role remain.
+After renewed user consent, v13.5.4 started the broker successfully and its
+live audio preflight passed. This confirms broker access and route availability,
+not successful two-way call audio.
+The development APK now bounds broker startup at 35 seconds, clears pending
+state when Shizuku dies, and retries after a failed startup. Generic SMS failures
+retain Android's optional radio error code in the existing error message. The
+combined APK and Android core/voice JVM checks pass after these changes; the
+updated APK is installed. Idle Shizuku stop/restart recovery passed on hardware.
+The failed-start timeout path and richer radio error reporting have not yet
+been exercised by another hardware failure. Normal SIP BYE cleanup has since
+returned both cellular call states to idle and Android audio to MODE_NORMAL;
+broker death during an active call remains unverified.
+
+### Live voice findings on 2026-10-28
+
+- The first call failed because `createPackageContext("com.android.shell")`
+  inherited the system context's `android` operation package. Android AppOps
+  rejected capture under UID 2000. The broker now creates an independent shell
+  app context and verifies both operation-package and attribution identity.
+- The second call exposed the vendor's call-redirection track returning
+  `ERROR_DEAD_OBJECT` (-6) on its first write, despite reporting PLAYING. Startup
+  now checks recording/playback state and writes one silence frame before
+  accepting a route. This phone uses the existing direct TELEPHONY_RX/TX path.
+- The third call negotiated PCMA/SRTP and stayed connected for 35 seconds, but
+  the recipient reported heavy distortion in the generated prompt. The
+  recipient subsequently clarified that the live echo was already clear on
+  that call. Packet counters alone did not establish prompt quality.
+- Playback previously waited up to 20 ms for each packet, inserted silence on
+  timeout, and then immediately wrote late audio into a buffered IPC socket.
+  It now starts with 60 ms of buffering and uses monotonic PCM-duration
+  deadlines, preserving cadence through small jitter and avoiding catch-up
+  bursts after a stall. The queue remains bounded.
+- The fourth call (13:36:33–13:37:08 CET, call ID
+  `6dc67e50-bd0a-4be3-b357-f78cd7a66202`) stayed connected for 35 seconds. The
+  phone accepted 1,669 playback packets, dropped none, inserted four silence
+  frames and reported zero AudioTrack underruns. Android confirmed routing to
+  TELEPHONY_TX. PJSUA reported no incoming RTP loss and 2.254 ms average jitter.
+  No RTCP receiver report was available for its outgoing stream, so those
+  figures do not prove zero loss across the entire call. The recipient heard
+  a cleaner prompt after the change, but described both versions of the prompt
+  as compressed or poor-network quality.
+- The first four calls deliberately restricted the independent test client to
+  G.711/8 kHz, and its generated speech file was also downsampled to 8 kHz.
+  The speech source had no clipped samples. SIMP already offers G.722 first;
+  no phone-app codec change was needed. The existing G.722 decoder matched
+  FFmpeg sample-for-sample on the generated speech, and the encoder matched
+  every complete sample pair (FFmpeg padded the final unpaired source sample).
+- The fifth call (14:00:59–14:01:34 CET, call ID
+  `b25c6d9d-031b-4fd0-a717-191c699eb335`) negotiated G.722/SRTP. Android
+  confirmed 16 kHz TELEPHONY_RX capture and TELEPHONY_TX playback. The phone
+  received 1,680 playback packets, dropped two at its bounded queue, inserted
+  13 silence frames and reported zero AudioTrack underruns. PJSUA reported
+  zero incoming RTP loss and 3.688 ms average jitter. The recipient reported
+  that both prompt and echo sounded better, but the prompt still had problems
+  at the beginning. Its saved WAV starts speaking after about 7 ms, while
+  PJSUA began media at 14:00:59.509 and SIMP reported active media at
+  14:01:01.045. This startup gap is a plausible cause of the opening problem;
+  it motivated the early hardware preparation exercised in the seventh call.
+- The sixth call (14:35:22–14:35:57 CET, call ID
+  `856dac86-f080-4875-bb3c-5f0dc197e87b`) used the identical 16 kHz WAV, SHA-256
+  `9fa31042e27cc4fd72ffc44d49aab4525bcdcd536e7c95fdb0d192e1aad198ca`.
+  Autoplay was disabled. SIP connected at 14:35:22.945, SIMP reported media
+  active at 14:35:24.445, and the operator manually connected the file to the
+  call at 14:35:43.504. The recipient's observed roughly 20-second pause was
+  therefore test-operator delay, not a 20-second gateway startup. Live echo
+  remained enabled throughout. The phone received 1,674 playback packets,
+  dropped none, inserted eight silence frames and reported zero AudioTrack
+  underruns. PJSUA reported no incoming RTP loss. The recipient confirmed a
+  clear opening on the delayed prompt. This test isolates ongoing audio
+  quality; it cannot establish that speech immediately on answer is preserved.
+- The app now prepares and continuously drains the outgoing cellular call's
+  audio devices before originating or answering SIP, then attaches the codec
+  to those running devices. The 60-ms playout buffer starts at attachment;
+  preparation does not accumulate captured speech for later playback. Hardware
+  rate conversion preserves G.711 negotiation without reopening audio after
+  SIP answers. Incoming cellular calls retain the existing answer order and
+  have not received the same live startup verification.
+- The seventh call (15:14:40–15:15:15 CET, call ID
+  `65ce6b63-007a-4a6e-bc05-e987d7765389`) played the unchanged wideband WAV
+  automatically on SIP media activation. On the phone's clock, hardware was
+  ready at 15:14:40.185 and SIP media attached at 15:14:40.609. On the host's
+  clock, PJSUA confirmed SIP at 15:14:40.869 and the backend received the active
+  event at 15:14:40.928, approximately 59 ms later instead of the previous
+  1.5 seconds. This is event timing, not a measured end-to-end audio latency.
+  The phone received 1,745 playback packets, dropped five at the bounded queue,
+  inserted 12 silence frames and reported zero AudioTrack underruns. PJSUA
+  reported zero incoming RTP loss and 3.053 ms average jitter; its outgoing
+  stream still had no RTCP receiver report. The recipient confirmed clear echo
+  but described some prompt frequencies as sounding altered. The same saved
+  WAV sounded clear when played locally, so a corrupt or audibly poor source
+  file has not been established as the cause. Both SIM call states returned
+  to idle and Android audio returned to MODE_NORMAL after the timed BYE.
+- A loopback-only probe inspected the test client's actual G.722 output for
+  the saved prompt, without involving a phone, microphone or remote account.
+  All 800 packets had consecutive sequence numbers and 160-byte payloads.
+  FFmpeg decoding preserved the prompt's timing and waveform: gain-adjusted
+  correlation 0.99962, signal-to-error ratio 31.19 dB, no clipped samples.
+  Decoded level was about 6 dB below the source; PJSIP documents its G.722
+  [PCM level adjustment](https://docs.pjsip.org/en/2.17/api/generated/pjmedia/group/group__PJMED__G722.html).
+  This does not measure the cellular path or certify perceived quality.
+  An initial two-PJSUA local probe also exercised the receiver's jitter buffer;
+  it was not used as a direct measurement of the sender's encoded output.
+  The live test setup had mixed the WAV and returned audio at the same time,
+  so the eighth test separated prompt playback from echo to check that
+  possible feedback path. No real-call audio was recorded during these probes.
+- The eighth call (15:35:52–15:36:27 CET, call ID
+  `2b6e4753-c1f2-48fb-aba3-ee9d06683cc2`) played the unchanged prompt alone,
+  disconnected it and enabled echo at 15:36:07.943. The recipient heard a clear
+  opening followed by deterioration, including worse echo. Removing simultaneous
+  playback therefore did not resolve the problem. The phone received 1,749
+  packets, dropped none, inserted two silence frames and reported zero track
+  underruns. PJSUA reported no incoming RTP loss and 2.874 ms average jitter.
+  Both SIM states and Android audio mode returned to idle after BYE.
+- The G.722 decoder returned the same mutable byte array for successive
+  packets, while the asynchronous playback queue retained those arrays.
+  Decoding could therefore overwrite queued or currently written audio without
+  generating packet-loss or underrun counters. The array also retained its
+  previous length when packet duration decreased. The vendored decoder now
+  returns a caller-owned array of the exact sample count. Two tests first
+  reproduced both failures, then passed against independent FFmpeg reference
+  PCM after the fix. The updated combined APK and all 24 Android tests pass;
+  the APK is installed. The recipient subsequently accepted prompt and echo
+  quality on the ninth call as "clear enough."
+- The ninth call (15:44:31–15:44:50 CET, call ID
+  `d170f97d-3a84-4a6f-8927-b38a6545e530`) repeated the same prompt-then-echo
+  sequence after the buffer fix, without changing the WAV, codec or server.
+  Echo began at 15:44:46.971. The call ended with SIP 200 / Normal call clearing
+  after approximately 18 seconds, before the client's 35-second limit. Asked
+  whether prompt and echo stayed clear and whether they ended the call, the
+  recipient replied "clear enough." This accepts the audio quality of that
+  short test; it does not confirm who initiated hangup or sustained stability.
+  The phone received 911 packets, dropped two, inserted eight silence frames
+  and reported zero AudioTrack underruns. PJSUA reported no incoming RTP loss
+  and 2.814 ms average jitter. Both SIM states returned to idle, Android audio
+  returned to MODE_NORMAL, and the test endpoint unregistered and stopped.
+  After APK replacement, Shizuku's first broker start failed to receive its
+  server binder; SIMP's existing retry recovered automatically and a fresh
+  preflight passed before this call, without restarting or reauthorizing apps.
+- The independent endpoint was PJSUA 2.17, with verified SIP TLS, mandatory
+  SDES SRTP and 20-ms packets. It used PCMA/8000 for the first four calls and
+  G.722 with a 16 kHz version of the original speech source for calls five
+  through nine. All prompts were rendered to local PCM WAV files before calls; no
+  live text-to-speech generation or speech download was involved. It played
+  the saved speech file and returned live received audio for an echo check
+  (sequentially from call eight), with a 35-second automatic call limit.
+  No call recording was enabled. The test client was unregistered
+  and stopped afterward. The local gateway earpiece remains audible on this
+  vendor's direct route; the broker mutes the physical microphone during media
+  bridging and restores its previous mute state on cleanup.
+
+The live local server uses Google's existing `authorized_user` ADC file; no
+service-account key was created. The SDK delegates ADC discovery, refresh and
+quota-project headers to `google-auth-library`, while retaining explicit
+service-account email/private-key configuration. Typechecks, the 15 backend
+tests and the configured combined APK build passed after this authentication
+change. Android configuration and local credentials are ignored by Git.
+
+The local gateway is `http://127.0.0.1:3000/` with `adb reverse tcp:3000 tcp:3000`.
+The dedicated database container is `simp-local-postgres`, bound only to host
+loopback on port 55436; its data is in the identically named Docker volume.
+Private settings are in `server/.env`. The local server and USB forwarding must
+remain running for this setup; this is not an Internet-accessible deployment.
+
+On 2026-10-28 the local database and gateway had stopped, and USB forwarding was
+absent. They were restarted using the existing database, enrollment and private
+configuration. The phone reconnected without re-enrollment. A signed
+`voice.configure` changed the preferred voice SIM to slot 2, retained the
+existing Flexisip account and succeeded. SIP digest registration over TLS 1.3
+and a fresh signed `voice.preflight` both passed; `audioVerified` remains false.
+SMS tests on the replacement SIM must explicitly use `simNumber: 2`.
+
+MergeDirect's existing CRM backend exposes the legacy SMS API and does not
+provide the new enrollment/device-key/control-socket contract. That application
+and its database were not changed.
+
+## Flexisip deployment and interoperability
+
+- The selected SIP service is Flexisip 2.6.2, installed as the isolated
+  `simp-flexisip-flexisip-1` container from `/opt/simp-flexisip` on MergeDirect.
+  It runs only the proxy, file digest authentication and media relay. It uses
+  the existing `smsgateway.mergedirect.customers.anytech.click` hostname on TLS
+  port 5061 and UDP media ports 10000–10099. No other service was replaced.
+- Public TLS 1.3 verification passed against the hostname-matching certificate,
+  expiring 2026-12-13. The certificate copy service succeeded and its five-minute
+  systemd timer is active. It reads Traefik's existing ACME store; Traefik
+  configuration and certificate issuance were not changed.
+- The connected Android 14 phone completed its real SIP digest registration
+  over TLS 1.3. `voice.configure` succeeded and device health reports
+  `sipRegistered: true`, `shizuku: true`, and a passed audio preflight.
+  `audioVerified` remains false.
+- The isolated synthetic-peer test passes: trusted TLS, SHA-256/qop digest,
+  wrong-password rejection, foreign-domain discard, SIP framing after CRLF
+  keepalive, E.164 302 redirection with the original To number, both routing
+  directions, caller ID, ACK, BYE and CANCEL. An independent libsrtp encrypted
+  packet vector was relayed unchanged in both directions. This test used no
+  phone or cellular network; it does not establish public-network UDP media
+  reachability or actual softphone behavior.
+- Idle live-container usage was 13.89 MiB and a 0.15% CPU sample, with one phone
+  registered. Limits are 256 MiB and 0.5 CPU. The same synthetic test under local
+  amd64 emulation used about 25.5 MiB. These are snapshots, not capacity or
+  Asterisk comparison benchmarks.
+- Setup, softphone requirements, private account generation, renewal, rollback
+  and reproducible tests are documented in [server/flexisip](../server/flexisip/README.md).
+
+## Not yet verified
+
+The origin of the ninth call's 18-second hangup, Firestore, incoming SMS and
+incoming cellular/SIP call flows, real-call DTMF, raw audio on a real call,
+vendor Doze/reboot behavior, and long-duration operation after the G.722 fix.
+Release signing with the owner's keystore was not performed. Other phone/vendor
+images have not passed live acceptance.
+
+Use [phone-gateway.md](phone-gateway.md) to supply these prerequisites and run
+the acceptance checks on each phone/vendor image. Do not label a device fully
+supported based only on this report.

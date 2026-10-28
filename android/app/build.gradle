@@ -2,15 +2,20 @@ plugins {
     id 'com.android.application'
     id 'org.jetbrains.kotlin.android'
     id 'com.google.firebase.crashlytics'
-    id 'com.google.gms.google-services'
+
 }
 
 android {
-    compileSdk 32
+    namespace 'com.vernu.sms'
+    compileSdk 36
+    buildToolsVersion '36.0.0'
+    buildFeatures { buildConfig true }
 
     defaultConfig {
         minSdk 24
         targetSdk 32
+        manifestPlaceholders.launcherIcon = rootProject.simpBrand.icon ? "@mipmap/simp_launcher" : "@mipmap/ic_launcher"
+        manifestPlaceholders.mainTheme = rootProject.simpBrand.splash ? "@style/Simp.BrandSplash" : "@style/Theme.SMSGateway.NoActionBar"
         versionCode 1
         versionName "1.0.0"
 
@@ -23,6 +28,14 @@ android {
 //        }
     }
     signingConfigs {
+        release {
+            if (System.getenv('SIMP_KEYSTORE')) {
+                storeFile file(System.getenv('SIMP_KEYSTORE'))
+                storePassword System.getenv('SIMP_KEYSTORE_PASSWORD')
+                keyAlias System.getenv('SIMP_KEY_ALIAS')
+                keyPassword System.getenv('SIMP_KEY_PASSWORD')
+            }
+        }
         debug {
             storeFile file("${System.getProperty("user.home")}/.android/debug.keystore")
             storePassword "android"
@@ -33,12 +46,13 @@ android {
 
     buildTypes {
         release {
+            manifestPlaceholders.cleartextAllowed = "false"
             minifyEnabled false
             proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
-            // TODO: Change to release signing config
-            signingConfig signingConfigs.debug
+            if (System.getenv('SIMP_KEYSTORE')) signingConfig signingConfigs.release
         }
         debug {
+            manifestPlaceholders.cleartextAllowed = "true"
             minifyEnabled false
             debuggable true
             signingConfig signingConfigs.debug
@@ -55,15 +69,15 @@ android {
     productFlavors {
         dev {
             dimension "environment"
-            applicationId "com.vernu.sms.dev"
+            applicationId rootProject.simpBrand.applicationId + ".dev"
             versionNameSuffix "-dev"
-            resValue "string", "app_name", "Sender (Dev)"
+            resValue "string", "app_name", rootProject.simpBrand.appName + " (Dev)"
         }
 
         prod {
             dimension "environment"
-            applicationId "com.vernu.sms"
-            resValue "string", "app_name", "Sender"
+            applicationId rootProject.simpBrand.applicationId
+            resValue "string", "app_name", rootProject.simpBrand.appName
         }
     }
 
@@ -74,6 +88,9 @@ android {
 }
 
 dependencies {
+    implementation project(':core')
+    rootProject.simpFeatures.each { implementation project(":providers:${it}") }
+
 
     implementation 'androidx.appcompat:appcompat:1.3.0'
     implementation 'com.google.android.material:material:1.8.0'
@@ -99,3 +116,38 @@ dependencies {
 //    implementation "androidx.room:room-runtime:$room_version"
 //    annotationProcessor "androidx.room:room-compiler:$room_version"
 }
+
+// Feature providers contribute their own permissions through manifest merging.
+android.defaultConfig {
+    resValue 'color', 'brand_primary', rootProject.simpBrand.primaryColor
+}
+def firebaseConfig = rootProject.file(rootProject.simpBrand.googleServices ?: 'app/google-services.json')
+if (firebaseConfig.exists() || file('google-services.json').exists() || file('src/dev/google-services.json').exists() || file('src/prod/google-services.json').exists()) {
+    apply plugin: 'com.google.gms.google-services'
+    if (firebaseConfig.exists()) {
+        tasks.withType(com.google.gms.googleservices.GoogleServicesTask).configureEach {
+            googleServicesJsonFiles.set([firebaseConfig])
+        }
+    }
+}
+
+// Branding resources are generated from the chosen brand, never copied over source files.
+def brandRes = layout.buildDirectory.dir('generated/simpBrand/res')
+tasks.register('generateSimpBrandResources') {
+    inputs.property('brand', rootProject.simpBrand)
+    outputs.dir(brandRes)
+    doLast {
+        def directory = brandRes.get().asFile
+        delete directory
+        if (rootProject.simpBrand.icon) {
+            copy { from rootProject.file(rootProject.simpBrand.icon); into new File(directory, 'mipmap-anydpi'); rename { 'simp_launcher.png' } }
+        }
+        if (rootProject.simpBrand.splash) {
+            copy { from rootProject.file(rootProject.simpBrand.splash); into new File(directory, 'drawable'); rename { 'simp_splash.png' } }
+            def values = new File(directory, 'values'); values.mkdirs()
+            new File(values, 'brand_splash.xml').text = '<resources><style name="Simp.BrandSplash" parent="Theme.SMSGateway.NoActionBar"><item name="android:windowBackground">@drawable/simp_splash</item></style></resources>'
+        }
+    }
+}
+android.sourceSets.main.res.srcDir(brandRes)
+tasks.named('preBuild').configure { dependsOn 'generateSimpBrandResources' }

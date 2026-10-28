@@ -1,13 +1,13 @@
-import jwt from 'jsonwebtoken'
+import { GoogleAuth, JWT } from 'google-auth-library'
 
-const TOKEN_URL = 'https://oauth2.googleapis.com/token'
 const FCM_SCOPE = 'https://www.googleapis.com/auth/firebase.messaging'
 
 export interface FcmConfig {
   projectId: string
-  clientEmail: string
+  /** Omit both service-account fields to use Application Default Credentials. */
+  clientEmail?: string
   /** Private key with `\n` newlines (escape them as `\\n` in env vars). */
-  privateKey: string
+  privateKey?: string
 }
 
 export interface FcmMessage {
@@ -29,67 +29,33 @@ export interface FcmSendResponse {
 }
 
 export class FcmClient {
-  private cachedToken: { accessToken: string; expiresAt: number } | null = null
+  private readonly auth: GoogleAuth
+  private readonly endpoint: string
 
-  constructor(private readonly config: FcmConfig) {}
-
-  private normalizePrivateKey(): string {
-    return this.config.privateKey.includes('\\n')
-      ? this.config.privateKey.replace(/\\n/g, '\n')
-      : this.config.privateKey
+  constructor(config: FcmConfig) {
+    if (!!config.clientEmail !== !!config.privateKey) {
+      throw new Error('Set both Firebase clientEmail and privateKey, or omit both to use Application Default Credentials')
+    }
+    this.endpoint = `https://fcm.googleapis.com/v1/projects/${encodeURIComponent(config.projectId)}/messages:send`
+    this.auth = new GoogleAuth({
+      projectId: config.projectId,
+      scopes: [FCM_SCOPE],
+      ...(config.clientEmail && config.privateKey ? {
+        authClient: new JWT({
+          email: config.clientEmail,
+          key: config.privateKey.replace(/\\n/g, '\n'),
+          scopes: [FCM_SCOPE],
+        }),
+      } : {}),
+    })
   }
 
-  private async getAccessToken(): Promise<string> {
-    if (this.cachedToken && this.cachedToken.expiresAt > Date.now() + 60_000) {
-      return this.cachedToken.accessToken
-    }
-
-    const now = Math.floor(Date.now() / 1000)
-    const assertion = jwt.sign(
-      {
-        iss: this.config.clientEmail,
-        scope: FCM_SCOPE,
-        aud: TOKEN_URL,
-        iat: now,
-        exp: now + 3600,
-      },
-      this.normalizePrivateKey(),
-      { algorithm: 'RS256' },
-    )
-
-    const body = new URLSearchParams({
-      grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
-      assertion,
-    })
-
-    const res = await fetch(TOKEN_URL, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
-      body: body.toString(),
-    })
-
-    if (!res.ok) {
-      const text = await res.text()
-      throw new Error(`Failed to get FCM access token: ${res.status} ${text}`)
-    }
-
-    const json = (await res.json()) as { access_token: string; expires_in: number }
-    this.cachedToken = {
-      accessToken: json.access_token,
-      expiresAt: Date.now() + json.expires_in * 1000,
-    }
-    return this.cachedToken.accessToken
-  }
-
-  private async sendOne(message: FcmMessage, accessToken: string) {
+  private async sendOne(message: FcmMessage, headers: Headers) {
     const res = await fetch(
-      `https://fcm.googleapis.com/v1/projects/${this.config.projectId}/messages:send`,
+      this.endpoint,
       {
         method: 'POST',
-        headers: {
-          Authorization: `Bearer ${accessToken}`,
-          'Content-Type': 'application/json',
-        },
+        headers,
         body: JSON.stringify({ message }),
       },
     )
@@ -120,8 +86,10 @@ export class FcmClient {
     if (messages.length === 0) {
       return { successCount: 0, failureCount: 0, responses: [] }
     }
-    const accessToken = await this.getAccessToken()
-    const responses = await Promise.all(messages.map((m) => this.sendOne(m, accessToken)))
+    // Google owns credential discovery, refresh, caching and quota-project headers.
+    const headers = new Headers(await this.auth.getRequestHeaders(this.endpoint))
+    headers.set('Content-Type', 'application/json')
+    const responses = await Promise.all(messages.map((m) => this.sendOne(m, headers)))
     const successCount = responses.filter((r) => r.success).length
     return {
       successCount,
@@ -129,4 +97,9 @@ export class FcmClient {
       responses,
     }
   }
+}
+
+/** Delivery adapter shared by legacy FCM and SIMP durable commands. */
+export interface SmsTransport {
+  sendEach(messages: FcmMessage[], deviceId?: string): Promise<FcmSendResponse>;
 }

@@ -1,7 +1,7 @@
 {
-  "name": "anytech-sender",
+  "name": "@anytech/simp",
   "version": "0.1.0",
-  "description": "Authoritative abstractions + Bun implementation for the Anytech Sender protocol. Storage adapters (Drizzle/Postgres, etc.) plug in as opt-in subpaths so the core stays tree-shakeable.",
+  "description": "Bun implementation of the SIMP SMS and voice control protocol, with opt-in storage adapters.",
   "type": "module",
   "exports": {
     ".": "./src/index.ts",
@@ -23,7 +23,7 @@
     "lint:spec": "redocly lint --config ../../spec/redocly.yaml ../../spec/openapi.yaml"
   },
   "dependencies": {
-    "jsonwebtoken": "^9.0.2"
+    "google-auth-library": "^10.9.0"
   },
   "peerDependencies": {
     "drizzle-orm": "^0.36.0",
@@ -38,8 +38,8 @@
     }
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.5.11",
     "@redocly/cli": "^2.35.1",
-    "@types/jsonwebtoken": "^9.0.7",
     "@types/node": "^22.9.0",
     "bun-types": "^1.1.0",
     "drizzle-orm": "^0.36.0",

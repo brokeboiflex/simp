@@ -1,3 +1,8 @@
+> The reference SIMP hosts use `{ "simpWake": "1" }` data messages to wake the
+> durable REST/WebSocket command queue defined in [core/transport.md](core/transport.md).
+> The `smsData` contract below remains for existing bare SDK hosts. Android routes
+> it through the same SMS provider.
+
 # Server → phone: FCM payload contract
 
 The backend dispatches a Firebase Cloud Messaging **data** message to

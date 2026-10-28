@@ -107,3 +107,6 @@ export type {
   ListNotificationsOptions,
   StatsTotals,
 } from "./abstractions";
+
+export * from "./core/control";
+export type { SmsTransport } from "./fcm";

@@ -1,0 +1,9 @@
+{
+  "apiKey": "sk_test_device_key_not_a_real_credential",
+  "deviceId": "6af4dfea-6ee9-4714-b8c0-e843845adabc",
+  "delivery": {
+    "kind": "command",
+    "payload": "eyJ2ZXJzaW9uIjoxLCJpZCI6ImI3Y2VhYzY0LWRlMWQtNDJmYy1iZGRiLWU4ZjY1OTY3Njk4NyIsImRldmljZUlkIjoiNmFmNGRmZWEtNmVlOS00NzE0LWI4YzAtZTg0Mzg0NWFkYWJjIiwidHlwZSI6InZvaWNlLnByZWZsaWdodCIsInBhcmFtcyI6e30sInNjb3BlIjoidm9pY2UiLCJpZGVtcG90ZW5jeUtleSI6InByZWZsaWdodC10ZXN0IiwiY3JlYXRlZEF0IjoxMDAwMDAwLCJleHBpcmVzQXQiOjEwNjAwMDB9",
+    "signature": "af4ae389d604b18d50691d2bbcc2decca194a06b5cfcaaa8143a0ea4fa746bad"
+  }
+}

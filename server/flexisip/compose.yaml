@@ -1,0 +1,23 @@
+services:
+  flexisip:
+    image: simp-flexisip:2.6.2
+    platform: linux/amd64
+    build: .
+    restart: unless-stopped
+    network_mode: host
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    mem_limit: 256m
+    cpus: 0.5
+    pids_limit: 64
+    tmpfs:
+      - /tmp:size=16m,mode=1777
+      - /run:size=1m,mode=755
+    volumes:
+      - ./runtime:/etc/flexisip:ro
+    logging:
+      driver: json-file
+      options:
+        max-size: 5m
+        max-file: '2'

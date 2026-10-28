@@ -1,0 +1,15 @@
+import type { Firestore } from "firebase-admin/firestore";
+import type { StateStore } from "@anytech/simp";
+
+export function createStateStore(db: Firestore): StateStore {
+  return {
+    transact: (key, mutate) => db.runTransaction(async tx => {
+      const ref = db.collection("simp_state").doc(key);
+      const snapshot = await tx.get(ref);
+      const state = snapshot.data() ?? {};
+      const result = mutate(state);
+      tx.set(ref, state);
+      return result;
+    }),
+  };
+}

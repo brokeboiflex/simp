@@ -9,5 +9,5 @@ rules:
   operation-operationId: warn
 
 apis:
-  anytech-sender@v1:
+  simp@v1:
     root: ./openapi.yaml

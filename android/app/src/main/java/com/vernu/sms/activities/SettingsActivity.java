@@ -38,6 +38,7 @@ public class SettingsActivity extends AppCompatActivity {
         Button saveBtn = findViewById(R.id.saveApiBaseUrlBtn);
         Button resetBtn = findViewById(R.id.resetApiBaseUrlBtn);
 
+        com.vernu.sms.core.GatewayRuntime.get(this).attachSettings(this);
         refreshFromPrefs();
 
         saveBtn.setOnClickListener(view -> {
@@ -57,6 +58,7 @@ public class SettingsActivity extends AppCompatActivity {
                     input
             );
             ApiManager.invalidateCache();
+            com.vernu.sms.core.GatewayRuntime.get(this).connect();
             refreshFromPrefs();
             Toast.makeText(getApplicationContext(), "Saved. New requests will use this server.", Toast.LENGTH_LONG).show();
         });
@@ -67,6 +69,7 @@ public class SettingsActivity extends AppCompatActivity {
                     AppConstants.SHARED_PREFS_API_BASE_URL_KEY
             );
             ApiManager.invalidateCache();
+            com.vernu.sms.core.GatewayRuntime.get(this).connect();
             refreshFromPrefs();
             Toast.makeText(getApplicationContext(),
                     "Reset to default: " + AppConstants.DEFAULT_API_BASE_URL,

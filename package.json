@@ -1,9 +1,16 @@
 {
-  "name": "anytech-sender-monorepo",
+  "name": "simp-monorepo",
   "private": true,
   "version": "0.0.0",
   "workspaces": [
     "sdk/bun",
-    "sender-mcp"
-  ]
+    "server",
+    "simp-mcp",
+    "web"
+  ],
+  "scripts": {
+    "typecheck": "bun run --filter \"*\" typecheck",
+    "test": "bun test sdk/bun/tests server/tests",
+    "start": "bun --cwd server src/main.ts"
+  }
 }

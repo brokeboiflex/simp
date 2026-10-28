@@ -311,3 +311,7 @@ practice. Implementations MAY add them; the SDK will not call them.
    `Date`-equivalents in the SDK's internal types.
 7. Round-trip every field. The `Sms.metadata` and webhook `payload`
    fields are arbitrary JSON; do not attempt to validate or reshape.
+
+## SIMP control state
+
+The additional `StateStore` contract is defined in [core/transport.md](core/transport.md). Both bundled adapters implement it independently of the existing SMS stores.

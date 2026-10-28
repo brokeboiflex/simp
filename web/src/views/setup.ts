@@ -33,7 +33,7 @@ const STEP_TITLE: Record<Step, string> = {
 
 const STEP_LEDE: Record<Step, string> = {
   permissions:
-    "Anytech Sender needs the four SMS permissions to send and receive text on behalf of your backend. Grant them once and you're done.",
+    "SIMP needs the four SMS permissions to send and receive text on behalf of your backend. Grant them once and you're done.",
   server:
     "Tell the app where your backend SDK lives. The default targets the Android emulator host loopback — change it to your own server when you're ready.",
   registration:
@@ -194,7 +194,7 @@ function serverStep(): HTMLElement {
       el("label", { class: "field__label" }, ["Backend URL"]),
       input,
       el("p", { class: "field__helper" }, [
-        "Default targets the Android emulator host loopback (10.0.2.2). Point this at any Anytech Sender SDK instance.",
+        "Default targets the Android emulator host loopback (10.0.2.2). Point this at any SIMP SDK instance.",
       ]),
     ]),
     actionsRow([backButton("permissions"), primary]),

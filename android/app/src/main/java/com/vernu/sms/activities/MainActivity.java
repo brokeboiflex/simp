@@ -112,11 +112,13 @@ public class MainActivity extends AppCompatActivity {
         }
 
         // Initialize Crashlytics with user information
+        if (!com.google.firebase.FirebaseApp.getApps(this).isEmpty()) {
         FirebaseCrashlytics crashlytics = FirebaseCrashlytics.getInstance();
         crashlytics.setCustomKey("device_id", deviceId != null ? deviceId : "not_registered");
         crashlytics.setCustomKey("device_model", Build.MODEL);
         crashlytics.setCustomKey("app_version", versionName);
         crashlytics.setCustomKey("app_version_code", BuildConfig.VERSION_CODE);
+        }
 
         // Start sticky notification service if enabled
                 boolean gatewayEnabled = SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_GATEWAY_ENABLED_KEY, false);
@@ -203,6 +205,7 @@ public class MainActivity extends AppCompatActivity {
             });
         });
 
+        receiveSMSSwitch.setVisibility(com.vernu.sms.core.BuildConfig.SMS_ENABLED ? View.VISIBLE : View.GONE);
         receiveSMSSwitch.setChecked(SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_RECEIVE_SMS_ENABLED_KEY, true));
         receiveSMSSwitch.setOnCheckedChangeListener((compoundButton, isCheked) -> {
             View view = compoundButton.getRootView();
@@ -429,7 +432,14 @@ public class MainActivity extends AppCompatActivity {
         refreshStatusIndicators();
     }
 
+    private boolean firebaseConfigured() {
+        if (!com.google.firebase.FirebaseApp.getApps(this).isEmpty()) return true;
+        Snackbar.make(findViewById(R.id.registerDeviceBtn), "Build with your Firebase google-services.json before registering", Snackbar.LENGTH_LONG).show();
+        return false;
+    }
+
     private void handleRegisterDevice() {
+        if (!firebaseConfigured()) return;
         String newKey = apiKeyEditText.getText().toString();
         String deviceIdInput = deviceIdEditText.getText().toString();
 
@@ -478,8 +488,8 @@ public class MainActivity extends AppCompatActivity {
                                 Snackbar.make(view, "Device Updated Successfully :)", Snackbar.LENGTH_LONG).show();
 
                                 // Update deviceId from response if available
-                                if (response.body() != null && response.body().data != null && response.body().data.get("_id") != null) {
-                                    deviceId = response.body().data.get("_id").toString();
+                                if (response.body() != null && response.body().data != null && response.body().data.get("id") != null) {
+                                    deviceId = response.body().data.get("id").toString();
                                     deviceIdTxt.setText(deviceId);
                                     deviceIdEditText.setText(deviceId);
                                     SharedPreferenceHelper.setSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_DEVICE_ID_KEY, deviceId);
@@ -519,11 +529,17 @@ public class MainActivity extends AppCompatActivity {
                                 refreshRegisterButtonLabel();
                                 return;
                             }
-                            SharedPreferenceHelper.setSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_API_KEY_KEY, newKey);
+                            if (response.body() == null || response.body().data == null || response.body().data.get("apiKey") == null) {
+                                Snackbar.make(view, "Server returned no device API key", Snackbar.LENGTH_LONG).show();
+                                registerDeviceBtn.setEnabled(true); refreshRegisterButtonLabel(); return;
+                            }
+                            String deviceKey = response.body().data.get("apiKey").toString();
+                            SharedPreferenceHelper.setSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_API_KEY_KEY, deviceKey);
+                            apiKeyEditText.setText(deviceKey);
                             Snackbar.make(view, "Device Registration Successful :)", Snackbar.LENGTH_LONG).show();
 
-                            if (response.body() != null && response.body().data != null && response.body().data.get("_id") != null) {
-                                deviceId = response.body().data.get("_id").toString();
+                            if (response.body() != null && response.body().data != null && response.body().data.get("id") != null) {
+                                deviceId = response.body().data.get("id").toString();
                                 deviceIdTxt.setText(deviceId);
                                 deviceIdEditText.setText(deviceId);
                                 SharedPreferenceHelper.setSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_DEVICE_ID_KEY, deviceId);
@@ -552,6 +568,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void handleUpdateDevice() {
+        if (!firebaseConfigured()) return;
         String apiKey = apiKeyEditText.getText().toString();
         String deviceIdInput = deviceIdEditText.getText().toString();
         String deviceIdToUse = !deviceIdInput.isEmpty() ? deviceIdInput : deviceId;
@@ -597,8 +614,8 @@ public class MainActivity extends AppCompatActivity {
                             SharedPreferenceHelper.setSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_API_KEY_KEY, apiKey);
 
                             // Update deviceId from response if available
-                            if (response.body() != null && response.body().data != null && response.body().data.get("_id") != null) {
-                                deviceId = response.body().data.get("_id").toString();
+                            if (response.body() != null && response.body().data != null && response.body().data.get("id") != null) {
+                                deviceId = response.body().data.get("id").toString();
                                 SharedPreferenceHelper.setSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_DEVICE_ID_KEY, deviceId);
                                 deviceIdTxt.setText(deviceId);
                                 deviceIdEditText.setText(deviceId);

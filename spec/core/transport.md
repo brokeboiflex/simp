@@ -1,0 +1,87 @@
+# SIMP control protocol v1
+
+The SMS HTTP contract in `../openapi.yaml` remains available. The shared command
+dispatcher adds durable REST delivery, WebSocket delivery, and FCM wake. All paths
+are relative to the configured API base URL. The reference server also mounts
+`/api/v1/sender/` for existing saved Android URLs.
+
+## Commands
+
+An envelope has `version: 1`, UUID `id`, `deviceId`, `type`, `scope` (`sms` or
+`voice`), object `params`, `idempotencyKey` (1–128 characters), and integer Unix
+millisecond `createdAt` and `expiresAt`. Commands expire after 120 seconds by
+default (maximum 300 seconds for voice, 24 hours for SMS). Reusing a key with
+different type/params is a 409. Each device executes a command at most once.
+The phone journals an execution claim before performing a side effect; if it
+crashes in that interval, it reports `indeterminate` instead of repeating a call
+or SMS. Delivery may repeat until a result is durably received.
+
+Wire delivery is `{kind:"command",payload,signature}`. `payload` is base64url of
+the UTF-8 envelope JSON; `signature` is lowercase hex HMAC-SHA256 over that ASCII
+payload, using the device's lowercase SHA-256 API-key hash as the UTF-8 key.
+Verify the signature, target, scope, version and expiry before dispatch. Never
+send API-key hashes in HTTP responses. TLS is required outside local development.
+
+`POST /devices/{id}/commands` accepts `{type,params,idempotencyKey,ttlMs?}`;
+returns 202 `{data: commandRecord}`. Server credentials are required to submit
+commands through this endpoint. Existing device-scoped SMS HTTP routes keep their credentials.
+`GET /devices/{id}/commands` returns pending signed deliveries to that device.
+`GET /devices/{id}/commands/{commandId}` returns a record to its device or admin.
+`POST /devices/{id}/results` accepts `{commandId,status,result?,error?}`, where
+status is `succeeded`, `failed`, or `indeterminate`. Only the device credential
+may report results. A result acknowledges dispatch, not a completed phone call
+or carrier delivery. SMS status remains on the existing status endpoint.
+
+## Socket and events
+
+`GET /devices/{id}/socket` upgrades to WebSocket using `x-api-key`. Server sends
+pending signed commands on connect and after each heartbeat. Phone sends
+`{kind:"hello",capabilities:["sms","voice"],health:{...}}`,
+`{kind:"heartbeat",capabilities:["sms","voice"],health:{...}}` every 25 seconds, `{kind:"result",...}` using
+the REST result fields, and `{kind:"event",id,type,data}` for call events.
+The server replies to hello/heartbeat with `{kind:"ready",grants,capabilities,health,lastSeenAt}`
+and results with `{kind:"result.ack",commandId}`. The server acknowledges events as `{kind:"event.ack",id}`. The phone persists
+unacknowledged events and replays them on reconnect after receiving current
+grants. Revoking voice discards unsent voice events and stops owned calls;
+manual calls made with voice disabled are not reported. Event IDs deduplicate.
+`GET /devices/{id}/events?after=0` returns retained events, each with increasing
+`sequence`, `id`, `type`, `data`, and `createdAt`. Retain the last 500 events and
+100 completed commands. Clients needing history archive these records themselves.
+
+`GET /devices/{id}/capabilities` returns grants, advertised capabilities, health,
+and lastSeenAt. `PATCH` with `{scopes:[...]}` is admin-only. Advertisements never
+grant authority. Legacy devices and admin registrations default to the SMS grant.
+Grant changes or disabling a device invalidate its live control/media sessions.
+A device is online
+only while its socket exists and its last heartbeat is less than 75 seconds old.
+Socket replacement invalidates the older connection. Disabled devices cannot
+connect or execute commands. Reconnect uses exponential delay capped at 30 seconds.
+
+FCM carries only `{simpWake:"1"}` for new commands. It contains no executable
+payload or credentials. The phone reconnects/pulls the same queue. Legacy
+`smsData` stays accepted by the SMS provider for existing SDK hosts.
+
+## Storage
+
+`StateStore.transact(key, mutate)` atomically loads a JSON object (initially `{}`),
+applies a synchronous pure callback, persists the object and returns the callback
+result. Calls on the same key serialize across processes. A callback may be
+retried by an adapter; it must not perform network or device side effects.
+PostgreSQL uses a row lock in `simp_state`; Firestore uses a document transaction
+in `simp_state`. Device keys are `device:<uuid>`; enrollment keys are
+`enrollment:<token-sha256>`. Idempotency keys use
+`idempotency:<deviceId>:<key-sha256>` and preserve the original envelope/expiry
+even after the command history is compacted. A retry never extends its expiry.
+Device state retains at most 500 events and 100 completed commands; older history
+may be compacted sooner to keep the state below Firestore's document-size limit.
+A full pending queue returns 429 instead of discarding an unexecuted command.
+No database imports belong in SDK core.
+
+## Enrollment
+
+`POST /enrollments` (admin) accepts `{scopes:["sms","voice"]}` and returns a
+one-use opaque token, valid for 15 minutes. `POST /devices` requires that token
+in `x-enrollment-token` or the server secret. It returns `{data:{...device,apiKey}}`.
+The phone saves the returned API key, discards the enrollment token, and never
+stores a server secret. An enrollment is consumed atomically before registration;
+a failed registration needs a new enrollment. Existing device keys remain valid.

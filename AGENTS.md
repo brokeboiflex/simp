@@ -1,20 +1,24 @@
 # Agent operating guide
 
-This repo contains five top-level folders:
+SIMP implements roadmap Phases 0 and 1. See `docs/phone-gateway.md` for setup
+and `docs/validation.md` for the tested boundary. Key folders:
 
-- `android/` — the phone app (Java, Android). The only phone
-  implementation; there is no reference and there won't be another.
+- `android/` — the phone app (Java/Kotlin, Android). The only phone
+  implementation. Modules: `app`, `core`, `providers/sms`, `providers/voice`,
+  and the Shizuku `privileged` broker.
 - `web/` — a browser-based prototype of the Android app for fast
   UI/backend iteration. Not a phone implementation; can't send real
   SMS or receive real FCM. Code structure mirrors the Android app
   module-for-module so working bits can be ported across.
 - `sdk/<language>/` — backend SDKs. Today: `sdk/bun/`. Adding
   `sdk/python/`, `sdk/go/`, … is expected.
-- `sender-mcp/` — a standalone, Firebase-backed Sender backend packaged
+- `simp-mcp/` — a standalone, Firebase-backed Sender backend packaged
   as a Model Context Protocol server. Uses Firestore for storage and
   FCM for messaging, so the only third-party service a user has to run
   is one Firebase project. Reuses `sdk/bun` as a local dependency;
-  the Firestore adapter lives in `sender-mcp/src/firestore/`.
+  the Firestore adapter lives in `simp-mcp/src/firestore/`.
+- `server/` — shared REST/WebSocket/FCM control plane; PostgreSQL entry point.
+- `tools/` — APK branding/features wrapper and read-only ADB preflight.
 - `spec/` — the **authoritative source of truth** for the protocol
   (data model, HTTP, storage, auth, FCM, webhooks). OpenAPI 3.1 +
   markdown. Language-neutral.
@@ -47,15 +51,15 @@ does not move.
 - Typecheck: `bunx tsc --noEmit`
 - Apply schema: `psql "$DATABASE_URL" -f schema.sql`
 
-### sender-mcp (`sender-mcp/`) (Windows)
+### simp-mcp (`simp-mcp/`) (Windows)
 
-- Install: `cd sender-mcp && bun install`
+- Install: `cd simp-mcp && bun install`
 - Run: `bun start` (env: `FIREBASE_SERVICE_ACCOUNT_PATH`,
   `SERVER_SECRET`)
 - Typecheck: `bunx tsc --noEmit`
 - Deploy Firestore composite indexes:
   `firebase deploy --only firestore:indexes --project <id>`
-  (uses `sender-mcp/firestore.indexes.json`)
+  (uses `simp-mcp/firestore.indexes.json`)
 
 ## Non-obvious repo facts (don't rediscover these)
 
@@ -66,47 +70,48 @@ does not move.
 - **API base path**: the example server mounts at the root; pick your
   own prefix when embedding. The Android app stores the full base URL
   in SharedPreferences (`SHARED_PREFS_API_BASE_URL_KEY`) and the user
-  sets it from the in-app **Settings** screen — there is no build-time
-  URL constant anymore. Default on first run is
+  sets it from the in-app **Settings** screen. Branding supplies the initial
+  default; an existing saved URL takes precedence. Default on first run is
   `http://10.0.2.2:3000/api/v1/sender/` (emulator → host loopback).
 - **SDK core has no storage coupling.** `sdk/bun/src/` doesn't import
   Drizzle. The Drizzle adapter lives at `sdk/bun/adapters/drizzle/`
-  and is loaded only via the `'anytech-sender/adapters/drizzle'`
-  subpath. A consumer who imports only from `'anytech-sender'` never
+  and is loaded only via the `'@anytech/simp/adapters/drizzle'`
+  subpath. A consumer who imports only from `'@anytech/simp'` never
   pulls in Drizzle — it's tree-shaken out. `drizzle-orm` and
   `postgres` are `peerDependencies` with `optional: true` so they
   only install when the adapter is actually used. To swap storage,
   add another `adapters/<name>/` folder and a subpath export.
-  (`sender-mcp/` takes a different route — its Firestore adapter is
-  a sibling implementation that lives inside `sender-mcp/` rather
+  (`simp-mcp/` takes a different route — its Firestore adapter is
+  a sibling implementation that lives inside `simp-mcp/` rather
   than under `sdk/bun/`, and it uses `firebase-admin` as a regular
   dependency.)
 - **Auth**: `x-server-secret` (or `Authorization: Bearer <secret>`)
   for service-to-service; `x-api-key` per device for phone-app calls.
   SDK enforces both via `requireDeviceAccess()`. Full model in
-  `spec/auth.md`. (The `sender-mcp/` host is itself the server, so it
+  `spec/auth.md`. (The `simp-mcp/` host is itself the server, so it
   doesn't translate these — every MCP tool runs with admin scope; gate
   per-device access at the host layer if you need it.)
-- **sender-mcp / sdk/bun coupling**: `sender-mcp` declares
-  `anytech-sender` as a workspace dependency. After editing files
+- **simp-mcp / sdk/bun coupling**: `simp-mcp` declares
+  `@anytech/simp` as a workspace dependency. After editing files
   under `sdk/bun/`, re-run `bun install` from the repo root if
   `sdk/bun/package.json`'s `exports` map changed.
-- **Server → phone**: FCM **data** messages with key `smsData`
-  containing a JSON string. The payload shape is in `spec/fcm.md`;
-  the SDK ships the contract; the Android app parses it.
+- **Server → phone**: signed durable commands over WebSocket or REST; FCM
+  `{simpWake:"1"}` wakes a disconnected phone. `smsData` remains supported for
+  legacy SDK hosts. Contract: `spec/core/transport.md`, `spec/fcm.md`.
 - **Device API key**: returned **once** at registration; stored as a
   SHA-256 hash. The Android app stores it in SharedPreferences.
 - **Webhook delivery**: background loop with exponential backoff
   (30 s → 6 h, max 6 attempts). HMAC-SHA256 signed payloads in
   `X-Anytech-Signature`. Full event spec in `spec/webhooks.md`.
-  Both `sdk/bun/example/server.ts` and `sender-mcp/bin/sender-mcp.ts`
+  Both `sdk/bun/example/server.ts` and `simp-mcp/bin/simp-mcp.ts`
   start this loop on boot.
 
 ## End-to-end flows (source of truth)
 
 ### Device registration
 
-1. Android registers via `POST /devices` with device info + `fcmToken`.
+1. Admin creates a one-use enrollment token; Android registers via
+   `POST /devices` with device info + `fcmToken`, using `x-enrollment-token`.
 2. SDK persists it; generates `api_key_hash`; returns the plain
    `apiKey` once.
 3. Sending requires `device.enabled === true` AND a valid
@@ -126,10 +131,10 @@ Relevant files:
 1. Caller hits `POST /devices/:id/send-sms` with
    `{ recipients, message, simNumber? }`.
 2. SDK creates an `sms_batches` row + one `sms` row per recipient.
-3. SDK sends an FCM data message with the `smsData` JSON payload to
-   the device's `fcm_token`.
-4. Android (`FCMService`) parses `smsData`, sends via `SMSHelper` on
-   the requested SIM, reports status back.
+3. Reference gateway queues signed `sms.send` commands and sends FCM wake
+   when the socket is absent. Bare `createSender` retains legacy FCM delivery.
+4. Android `GatewayRuntime` journals dispatch before `SmsProvider` calls
+   `SMSHelper` on the requested SIM and reports status back.
 5. Phone calls `PATCH /devices/:id/sms-status` → SDK updates
    `sms.status` and rolls up `sms_batches.status`.
 
@@ -139,8 +144,8 @@ Relevant files:
 - SDK: `sdk/bun/src/sms.ts`, `sdk/bun/src/fcm.ts`
 - Adapter: `sdk/bun/adapters/drizzle/stores.ts`
 - Android: `android/app/src/main/java/com/vernu/sms/services/FCMService.java`,
-  `android/app/src/main/java/com/vernu/sms/helpers/SMSHelper.java`,
-  `android/app/src/main/java/com/vernu/sms/receivers/SMSStatusReceiver.java`
+  `android/providers/sms/src/main/java/com/vernu/sms/helpers/SMSHelper.java`,
+  `android/providers/sms/src/main/java/com/vernu/sms/receivers/SMSStatusReceiver.java`
 
 ### Receive SMS (phone → server)
 
@@ -156,8 +161,8 @@ Relevant files:
 - Spec: `spec/webhooks.md`, `spec/openapi.yaml`
 - SDK: `sdk/bun/src/sms.ts`, `sdk/bun/src/webhooks.ts`
 - Adapter: `sdk/bun/adapters/drizzle/stores.ts`
-- Android: `android/app/src/main/java/com/vernu/sms/receivers/SMSBroadcastReceiver.java`,
-  `android/app/src/main/java/com/vernu/sms/workers/SMSReceivedWorker.java`
+- Android: `android/providers/sms/src/main/java/com/vernu/sms/receivers/SMSBroadcastReceiver.java`,
+  `android/providers/sms/src/main/java/com/vernu/sms/workers/SMSReceivedWorker.java`
 
 ## Code conventions
 
@@ -176,7 +181,8 @@ Relevant files:
 - 404 from every API call: the Android app is talking to the wrong
   host. Open the in-app **Settings** screen and check the base URL.
 - Send succeeds but phone does nothing: verify `Device.enabled`,
-  `Device.fcmToken`, and Firebase env vars in `sdk/bun/.env`.
+  `Device.fcmToken`, and Firebase env vars in the selected host env file. Inspect capabilities
+  and command results before assuming carrier delivery.
 - Status never updates: check Android `SMSStatusReceiver` +
   WorkManager (`SMSStatusUpdateWorker`), and that `apiKey` is stored
   in SharedPreferences.
@@ -198,3 +204,18 @@ Relevant files:
 4. Translate `sdk/bun/schema.sql` to your database dialect, or
    design your own.
 5. Add a `README.md` and a line to the root repo layout block.
+
+## Voice and build verification
+
+- Read `spec/modules/voice/README.md` before changing the call lifecycle.
+- Voice permission is both a server scope and explicit local consent. Do not
+  silently grant the default dialer role, Shizuku access, or place test calls.
+- Run `tools/check-device.sh` for read-only preflight. Android 11+ and exposed
+  RX/TX routes do not prove usable call audio on that vendor image.
+- Use JDK 17, SDK 36 and build-tools 36.0.0. `tools/make-apk.sh` validates a
+  brand and Firebase package IDs; `-PsimpFeatures=sms|voice|sms,voice` controls
+  compiled Gradle providers and manifest permissions.
+- Android checks: `./gradlew :app:assembleDevDebug :core:testDebugUnitTest
+  :providers:voice:testDebugUnitTest`. Root checks: `bun run typecheck`, `bun test`.
+- Real SMS/call acceptance is separate from unit tests, manifest checks and APK
+  compilation. Never label a phone supported solely from a static preflight.

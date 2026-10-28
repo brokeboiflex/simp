@@ -1,4 +1,8 @@
-# Anytech Sender — protocol specification
+# SIMP protocol specification
+
+Read [core/transport.md](core/transport.md), [core/auth.md](core/auth.md),
+[Sender SMS](modules/sms/README.md) and [voice](modules/voice/README.md) first
+for the Phase 0–1 control plane. Existing SMS contracts below remain in force.
 
 This directory is the **authoritative source of truth** for the Anytech Sender
 protocol. Every backend SDK (`sdk/bun/`, future `sdk/python/`, `sdk/go/`, …)
@@ -70,10 +74,8 @@ These concerns are real but are deliberately left to the consumer:
 
 - **Template filling / i18n / customer resolution.** Render messages in your
   app, hand the SDK a finished string.
-- **RBAC / permissions.** The SDK has two flat auth roles (server, device).
-  Anything finer-grained is your app's job.
-- **Outbound queueing / retries beyond FCM.** Sends are synchronous. Add
-  Bull / Celery / etc. in your app layer.
+- **Organization RBAC.** SIMP enforces device capability grants; organization roles remain the host's responsibility.
+- **Fleet scheduling.** SIMP queues commands durably; campaign scheduling remains the host's responsibility.
 - **HTTP framework.** The protocol is HTTP-shaped; how you mount the
   routes is up to you. The Bun SDK's `example/server.ts` is one wiring.
 - **Storage engine.** The storage contract is an interface; the Drizzle +

@@ -1,5 +1,5 @@
 /**
- * Mirrors `android/app/src/main/java/com/vernu/sms/AppConstants.java`.
+ * Mirrors `android/core/src/main/java/com/vernu/sms/AppConstants.java`.
  * Key names must stay in lockstep so a SharedPreferences dump from the
  * Android app can be replayed here and vice-versa.
  */

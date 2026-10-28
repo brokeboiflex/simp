@@ -39,6 +39,11 @@ export interface RegisteredDevice {
   apiKey: string;
 }
 
+function deviceFields(input: RegisterDeviceInput): RegisterDeviceInput {
+  const keys = ["enabled", "fcmToken", "brand", "manufacturer", "model", "serial", "buildId", "os", "osVersion", "appVersionName", "appVersionCode", "simCardCount"] as const;
+  return Object.fromEntries(keys.filter(k => input[k] !== undefined).map(k => [k, input[k]]));
+}
+
 export async function registerDevice(
   stores: DeviceStore,
   input: RegisterDeviceInput,
@@ -52,7 +57,7 @@ export async function registerDevice(
     enabled: input.enabled ?? true,
     fcmToken: input.fcmToken,
     apiKeyHash,
-    ...pickDefined(input),
+    ...deviceFields(input),
   });
 
   return { device, apiKey };
@@ -64,7 +69,7 @@ export async function updateDevice(
   input: UpdateDeviceInput,
 ): Promise<Device> {
   if (!isUuid(deviceId)) throw badRequest("Invalid device id");
-  const updated = await stores.update(deviceId, pickDefined(input));
+  const updated = await stores.update(deviceId, deviceFields(input));
   if (!updated) throw notFound("Device not found");
   return updated;
 }

@@ -1,0 +1,185 @@
+import { requireServer, requireDeviceAccess, type Sender, type Stores } from "@anytech/simp";
+import { publicData } from "./gateway";
+const json = (data: unknown, status = 200) => Response.json({ data: publicData(data) }, { status });
+const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+export async function smsRoutes(req: Request, url: URL, parts: string[], sender: Sender, stores: Stores, secret: string): Promise<Response> {
+  const method = req.method;
+      // --- Devices ---
+      if (parts[0] === "devices" && parts.length === 1) {
+        if (method === "GET") {
+          requireServer(req, secret);
+          return json(await sender.getDevices());
+        }
+      }
+
+      if (
+        parts[0] === "devices" &&
+        parts.length === 2 &&
+        uuidRe.test(parts[1])
+      ) {
+        const deviceId = parts[1];
+        await requireDeviceAccess(stores.devices, req, deviceId, secret);
+        if (method === "GET") return json(await sender.getDevice(deviceId));
+        if (method === "PATCH") {
+          const body = (await req.json()) as any;
+          return json(await sender.updateDevice(deviceId, body));
+        }
+      }
+
+      if (
+        parts[0] === "devices" &&
+        parts[2] === "send-sms" &&
+        method === "POST"
+      ) {
+        const deviceId = parts[1];
+        await requireDeviceAccess(stores.devices, req, deviceId, secret);
+        const body = (await req.json()) as any;
+        return json(await sender.sendSMS({ ...body, deviceId }));
+      }
+
+      if (
+        parts[0] === "devices" &&
+        parts[2] === "send-bulk-sms" &&
+        method === "POST"
+      ) {
+        const deviceId = parts[1];
+        await requireDeviceAccess(stores.devices, req, deviceId, secret);
+        const body = (await req.json()) as any;
+        return json(await sender.sendBulkSMS({ ...body, deviceId }));
+      }
+
+      if (
+        parts[0] === "devices" &&
+        parts[2] === "receive-sms" &&
+        method === "POST"
+      ) {
+        const deviceId = parts[1];
+        await requireDeviceAccess(stores.devices, req, deviceId, secret);
+        const body = (await req.json()) as any;
+        return json(await sender.receiveSMS({ ...body, deviceId }));
+      }
+
+      if (
+        parts[0] === "devices" &&
+        parts[2] === "messages" &&
+        method === "GET"
+      ) {
+        const deviceId = parts[1];
+        await requireDeviceAccess(stores.devices, req, deviceId, secret);
+        return json(
+          await sender.getMessages(deviceId, {
+            type: (url.searchParams.get("type") as any) ?? undefined,
+            page: url.searchParams.get("page")
+              ? Number(url.searchParams.get("page"))
+              : undefined,
+            limit: url.searchParams.get("limit")
+              ? Number(url.searchParams.get("limit"))
+              : undefined,
+          }),
+        );
+      }
+
+      if (
+        parts[0] === "devices" &&
+        parts[2] === "get-received-sms" &&
+        method === "GET"
+      ) {
+        const deviceId = parts[1];
+        await requireDeviceAccess(stores.devices, req, deviceId, secret);
+        return json(
+          await sender.getReceivedSMS(deviceId, {
+            page: url.searchParams.get("page")
+              ? Number(url.searchParams.get("page"))
+              : undefined,
+            limit: url.searchParams.get("limit")
+              ? Number(url.searchParams.get("limit"))
+              : undefined,
+          }),
+        );
+      }
+
+      if (
+        parts[0] === "devices" &&
+        parts[2] === "sms-status" &&
+        method === "PATCH"
+      ) {
+        const deviceId = parts[1];
+        await requireDeviceAccess(stores.devices, req, deviceId, secret);
+        const body = (await req.json()) as any;
+        return json(await sender.updateSMSStatus({ ...body, deviceId }));
+      }
+
+      if (
+        parts[0] === "devices" &&
+        parts[2] === "sms" &&
+        parts.length === 4 &&
+        method === "GET"
+      ) {
+        const deviceId = parts[1];
+        const smsId = parts[3];
+        await requireDeviceAccess(stores.devices, req, deviceId, secret);
+        return json(await sender.getSMS(deviceId, smsId));
+      }
+
+      if (
+        parts[0] === "devices" &&
+        parts[2] === "sms-batch" &&
+        parts.length === 4 &&
+        method === "GET"
+      ) {
+        const deviceId = parts[1];
+        const batchId = parts[3];
+        await requireDeviceAccess(stores.devices, req, deviceId, secret);
+        return json(await sender.getSmsBatch(deviceId, batchId));
+      }
+
+      // --- Stats ---
+      if (parts[0] === "stats" && parts.length === 1 && method === "GET") {
+        requireServer(req, secret);
+        return json(await sender.getStats());
+      }
+
+      // --- Webhooks ---
+      if (parts[0] === "webhooks" && parts.length === 1) {
+        requireServer(req, secret);
+        if (method === "POST") {
+          const body = (await req.json()) as any;
+          return json(await sender.createWebhook(body), 201);
+        }
+        if (method === "GET") return json(await sender.listWebhooks());
+      }
+
+      if (
+        parts[0] === "webhooks" &&
+        parts[1] === "notifications" &&
+        method === "GET"
+      ) {
+        requireServer(req, secret);
+        return json(
+          await sender.listNotifications({
+            page: url.searchParams.get("page")
+              ? Number(url.searchParams.get("page"))
+              : undefined,
+            limit: url.searchParams.get("limit")
+              ? Number(url.searchParams.get("limit"))
+              : undefined,
+          }),
+        );
+      }
+
+      if (
+        parts[0] === "webhooks" &&
+        parts.length === 2 &&
+        uuidRe.test(parts[1])
+      ) {
+        requireServer(req, secret);
+        const id = parts[1];
+        if (method === "GET") return json(await sender.getWebhook(id));
+        if (method === "PATCH") {
+          const body = (await req.json()) as any;
+          return json(await sender.updateWebhook(id, body));
+        }
+      }
+
+  return new Response("Not Found", { status: 404 });
+}

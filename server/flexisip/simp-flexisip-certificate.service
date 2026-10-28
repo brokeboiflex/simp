@@ -1,0 +1,12 @@
+[Unit]
+Description=Refresh SIMP Flexisip certificate from existing Traefik ACME store
+
+[Service]
+Type=oneshot
+UMask=0077
+ExecStart=/usr/bin/python3 /opt/simp-flexisip/certificate_from_traefik.py --acme /etc/dokploy/traefik/dynamic/acme.json --host smsgateway.mergedirect.customers.anytech.click --output /opt/simp-flexisip/runtime/tls
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/simp-flexisip/runtime/tls

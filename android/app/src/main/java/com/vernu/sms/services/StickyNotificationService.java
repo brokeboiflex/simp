@@ -14,7 +14,7 @@ import androidx.core.app.NotificationCompat;
 
 import com.vernu.sms.R;
 import com.vernu.sms.activities.MainActivity;
-import com.vernu.sms.receivers.SMSBroadcastReceiver;
+import com.vernu.sms.core.GatewayRuntime;
 import com.vernu.sms.AppConstants;
 import com.vernu.sms.helpers.SharedPreferenceHelper;
 
@@ -31,6 +31,7 @@ public class StickyNotificationService extends Service {
     @Override
     public void onCreate() {
         super.onCreate();
+        GatewayRuntime.get(this).connect();
         Log.i(TAG, "Service Started");
 
         // Only show notification if enabled in preferences
@@ -57,6 +58,7 @@ public class StickyNotificationService extends Service {
 
     @Override
     public void onDestroy() {
+        GatewayRuntime.get(this).stop();
         super.onDestroy();
 
         Log.i(TAG, "StickyNotificationService destroyed");
@@ -77,16 +79,16 @@ public class StickyNotificationService extends Service {
             PendingIntent pendingIntent = PendingIntent.getActivity(this, 0, notificationIntent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
 
             Notification.Builder builder = new Notification.Builder(this, notificationChannelId);
-            return builder.setContentTitle("Sender aktywny")
-                    .setContentText("Bramka SMS działa w tle")
+            return builder.setContentTitle("SIMP active")
+                    .setContentText("Phone gateway is running")
                     .setContentIntent(pendingIntent)
                     .setOngoing(true)
                     .setSmallIcon(R.mipmap.ic_launcher)
                     .build();
         } else {
             NotificationCompat.Builder builder = new NotificationCompat.Builder(this, notificationChannelId);
-            return builder.setContentTitle("Sender aktywny")
-                    .setContentText("Bramka SMS działa w tle")
+            return builder.setContentTitle("SIMP active")
+                    .setContentText("Phone gateway is running")
                     .setOngoing(true)
                     .setSmallIcon(R.mipmap.ic_launcher)
                     .build();

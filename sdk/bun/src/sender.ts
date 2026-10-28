@@ -23,6 +23,7 @@ import type {
 import {
   FcmClient,
   type FcmConfig,
+  type SmsTransport,
   type FcmMessage,
   type FcmSendResponse,
 } from "./fcm";
@@ -61,6 +62,7 @@ export interface SenderConfig {
   stores: Stores;
   serverSecret: string;
   fcm: FcmConfig;
+  smsTransport?: SmsTransport;
 }
 
 export interface Sender {
@@ -120,7 +122,7 @@ export interface Sender {
  */
 export function createSender(config: SenderConfig): Sender {
   const { stores, fcm: fcmConfig } = config;
-  const fcm = new FcmClient(fcmConfig);
+  const fcm = config.smsTransport ?? new FcmClient(fcmConfig);
 
   const notify = (event: string, smsId: string) =>
     enqueueWebhook(stores.webhooks, event, smsId);

@@ -1,0 +1,250 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://anytech.dev/schemas/control.json",
+  "title": "SimpControl",
+  "$defs": {
+    "Scopes": {
+      "type": "object",
+      "required": [
+        "scopes"
+      ],
+      "properties": {
+        "scopes": {
+          "type": "array",
+          "maxItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "sms",
+              "voice"
+            ]
+          }
+        }
+      }
+    },
+    "Input": {
+      "type": "object",
+      "required": [
+        "type",
+        "params",
+        "idempotencyKey"
+      ],
+      "properties": {
+        "type": {
+          "enum": [
+            "sms.send",
+            "voice.preflight",
+            "voice.configure",
+            "voice.dial",
+            "voice.answer",
+            "voice.hangup",
+            "voice.dtmf"
+          ]
+        },
+        "params": {
+          "type": "object",
+          "description": "Validated per command type in spec/modules/sms and spec/modules/voice."
+        },
+        "idempotencyKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128
+        },
+        "ttlMs": {
+          "type": "integer",
+          "minimum": 1000,
+          "maximum": 86400000,
+          "description": "Voice maximum is 300000 ms; default is 120000 ms."
+        }
+      }
+    },
+    "Result": {
+      "type": "object",
+      "required": [
+        "commandId",
+        "status"
+      ],
+      "properties": {
+        "commandId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "status": {
+          "enum": [
+            "succeeded",
+            "failed",
+            "indeterminate"
+          ]
+        },
+        "result": {},
+        "error": {
+          "type": "string"
+        }
+      }
+    },
+    "Command": {
+      "type": "object",
+      "required": [
+        "version",
+        "id",
+        "deviceId",
+        "type",
+        "scope",
+        "params",
+        "idempotencyKey",
+        "createdAt",
+        "expiresAt",
+        "status"
+      ],
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "deviceId": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "type": {
+          "type": "string"
+        },
+        "scope": {
+          "enum": [
+            "sms",
+            "voice"
+          ]
+        },
+        "params": {
+          "type": "object",
+          "description": "Validated per command type in spec/modules/sms and spec/modules/voice."
+        },
+        "idempotencyKey": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "integer"
+        },
+        "expiresAt": {
+          "type": "integer"
+        },
+        "status": {
+          "enum": [
+            "pending",
+            "succeeded",
+            "failed",
+            "indeterminate",
+            "expired"
+          ]
+        },
+        "result": {},
+        "error": {
+          "type": "string"
+        },
+        "finishedAt": {
+          "type": "integer"
+        }
+      }
+    },
+    "Delivery": {
+      "type": "object",
+      "required": [
+        "kind",
+        "payload",
+        "signature"
+      ],
+      "properties": {
+        "kind": {
+          "const": "command"
+        },
+        "payload": {
+          "type": "string",
+          "description": "Base64url of UTF-8 command envelope, excluding result/status fields."
+        },
+        "signature": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    },
+    "Event": {
+      "type": "object",
+      "required": [
+        "id",
+        "sequence",
+        "type",
+        "data",
+        "createdAt"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "sequence": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "type": {
+          "enum": [
+            "voice.call",
+            "voice.health"
+          ]
+        },
+        "data": {
+          "type": "object"
+        },
+        "createdAt": {
+          "type": "integer"
+        }
+      }
+    },
+    "Capabilities": {
+      "type": "object",
+      "required": [
+        "grants",
+        "capabilities",
+        "health",
+        "lastSeenAt"
+      ],
+      "properties": {
+        "grants": {
+          "type": "array",
+          "maxItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "sms",
+              "voice"
+            ]
+          }
+        },
+        "capabilities": {
+          "type": "array",
+          "maxItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "sms",
+              "voice"
+            ]
+          }
+        },
+        "health": {
+          "type": "object"
+        },
+        "lastSeenAt": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "online": {
+          "type": "boolean"
+        }
+      }
+    }
+  }
+}

@@ -1,12 +1,11 @@
 openapi: 3.1.0
 
 info:
-  title: Anytech Sender HTTP API
-  version: 0.1.0
-  summary: The contract between the Anytech Sender Android app (and any other client) and a backend SDK.
+  title: SIMP HTTP API
+  version: 0.2.0
+  summary: SMS and voice control between the SIMP Android app and backend hosts.
   description: |
-    This document is the source of truth for the HTTP surface of the Anytech
-    Sender protocol. Every backend SDK (`sdk/bun/`, future `sdk/python/`,
+    This document is the source of truth for the HTTP surface of the SIMP protocol. Every backend SDK (`sdk/bun/`, future `sdk/python/`,
     `sdk/go/`, ...) MUST serve these routes with these shapes.
 
     The path prefix shown here is the **logical** prefix. The Android app
@@ -68,6 +67,10 @@ components:
 
         Used for: all routes scoped to a specific device when called by the
         phone itself.
+    EnrollmentToken:
+      type: apiKey
+      in: header
+      name: x-enrollment-token
   parameters:
     DeviceId:
       name: deviceId
@@ -114,7 +117,9 @@ paths:
       description: |
         Returns the device record plus the plain `apiKey`. The plain key is
         returned **once**; the server only stores its SHA-256 hash.
-      security: [] # registration is public
+      security:
+        - ServerSecret: []
+        - EnrollmentToken: []
       requestBody:
         required: true
         content:
@@ -606,3 +611,270 @@ paths:
               schema:
                 $ref: "./schemas/paginated-notifications.json"
         "401": { $ref: "#/components/responses/Unauthorized" }
+
+  /enrollments:
+    post:
+      tags: [Devices]
+      operationId: createEnrollment
+      summary: Create one-use enrollment
+      description: See core/transport.md and modules/voice/README.md for wire shapes and lifecycle.
+      security:
+        - ServerSecret: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "./schemas/control.json#/$defs/Scopes"
+      responses:
+        "200":
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [token, expiresAt]
+                    properties:
+                      token: { type: string }
+                      expiresAt: { type: integer }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /devices/{deviceId}/commands:
+    parameters:
+      - $ref: "#/components/parameters/DeviceId"
+    post:
+      tags: [Devices]
+      operationId: submitCommand
+      summary: Queue a signed capability command
+      description: See core/transport.md and modules/voice/README.md for wire shapes and lifecycle.
+      security:
+        - ServerSecret: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "./schemas/control.json#/$defs/Input"
+      responses:
+        "202":
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "./schemas/control.json#/$defs/Command"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    get:
+      tags: [Devices]
+      operationId: pendingCommands
+      summary: Pull pending signed commands
+      description: See core/transport.md and modules/voice/README.md for wire shapes and lifecycle.
+      security:
+        - DeviceApiKey: []
+      responses:
+        "200":
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "./schemas/control.json#/$defs/Delivery"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /devices/{deviceId}/commands/{commandId}:
+    parameters:
+      - $ref: "#/components/parameters/DeviceId"
+      - in: path
+        name: commandId
+        required: true
+        schema: { type: string }
+    get:
+      tags: [Devices]
+      operationId: getCommand
+      summary: Read command outcome
+      description: See core/transport.md and modules/voice/README.md for wire shapes and lifecycle.
+      security:
+        - ServerSecret: []
+        - DeviceApiKey: []
+      responses:
+        "200":
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "./schemas/control.json#/$defs/Command"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /devices/{deviceId}/results:
+    parameters:
+      - $ref: "#/components/parameters/DeviceId"
+    post:
+      tags: [Devices]
+      operationId: completeCommand
+      summary: Acknowledge command execution
+      description: See core/transport.md and modules/voice/README.md for wire shapes and lifecycle.
+      security:
+        - DeviceApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "./schemas/control.json#/$defs/Result"
+      responses:
+        "200":
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "./schemas/control.json#/$defs/Command"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /devices/{deviceId}/events:
+    parameters:
+      - $ref: "#/components/parameters/DeviceId"
+    get:
+      tags: [Devices]
+      operationId: listDeviceEvents
+      summary: Replay retained events
+      description: See core/transport.md and modules/voice/README.md for wire shapes and lifecycle.
+      security:
+        - ServerSecret: []
+        - DeviceApiKey: []
+      parameters:
+        - in: query
+          name: after
+          schema: { type: integer, minimum: 0, default: 0 }
+      responses:
+        "200":
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: array
+                    items:
+                      $ref: "./schemas/control.json#/$defs/Event"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /devices/{deviceId}/capabilities:
+    parameters:
+      - $ref: "#/components/parameters/DeviceId"
+    get:
+      tags: [Devices]
+      operationId: getDeviceCapabilities
+      summary: Read device capabilities and health
+      description: See core/transport.md and modules/voice/README.md for wire shapes and lifecycle.
+      security:
+        - ServerSecret: []
+        - DeviceApiKey: []
+      responses:
+        "200":
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "./schemas/control.json#/$defs/Capabilities"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+    patch:
+      tags: [Devices]
+      operationId: setDeviceScopes
+      summary: Set capability grants
+      description: See core/transport.md and modules/voice/README.md for wire shapes and lifecycle.
+      security:
+        - ServerSecret: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "./schemas/control.json#/$defs/Scopes"
+      responses:
+        "200":
+          description: Successful response.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    type: object
+                    required: [grants]
+                    properties:
+                      grants:
+                        type: array
+                        items: { enum: [sms, voice] }
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /devices/{deviceId}/socket:
+    parameters:
+      - $ref: "#/components/parameters/DeviceId"
+    get:
+      tags: [Devices]
+      operationId: openDeviceSocket
+      summary: Upgrade the device control WebSocket
+      description: See core/transport.md and modules/voice/README.md for wire shapes and lifecycle.
+      security:
+        - DeviceApiKey: []
+      responses:
+        "101":
+          description: WebSocket connection established; frames follow core/transport.md.
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+
+  /devices/{deviceId}/audio/{callId}:
+    parameters:
+      - $ref: "#/components/parameters/DeviceId"
+      - in: path
+        name: callId
+        required: true
+        schema: { type: string }
+    get:
+      tags: [Devices]
+      operationId: openCallAudio
+      summary: Upgrade the PCM audio WebSocket
+      description: See core/transport.md and modules/voice/README.md for wire shapes and lifecycle.
+      security:
+        - ServerSecret: []
+        - DeviceApiKey: []
+      responses:
+        "101":
+          description: WebSocket connection established; frames follow core/transport.md.
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
