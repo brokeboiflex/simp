@@ -21,6 +21,8 @@ public final class AudioBroker extends IAudioBroker.Stub {
     private ParcelFileDescriptor capturePipe, playbackPipe;
     private final AtomicBoolean running = new AtomicBoolean();
     private boolean previousMute, muteApplied;
+    // Route that last started; tried first so a vendor's failing route costs one attempt per broker.
+    private boolean preferDirect;
     private volatile long generation;
     private Thread capture, playback;
     public AudioBroker(Context context) throws Exception {
@@ -137,6 +139,12 @@ public final class AudioBroker extends IAudioBroker.Stub {
         if (written != silence.length)
             throw new IllegalStateException("Call audio playback startup write failed: " + written);
     }
+    private void startRoute(boolean direct, int sampleRate) throws Exception {
+        if (direct) direct(sampleRate); else redirected(sampleRate);
+        startDevices(sampleRate);
+        preferDirect = direct;
+        Log.i("SIMP-AudioBroker", "Started " + (direct ? "direct telephony" : "redirected") + " call audio at " + sampleRate + " Hz");
+    }
     @Override public synchronized ParcelFileDescriptor startAudio(int sampleRate) {
         checkCaller();
         if (running.get()) throw new IllegalStateException("Audio is already in use");
@@ -148,18 +156,13 @@ public final class AudioBroker extends IAudioBroker.Stub {
             previousMute = audio.isMicrophoneMute();
             muteApplied = true; audio.setMicrophoneMute(true);
             if (Build.VERSION.SDK_INT >= 33) {
-                try {
-                    redirected(sampleRate); startDevices(sampleRate);
-                    Log.i("SIMP-AudioBroker", "Started redirected call audio at " + sampleRate + " Hz");
-                }
-                catch (Exception redirectedFailure) {
-                    Log.w("SIMP-AudioBroker", "Call redirection failed; trying direct telephony audio", redirectedFailure);
+                boolean directFirst = preferDirect;
+                try { startRoute(directFirst, sampleRate); }
+                catch (Exception firstFailure) {
+                    Log.w("SIMP-AudioBroker", (directFirst ? "Direct telephony audio failed; trying call redirection" : "Call redirection failed; trying direct telephony audio"), firstFailure);
                     releaseAudio();
-                    try {
-                        direct(sampleRate); startDevices(sampleRate);
-                        Log.i("SIMP-AudioBroker", "Started direct telephony call audio at " + sampleRate + " Hz");
-                    }
-                    catch (Exception directFailure) { directFailure.addSuppressed(redirectedFailure); throw directFailure; }
+                    try { startRoute(!directFirst, sampleRate); }
+                    catch (Exception secondFailure) { secondFailure.addSuppressed(firstFailure); throw secondFailure; }
                 }
             } else { direct(sampleRate); startDevices(sampleRate); }
             ParcelFileDescriptor[] pair = ParcelFileDescriptor.createSocketPair(); pipe = pair[0]; peer = pair[1];

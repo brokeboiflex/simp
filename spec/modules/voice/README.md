@@ -6,7 +6,9 @@ No call recording is enabled. Voice requires explicit local enablement, Android
 11+, the default dialer role, Shizuku v13+ running and authorized, and a vendor
 audio policy with usable TELEPHONY_RX and TELEPHONY_TX routes. Android 13+ call
 redirection is tried first; direct VOICE_DOWNLINK/TELEPHONY_TX routing supports
-older and incompatible redirection implementations. Failing both fails closed.
+older and incompatible redirection implementations. While the audio broker runs,
+later calls try the route that last started first, then the other. Failing both
+fails closed.
 Emergency numbers and non-phone dial strings are rejected on the handset using
 the platform emergency-number resolver. The server also rejects common emergency
 numbers and requires a normalized international number for remote calls.

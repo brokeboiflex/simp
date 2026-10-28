@@ -16,4 +16,8 @@ SIMP's asynchronous playback queue and retain stale samples after shorter
 packets. Packet ownership and varying durations are checked against independent
 FFmpeg-generated PCM fixtures.
 
+The SIP receive loop waits for the monitor to rebuild a dropped TLS stream
+instead of exiting. Upstream it exited while the network was down, so
+registration never recovered after the network returned.
+
 The MIT notice is also bundled in voice APKs at `assets/licenses/gsm2sip.txt`.

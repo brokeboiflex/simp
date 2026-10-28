@@ -109,18 +109,24 @@ internal class CallMedia(private val broker: IAudioBroker, private val failed: (
         if (!playback.offer(pcm)) { playback.poll(); droppedFrames.incrementAndGet(); playback.offer(pcm) }
     }
     fun startRaw(host: GatewayRuntime, callId: String) {
-        startAudio(8000)
+        // Open the phone audio the way SIP does and convert the 8 kHz wire
+        // frames: a vendor TX route accepted 8 kHz playback on an incoming call
+        // without injecting it, while the same route at 16 kHz carried SIP audio.
+        prepareSipAudio()
+        val toHardware = PcmRateConverter(8000, audioRate)
+        val toWire = PcmRateConverter(audioRate, 8000)
         val request = Request.Builder().url(host.endpoint("devices/${host.deviceId()}/audio/$callId")).header("x-api-key", host.apiKey()).build()
         ws = host.http().newWebSocket(request, object : WebSocketListener() {
             override fun onMessage(webSocket: WebSocket, bytes: okio.ByteString) {
                 if (bytes.size != 320) { failed("Invalid PCM frame size"); return }
-                enqueue(bytes.toByteArray())
+                enqueue(toHardware.convert(bytes.toByteArray()))
             }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, reason); if (running.get()) failed("Audio peer disconnected") }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { if (running.get()) failed("Audio connection failed") }
         })
-        captureConsumer = { frame -> ws?.let { if (it.queueSize() < 64000) it.send(frame.toByteString()) }; Unit }
+        captureConsumer = { frame -> ws?.let { if (it.queueSize() < 64000) it.send(toWire.convert(frame).toByteString()) }; Unit }
         beginMedia()
+        android.util.Log.i("SIMP-Media", "Raw media attached: wire=8000 Hz, phone=$audioRate Hz")
     }
     fun startSip(call: SipCall, socket: DatagramSocket, dtmf: (Char, Int) -> Unit) {
         require(call.srtpActive) { "PBX must negotiate SRTP" }

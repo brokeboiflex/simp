@@ -9,6 +9,18 @@ the latest prompt and echo as "clear enough." That outgoing call lasted about
 acceptable audio on that short test, not long-duration stability or incoming
 call acceptance. The other unverified flows are listed below.
 
+Evening update, 2026-10-28: a person's inbound SMS reached the backend, and an
+80-second incoming SIM call bridged to the PBX while the phone was in forced
+Doze; the caller confirmed clear audio from about 2 seconds, every DTMF tone,
+and the REST hangup. Reboot, Doze, backend-restart and Firestore (emulator)
+checks passed, and release signing works with the owner's new keystore. A
+mid-call Wi-Fi cut released the call cleanly and exposed a SIP re-registration
+defect, now fixed and re-registering about 4 s after the network returns. Raw
+audio first played nothing to the caller at 8 kHz; after moving it to the 16 kHz
+path the caller heard it, and a mid-call Shizuku kill ended the call cleanly. The
+replacement SIM has no credit, so outgoing calls now fail at the carrier. See
+[Phase 1 acceptance, evening](#phase-1-acceptance-evening-2026-10-28).
+
 ## Implementation present
 
 | Phase | Delivered |
@@ -26,6 +38,10 @@ call acceptance. The other unverified flows are listed below.
   test runs the actual schema and adapters through SMS queue/status/receive,
   plus concurrent state updates, rollback and durable idempotency. This is not a
   live external PostgreSQL server or carrier test.
+- Three Firestore adapter tests (17 assertions) in `simp-mcp/tests` repeat the
+  state-store, one-use enrollment, concurrent-retry and SMS REST contracts
+  against the Firestore emulator. They skip unless `FIRESTORE_EMULATOR_HOST` is
+  set. The emulator does not enforce composite indexes or production rules.
 - Twenty-four Android JVM tests cover signed commands, wrong key/target/tampering,
   an independent libSRTP ciphertext vector, replay/tamper rejection, sequence
   rollover, RTP extensions/truncation, G.711 mu-law samples, all 256 A-law decoder
@@ -254,6 +270,34 @@ MergeDirect's existing CRM backend exposes the legacy SMS API and does not
 provide the new enrollment/device-key/control-socket contract. That application
 and its database were not changed.
 
+### Phase 1 acceptance, evening 2026-10-28
+
+Same phone, Android 14, T-Mobile SIM in slot 2, local gateway over USB, Flexisip
+on MergeDirect. The caller and recipient was the same consenting test number as
+the earlier calls. No call audio was recorded.
+
+| Check | Result |
+| --- | --- |
+| Reboot | `adb reboot`: boot completed at 49 s; SIMP started itself and reconnected without re-enrollment at about 80 s, reporting "Install and start Shizuku". Starting official Shizuku 13.5.4 over ADB restored the broker, SIP registration and passed preflight 25 s later |
+| Doze | Simulated unplug, screen off, forced deep idle for 3 minutes without a battery-optimization exemption: the control socket stayed online and a signed `voice.preflight` completed in 2.1 s. The control link is USB loopback here, so the SIP calls below are the Internet-path evidence |
+| Backend restart | The gateway was restarted twice; the phone reconnected without re-enrollment and reported SIP ready 14 s later |
+| Inbound SMS | Four T-Mobile welcome messages were stored as RECEIVED at 11:58:53 UTC. A person's "Inbound test" from the test number was received by Android at 18:00:49 UTC and stored 4 s later |
+| SIP-originated outgoing | With the phone in forced Doze, the operator account dialled the international number through Flexisip's 302 redirection. The phone received the INVITE and started the SIM call within 1 s. The network ended it after 7 s with `CODE_USER_TERMINATED_BY_REMOTE` / Q.850 31 before the recipient's phone rang; the SIP leg ended 480 and the phone returned to idle. The SIM's welcome messages show an unloaded prepaid account at 0.99 zł per minute, so outgoing calls need a top-up before they can be retested |
+| Incoming call 1 | Rang PBX `1000` and was answered. The SIM was answered 0.1 s after the PBX. The caller hung up after 17.5 s (`CODE_USER_TERMINATED_BY_REMOTE`) and reported about 5 s of silence before the prompt. Gateway timing: PBX 200 OK 53.88, SIM active 53.99, call-redirection route failed with `-6` at 54.83, direct telephony started 55.82, media attached 55.83 |
+| Route preference | The broker now tries the audio route that last started first, then the other ([voice spec](../spec/modules/voice/README.md)). On this phone that skips the vendor's failing redirection attempt, about 0.85 s, on every call after the broker's first. The updated combined APK built and was installed; Android core/voice tests pass |
+| Incoming call 2 | First call after the APK update, phone in forced Doze. PBX answer to media attach 2.07 s, including the redirection attempt the broker then stopped repeating. 80.2-second G.722/SRTP call: SIP RFC 2833 digits 1-2-3 and REST `voice.dtmf` 4-5-6 all reached Android Telecom as DTMF on the SIM call, and REST `voice.hangup` ended it at 80 s. The caller confirmed speech from about 2 s, all six tones, and the automatic end. PJSUA: zero incoming loss, 3.1 ms average jitter. Phone: 3,863 playback packets, 10 dropped, 49 silence frames, 5 underruns. Both SIM states idle, MODE_NORMAL and microphone unmuted afterwards |
+| Incoming call 3 | 23:30 CET. PBX answer to media attach 2.07 s (the broker had restarted, so it retried redirection once more); the caller heard audio almost immediately. Wi-Fi was disabled 45 s into the call: within 0.3 s the phone sent BYE, ended the SIM call and stopped the audio route; both SIM states idle, MODE_NORMAL, microphone unmuted. The BYE could not reach the PBX over the dead connection, so the PBX leg lingered until the test client's own limit; operator softphones need a media timeout |
+| SIP after network loss | Defect found on call 3: SIP never re-registered after Wi-Fi returned. While the network was down the TLS rebuild left no transport, and the receive thread exited for good, so every later REGISTER reply went unread. The receive loop now waits for the rebuilt stream. After a 10-minute outage that alone re-registered in 298 s, held by backoff accumulated while offline. The voice engine now starts a fresh SIP client and clears the REGISTER cooldown when the default network returns, unless a call is active or SIP is still registered. A 60-second Wi-Fi outage then re-registered about 4 s after Wi-Fi returned |
+| Incoming call 4, raw | 00:15 CET. Backend `voice.answer` in raw mode took over the ringing PBX leg (PBX saw 487); the backend consumer attached at once. Uplink worked: it received 2,954 frames with speech levels. Downlink failed: the phone received all 2,954 returned frames (20 dropped) and its broker played 59 s at 8 kHz into the direct TELEPHONY_TX route, but the caller heard neither the 3-second tone nor the echo. Every audible incoming call used that route at 16 kHz. Raw mode now opens phone audio like SIP, 16 kHz first with 8 kHz fallback, and converts the unchanged 8 kHz wire frames; not yet retested on a call. The test's Shizuku kill matched no process (`pkill` uses the kernel name), so Shizuku-stop during a call was not exercised; the caller hung up after 61 s |
+| Incoming call 5, raw | 00:25 CET, after the raw-audio change. Phone audio started at 16 kHz on the direct route with 8 kHz wire frames; the caller heard the 3-second tone. The consumer received speech-level uplink frames. Shizuku was killed by PID 45 s after the call became active and was confirmed gone; the call failed 0.2 s later, the audio socket closed, and both SIM states were idle with MODE_NORMAL and the microphone unmuted. Restarting Shizuku restored the broker, SIP registration and passed preflight 22 s later without reauthorization. Phone: 2,200 playback packets, 3 dropped, 5 silence frames |
+| Firestore host | `simp-mcp` against the Firestore emulator with a throwaway emulator-only key. Enrollment and registration succeeded; token reuse and a wrong device key returned 403. The phone's control socket came online in 4 s, a signed command succeeded, and its idempotent retry returned the same command. The phone's Postgres settings were then restored byte-identical and it reconnected. FCM wake, a real Firestore project and composite indexes were not exercised |
+| Release signing | A new 4096-bit RSA keystore is stored privately outside the repository. A combined release APK built with a temporary HTTPS brand and verified as APK Signature Scheme v2 with that certificate (SHA-256 `ed5761…4d47`). Release lint failed on Play's target-API rule; that rule is disabled because SIMP is self-hosted only. The release package `com.vernu.sms` was not installed over the existing app. A shippable release still needs the deployed HTTPS backend URL in its brand |
+
+The ninth outgoing call's cellular disconnect cause was no longer in the logs.
+Incoming call 1 shows the same caller behaviour at the same point (about 17
+seconds, during the start of the echo), which makes a hang-up by the person
+likely but does not prove it for call nine.
+
 ## Flexisip deployment and interoperability
 
 - The selected SIP service is Flexisip 2.6.2, installed as the isolated
@@ -285,11 +329,13 @@ and its database were not changed.
 
 ## Not yet verified
 
-The origin of the ninth call's 18-second hangup, Firestore, incoming SMS and
-incoming cellular/SIP call flows, real-call DTMF, raw audio on a real call,
-vendor Doze/reboot behavior, and long-duration operation after the G.722 fix.
-Release signing with the owner's keystore was not performed. Other phone/vendor
-images have not passed live acceptance.
+The caller's confirmation of raw echo (the tone was heard); gateway disable
+during an active call; incoming startup time once the broker has learned the
+direct route;
+network recovery while switching between Wi-Fi and mobile data; outgoing calls after the SIM is topped up; FCM wake from the
+Firestore host and a real Firestore project with deployed indexes; a release
+APK with the deployed HTTPS backend URL. Other phone/vendor images have not
+passed live acceptance.
 
 Use [phone-gateway.md](phone-gateway.md) to supply these prerequisites and run
 the acceptance checks on each phone/vendor image. Do not label a device fully

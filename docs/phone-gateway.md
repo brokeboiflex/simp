@@ -19,7 +19,8 @@ The current evidence is in [validation.md](validation.md).
 
 No model whitelist is used. SMS does not need Shizuku, root, or the default phone
 role. Voice uses a shell-attributed Shizuku UserService, tries Android 13+
-call-redirection audio, then direct telephony RX/TX routing. It fails with a
+call-redirection audio, then direct telephony RX/TX routing. Later calls try the
+route that last started first, saving the failed attempt's startup time. It fails with a
 readiness/error message if the OS refuses. Ordinary microphone capture is not
 used as a substitute for call audio. Unrooted Android 10 and older are SMS-only.
 Devices without functioning Google Play services cannot complete the current
@@ -155,7 +156,9 @@ media anchored at the SIP service; enable symmetric RTP, contact
 rewriting and rport when phones are behind NAT. The phone needs IPv4 connectivity
 and UDP reachability to the PBX's advertised RTP address. ICE/TURN and arbitrary
 NAT traversal are not implemented; use a reachable PBX or VPN. Audio stops on
-30 seconds without received media. SIP setup has a 60-second bound.
+30 seconds without received media. SIP setup has a 60-second bound. When the
+phone's network returns, SIMP reconnects and re-registers SIP at once; repeated
+registration failures back off up to 5 minutes.
 
 For wideband speech, enable and prefer G.722 in the operator softphone and use
 a 16 kHz or higher audio source. Forcing G.711 or feeding an 8 kHz prompt limits

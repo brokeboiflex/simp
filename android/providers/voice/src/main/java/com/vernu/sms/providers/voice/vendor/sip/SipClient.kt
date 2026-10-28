@@ -251,8 +251,16 @@ class SipClient(
 
     private fun receiveLoop() {
         while (running.get()) {
+            // A dropped stream stays closed, or null while open() fails, until
+            // monitorLoop rebuilds it.  Wait for the replacement: exiting here
+            // left every later REGISTER reply unread after a network outage,
+            // and a closed stream returns null without blocking.
+            val t = transport
+            if (t == null || !t.isOpen) {
+                try { Thread.sleep(RECONNECT_WAIT_MS) } catch (_: InterruptedException) { break }
+                continue
+            }
             try {
-                val t = transport ?: break
                 val (data, address) = t.receive() ?: continue
                 handlePacket(data, address)
             } catch (_: SocketTimeoutException) {
@@ -263,9 +271,10 @@ class SipClient(
                 // A datagram socket survives a bad packet; a dropped stream
                 // does not, and would spin here throwing the same error
                 // forever.  Tear it down and let the monitor loop rebuild it.
+                // Close the stream that failed, not a replacement opened since.
                 if (useTls) {
                     registered = false
-                    transport?.close()
+                    t.close()
                 }
             }
         }
@@ -917,6 +926,13 @@ class SipClient(
          * only a couple of timestamp comparisons; it sends nothing on its own.
          */
         private const val POLL_INTERVAL_MS = 5_000L
+
+        /** How often the receive loop checks for a rebuilt stream. */
+        private const val RECONNECT_WAIT_MS = 250L
+
+        /** Clear the REGISTER cooldown once the device has a network again;
+         *  failures while it had none say nothing about the server. */
+        fun resetBackoff() = RegisterBackoff.reset()
 
         /** Read timeout, so both loops notice stop() promptly. */
         private const val SOCKET_TIMEOUT_MS = 5_000

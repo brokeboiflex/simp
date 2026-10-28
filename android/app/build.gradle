@@ -10,6 +10,8 @@ android {
     compileSdk 36
     buildToolsVersion '36.0.0'
     buildFeatures { buildConfig true }
+    // Self-hosted distribution only (hidden APIs, Shizuku); Play's target-API rule does not apply.
+    lint { disable 'ExpiredTargetSdkVersion' }
 
     defaultConfig {
         minSdk 24

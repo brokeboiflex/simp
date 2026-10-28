@@ -5,6 +5,7 @@ import android.app.role.RoleManager
 import android.content.*
 import android.content.pm.PackageManager
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
 import android.os.*
 import android.telecom.*
@@ -46,6 +47,13 @@ class VoiceEngine private constructor(private val context: Context) {
     @Volatile private var session: Session? = null
     private var mediaStarting = false
     private val healthLoop = object : Runnable { override fun run() { if (running) { refresh(); main.postDelayed(this, 15000) } } }
+    // A returning network gets a fresh SIP client at once instead of waiting out
+    // the outage's backoff. A registered client or an active call is left alone.
+    private val networkReturned = object : ConnectivityManager.NetworkCallback() {
+        override fun onAvailable(network: Network) { main.post {
+            if (running && session == null && !sipStarting && sip?.registered != true && prefs.contains("sip")) { SipClient.resetBackoff(); stopSip(); refresh() }
+        } }
+    }
     private data class Session(val id: String = UUID.randomUUID().toString(), val direction: String, val number: String,
         var mode: String, var cell: Call? = null, var sipCall: SipCall? = null, var rtp: DatagramSocket? = null,
         var media: CallMedia? = null, var sipTarget: String? = null, var state: String = "dialing", var owned: Boolean = true,
@@ -60,6 +68,7 @@ class VoiceEngine private constructor(private val context: Context) {
             running = true
             Shizuku.addBinderReceivedListenerSticky(bindReceived); Shizuku.addBinderDeadListener(bindDied)
             Shizuku.addRequestPermissionResultListener(permission); main.post(healthLoop)
+            context.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkReturned)
         }
     }
     fun grants(granted: Boolean) = onMain {
