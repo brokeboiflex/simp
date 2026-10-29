@@ -1,7 +1,16 @@
 # Agent operating guide
 
 SIMP implements roadmap Phases 0 and 1. See `docs/phone-gateway.md` for setup
-and `docs/validation.md` for the tested boundary. Key folders:
+and `docs/validation.md` for the tested boundary.
+
+**Scope:** this repo builds branded, feature-selected phone apps
+(`tools/make-apk.sh --brand <b> --features sms,voice [--release]`), the protocol
+in `spec/`, and SDKs. It is not a hosted service. `server/` and `simp-mcp/` are
+reference hosts for testing and embedding; deploying or operating a backend is
+the integrator's job and never a roadmap step here. Next work is on-device
+capability, protocol and build tooling.
+
+Key folders:
 
 - `android/` — the phone app (Java/Kotlin, Android). The only phone
   implementation. Modules: `app`, `core`, `providers/sms`, `providers/voice`,
@@ -17,7 +26,8 @@ and `docs/validation.md` for the tested boundary. Key folders:
   FCM for messaging, so the only third-party service a user has to run
   is one Firebase project. Reuses `sdk/bun` as a local dependency;
   the Firestore adapter lives in `simp-mcp/src/firestore/`.
-- `server/` — shared REST/WebSocket/FCM control plane; PostgreSQL entry point.
+- `server/` — reference REST/WebSocket/FCM control plane on PostgreSQL, for
+  testing and embedding; not a hosted service.
 - `tools/` — APK branding/features wrapper and read-only ADB preflight.
 - `spec/` — the **authoritative source of truth** for the protocol
   (data model, HTTP, storage, auth, FCM, webhooks). OpenAPI 3.1 +
@@ -54,8 +64,8 @@ does not move.
 ### simp-mcp (`simp-mcp/`) (Windows)
 
 - Install: `cd simp-mcp && bun install`
-- Run: `bun start` (env: `FIREBASE_SERVICE_ACCOUNT_PATH`,
-  `SERVER_SECRET`)
+- Run: `bun start` (env: `SERVER_SECRET` plus `FIREBASE_SERVICE_ACCOUNT_PATH`,
+  or `FIREBASE_PROJECT_ID` with Application Default Credentials)
 - Typecheck: `bunx tsc --noEmit`
 - Deploy Firestore composite indexes:
   `firebase deploy --only firestore:indexes --project <id>`

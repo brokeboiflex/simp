@@ -18,6 +18,14 @@
       ]
     },
     {
+      "collectionGroup": "sms",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "smsBatchId", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "webhook_subscriptions",
       "queryScope": "COLLECTION",
       "fields": [
@@ -37,6 +45,24 @@
       "collectionGroup": "webhook_notifications",
       "queryScope": "COLLECTION",
       "fields": [
+        { "fieldPath": "webhookSubscriptionId", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "webhook_notifications",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "event", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "DESCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "webhook_notifications",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "webhookSubscriptionId", "order": "ASCENDING" },
+        { "fieldPath": "event", "order": "ASCENDING" },
         { "fieldPath": "createdAt", "order": "DESCENDING" }
       ]
     }

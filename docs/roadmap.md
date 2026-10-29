@@ -2,9 +2,14 @@
 
 **SIMP** = **S**hizuku-**I**ntegrated **M**obile **P**roxy.
 
-Status: **Phase 0–1 implementation present; real-device acceptance pending.**
-Updated 2026-10-26. See [setup and requirements](phone-gateway.md) and
+Status: **Phase 0–1 implemented and accepted live on one Android 14 phone.**
+Updated 2026-10-29. See [setup and requirements](phone-gateway.md) and
 [validation evidence](validation.md). Phases 2 onward remain proposals.
+
+Scope: this repo ships the phone apps (built per brand and feature set), the
+protocol in `spec/` and SDKs. It does not operate a hosted service; `server/`
+and `simp-mcp/` are reference hosts, and deploying a backend is the integrator's
+job, not a phase of this roadmap.
 
 ## The pivot
 
@@ -101,7 +106,7 @@ simp/
   sdk/
     bun/                      # backend SDK (package renamed to @anytech/simp)
     python/  go/              # future
-  server/                     # NEW — reference control plane (WS + REST + FCM)
+  server/                     # NEW — reference control plane (WS + REST + FCM), not a hosted service
   simp-mcp/                   # today's sender-mcp, generalised to all modules
   tools/                      # cross-stack scripts, incl. the APK build script
   docs/

@@ -18,7 +18,9 @@ export interface FirebaseServiceAccount {
 
 export interface AppConfig {
   firebase: {
-    serviceAccount: FirebaseServiceAccount;
+    /** Absent when Application Default Credentials are used instead. */
+    serviceAccount: FirebaseServiceAccount | undefined;
+    projectId: string;
     databaseId: string | undefined;
   };
   serverSecret: string;
@@ -73,11 +75,22 @@ function loadServiceAccount(path: string): FirebaseServiceAccount {
 }
 
 export function loadConfig(): AppConfig {
+  // A service account file wins. Without one, firebase-admin and the SDK's FCM
+  // client resolve Application Default Credentials themselves, as the
+  // PostgreSQL host does; ADC carries no project, so it must be named.
+  const path = readEnv("FIREBASE_SERVICE_ACCOUNT_PATH");
+  const serviceAccount = path ? loadServiceAccount(path) : undefined;
+  const projectId =
+    serviceAccount?.project_id ?? readEnv("FIREBASE_PROJECT_ID");
+  if (!projectId) {
+    throw new Error(
+      "Set FIREBASE_SERVICE_ACCOUNT_PATH, or FIREBASE_PROJECT_ID with Application Default Credentials. See simp-mcp/.env.example.",
+    );
+  }
   return {
     firebase: {
-      serviceAccount: loadServiceAccount(
-        requireEnv("FIREBASE_SERVICE_ACCOUNT_PATH"),
-      ),
+      serviceAccount,
+      projectId,
       databaseId: readEnv("FIRESTORE_DATABASE_ID") || undefined,
     },
     serverSecret: requireEnv("SERVER_SECRET"),

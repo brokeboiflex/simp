@@ -21,10 +21,7 @@ async function main(): Promise<void> {
   const config = loadConfig();
 
   // Initialize Firebase. One service account covers both Firestore and FCM.
-  const firebase = initFirebase(
-    config.firebase.serviceAccount,
-    config.firebase.databaseId,
-  );
+  const firebase = initFirebase(config.firebase);
 
   // Build the protocol-level Sender from the Firestore-backed stores.
   const gateway = buildGateway(firebase, config.serverSecret);
@@ -45,7 +42,7 @@ async function main(): Promise<void> {
   const transport = new StdioServerTransport();
   await server.connect(transport);
   console.error(
-    `simp-mcp ready (project=${config.firebase.serviceAccount.project_id})`,
+    `simp-mcp ready (project=${config.firebase.projectId})`,
   );
 
   // Graceful shutdown on SIGTERM/SIGINT.

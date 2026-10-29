@@ -8,18 +8,16 @@ and raw call audio over WSS. Later roadmap phases are not implemented.
 **Start with [phone setup and requirements](docs/phone-gateway.md).** SMS supports
 Android 7+. Voice requires Android 11+, Shizuku, the default dialer role, and a
 vendor image that permits two-way telephony audio. A passing preflight is not a
-successful call test. Outgoing SMS delivery is recipient-confirmed on the
-connected phone, and the recipient accepted prompt and echo quality on the
-latest short outgoing SIM/PBX call as "clear enough."
-See [validation status](docs/validation.md).
+successful call test. On the connected Android 14 phone, SMS in both directions,
+incoming and outgoing SIM calls bridged to SIP (80 s, DTMF, hangup), raw call
+audio, and recovery from reboot, Doze, network loss and Shizuku stops have
+passed live tests. See [validation status](docs/validation.md).
 
-The selected SIP service is [Flexisip](server/flexisip/README.md), running a
-single proxy with digest authentication and encrypted-media relay. MergeDirect
-and the connected phone have completed live TLS registration and encrypted
-calls using G.711 and G.722. Outgoing audio now starts before SIP connects, and
-G.722 decoding no longer overwrites queued audio. Incoming flows and sustained
-call stability remain unverified. The control/SMS backend currently runs locally
-through USB forwarding.
+This repo builds the phone apps per brand and feature set, the protocol and the
+SDKs; it is not a hosted service. `server/` and `simp-mcp/` are reference hosts
+for testing and embedding, and running a backend is the integrator's job. The
+tested SIP service is [Flexisip](server/flexisip/README.md), a single proxy with
+digest authentication and encrypted-media relay.
 
 ## Layout
 

@@ -9,6 +9,7 @@
  * Required composite indexes (see firestore.indexes.json):
  *   - sms: (deviceId ASC, createdAt DESC)            — `listByDevice` w/o type filter
  *   - sms: (deviceId ASC, type ASC, createdAt DESC)   — `listByDevice` with type filter
+ *   - sms: (smsBatchId ASC, createdAt ASC)            — `listForBatch`
  */
 
 import { type Firestore, Timestamp } from "firebase-admin/firestore";

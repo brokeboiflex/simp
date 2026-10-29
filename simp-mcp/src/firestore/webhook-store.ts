@@ -10,7 +10,10 @@
  * Required composite indexes (see firestore.indexes.json):
  *   - webhook_subscriptions: (isActive ASC, events ARRAY_CONTAINS) — `listActiveSubscriptionsForEvent`
  *   - webhook_notifications: (deliveredAt ASC, nextDeliveryAttemptAt ASC) — `listDueNotifications`
- *   - webhook_notifications: (createdAt DESC)                      — `listNotifications`
+ *   - webhook_notifications: (webhookSubscriptionId ASC, createdAt DESC),
+ *     (event ASC, createdAt DESC) and (webhookSubscriptionId ASC, event ASC,
+ *     createdAt DESC) — filtered `listNotifications`; unfiltered uses the
+ *     automatic single-field createdAt index
  */
 
 import { type Firestore, FieldValue, Timestamp } from "firebase-admin/firestore";

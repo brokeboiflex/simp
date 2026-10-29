@@ -49,8 +49,8 @@ service-account JSON. For local development,
 `gcloud auth application-default login` creates ADC; a CLI login alone is not
 automatically ADC. Set `GOOGLE_CLOUD_QUOTA_PROJECT` to the authorized project if
 the existing user credentials have no quota project. Existing explicit
-email/private-key configurations remain supported. The Firestore/MCP host uses
-its documented service-account file. The Android Firebase project must match
+email/private-key configurations remain supported. The Firestore/MCP host takes
+a service-account file or, without one, ADC with `FIREBASE_PROJECT_ID`. The Android Firebase project must match
 the host's FCM project. Firestore also requires the supplied composite indexes.
 Never put a service-account JSON
 or server secret into an APK or browser app.

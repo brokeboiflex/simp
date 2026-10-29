@@ -68,8 +68,12 @@ simp-mcp/
 2. Enable **Firestore** (Native mode) and **Cloud Messaging** (FCM). The
    legacy "Cloud Messaging API (Legacy)" is not needed — simp-mcp uses
    the v1 HTTP API directly.
-3. Firebase Console → **Project settings → Service accounts → Generate new
-   private key**. Save the JSON somewhere on the MCP host's filesystem.
+3. Either Firebase Console → **Project settings → Service accounts → Generate
+   new private key** and save the JSON on the MCP host, or use Google
+   Application Default Credentials with `FIREBASE_PROJECT_ID` (no key file).
+4. Deploy the composite indexes: `firebase deploy --only firestore:indexes
+   --project <id>` (uses `firestore.indexes.json`). Queries fail until they
+   are built.
 
 You do **not** need Realtime Database, Storage, Auth, or any other Firebase
 product for simp-mcp.
@@ -89,7 +93,7 @@ The standalone package is run from this monorepo; no manual SDK symlink is neede
 Copy `.env.example` to `.env` and fill in:
 
 ```bash
-FIREBASE_SERVICE_ACCOUNT_PATH=/abs/path/to/service-account.json
+FIREBASE_SERVICE_ACCOUNT_PATH=/abs/path/to/service-account.json  # or FIREBASE_PROJECT_ID with ADC
 SERVER_SECRET=$(openssl rand -hex 32)
 ```
 

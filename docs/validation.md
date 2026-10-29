@@ -1,7 +1,7 @@
 # Phase 0–1 validation
 
-Updated 2026-10-28. Flexisip 2.6.2 is deployed
-on MergeDirect; the control/SMS backend remains local. An authorized SMS was
+Updated 2026-10-29. A Flexisip 2.6.2 test instance runs on MergeDirect; the
+reference control/SMS backend ran locally for these tests. An authorized SMS was
 delivered on the replacement SIM and confirmed by its recipient. After fixing
 outgoing audio startup and a G.722 buffer-ownership bug, the recipient accepted
 the latest prompt and echo as "clear enough." That outgoing call lasted about
@@ -256,7 +256,8 @@ The local gateway is `http://127.0.0.1:3000/` with `adb reverse tcp:3000 tcp:300
 The dedicated database container is `simp-local-postgres`, bound only to host
 loopback on port 55436; its data is in the identically named Docker volume.
 Private settings are in `server/.env`. The local server and USB forwarding must
-remain running for this setup; this is not an Internet-accessible deployment.
+remain running for this test setup. Hosting a backend is the integrator's job
+and outside this repo's scope.
 
 On 2026-10-28 the local database and gateway had stopped, and USB forwarding was
 absent. They were restarted using the existing database, enrollment and private
@@ -266,9 +267,8 @@ existing Flexisip account and succeeded. SIP digest registration over TLS 1.3
 and a fresh signed `voice.preflight` both passed; `audioVerified` remains false.
 SMS tests on the replacement SIM must explicitly use `simNumber: 2`.
 
-MergeDirect's existing CRM backend exposes the legacy SMS API and does not
-provide the new enrollment/device-key/control-socket contract. That application
-and its database were not changed.
+MergeDirect's CRM is a separate application on the legacy SMS API, outside
+this repo. It and its database were not changed.
 
 ### Phase 1 acceptance, evening 2026-10-28
 
@@ -292,7 +292,12 @@ the earlier calls. No call audio was recorded.
 | Incoming call 5, raw | 00:25 CET, after the raw-audio change. Phone audio started at 16 kHz on the direct route with 8 kHz wire frames; the caller heard the 3-second tone. The consumer received speech-level uplink frames. Shizuku was killed by PID 45 s after the call became active and was confirmed gone; the call failed 0.2 s later, the audio socket closed, and both SIM states were idle with MODE_NORMAL and the microphone unmuted. Restarting Shizuku restored the broker, SIP registration and passed preflight 22 s later without reauthorization. Phone: 2,200 playback packets, 3 dropped, 5 silence frames |
 | Outgoing from the PBX, 2026-10-29 | SIM topped up. With the phone in forced Doze, operator `1000` dialled the number through Flexisip's 302 redirection; the phone placed the SIM call and answered SIP once the recipient answered. 80.2-second G.722/SRTP call; REST `voice.dtmf` 4-5-6 was heard and REST `voice.hangup` ended it. PJSUA: 1.2% incoming loss, 7.7 ms average jitter. Defect: the SIP-side RFC 2833 digits never reached the SIM call. PJSUA offered telephone-event as payload 120, and the phone's answer always declared `9 8 0 101`, so the two sides disagreed on the DTMF payload number |
 | SDP answer fix | Answers now list only offered formats under the offer's payload numbers (RFC 3264 §6.1). A JVM test reproduced `[9, 8, 0, 101]` against an offer of `9 120` before the fix and passes after; all 25 Android tests pass. Retest at 13:14: the phone answered `9 120`, all three SIP digits reached Android Telecom as DTMF, the recipient heard them about 14 s in, and REST hangup ended the 26.7-second call |
-| Outgoing raw, 2026-10-29 | REST `voice.dial` in raw mode. The broker went straight to the direct route it had learned: audio started 0.87 s after the SIM call became active, against 1.53 s with the failing redirection attempt on the previous call. The recipient heard the tone and confirmed the echo. Revoking `voice` on the server 45 s in closed the media at once and ended the call; the phone sent no `ended` event because it withholds voice events once the grant is gone. Restoring the grant brought SIP back 21 s later |
+| Outgoing raw, 2026-10-29 | REST `voice.dial` in raw mode. The broker went straight to the direct route it had learned: audio started 0.87 s after the SIM call became active, against 1.53 s with the failing redirection attempt on the previous call. The recipient heard the tone and confirmed the echo. Revoking `voice` on the server 45 s in closed the media at once and ended the call; the phone sent no `ended` event, as [transport](../spec/core/transport.md) requires: revoking voice discards unsent voice events and the server refuses voice events without the grant. Restoring the grant brought SIP back 21 s later |
+| Gateway switch off, 2026-10-29 | PBX-originated call, answered; the app's gateway switch was turned off through the real UI. The app disabled the device on the server, then stopped the gateway service; the phone sent BYE and the SIM call disconnected 0.1 s after the service stop began (13:38:46.7–46.9). Afterwards: both SIM states idle, MODE_NORMAL, microphone unmuted, broker stopped. Turning the switch back on restored control connection, SIP and passed preflight in 10.6 s |
+| Wi-Fi ↔ mobile data | Wi-Fi off with mobile data enabled: LTE became the default network after 7 s and SIP re-registered over it 1 s later (new TLS 1.3 session). Wi-Fi back: the LTE TLS session aborted and SIP re-registered over Wi-Fi 5 s later. No call was active; media over LTE was not tested |
+| Call over mobile data | Wi-Fi off, mobile data on: SIP moved to LTE in 1.7 s and a PBX-originated call ran over it in forced Doze. 25.5 s G.722/SRTP; recipient heard the echo throughout; PJSUA zero incoming loss, 5 ms average jitter; all three SIP DTMF digits reached the SIM call; REST hangup ended it. Wi-Fi returned automatically afterwards |
+| Real Firestore, 2026-10-29 | With approval, the Firestore API was enabled in `textbee-acd58` and a Native-mode `(default)` database created in `europe-central2`. Deploying `firestore.indexes.json` exposed two defects: a single-field `webhook_notifications.createdAt` entry that Firestore rejects (which also breaks the documented `firebase deploy`), and no indexes for `listForBatch` or filtered `listNotifications`. Running every adapter query read-only against the empty database reproduced the gaps (6 of 14 queries passed). The corrected file defines 8 composite indexes; once built, 14 of 14 queries passed. `simp-mcp` now also accepts Application Default Credentials with `FIREBASE_PROJECT_ID`, as the PostgreSQL host does; three config tests cover file, ADC and missing credentials |
+| Firestore host, live | `simp-mcp` on the real database through the existing Google login. The phone registered, came online and completed a signed command. With USB forwarding removed and the host restarted, a queued command made the host send an FCM wake; the phone logged its gateway service start 1.1 s later, and the command succeeded 5 s after forwarding returned. The phone's settings were restored byte-identical, and all 10 test documents were deleted, leaving the empty database and its indexes |
 | Firestore host | `simp-mcp` against the Firestore emulator with a throwaway emulator-only key. Enrollment and registration succeeded; token reuse and a wrong device key returned 403. The phone's control socket came online in 4 s, a signed command succeeded, and its idempotent retry returned the same command. The phone's Postgres settings were then restored byte-identical and it reconnected. FCM wake, a real Firestore project and composite indexes were not exercised |
 | Release signing | A new 4096-bit RSA keystore is stored privately outside the repository. A combined release APK built with a temporary HTTPS brand and verified as APK Signature Scheme v2 with that certificate (SHA-256 `ed5761…4d47`). Release lint failed on Play's target-API rule; that rule is disabled because SIMP is self-hosted only. The release package `com.vernu.sms` was not installed over the existing app. A shippable release still needs the deployed HTTPS backend URL in its brand |
 
@@ -332,11 +337,8 @@ likely but does not prove it for call nine.
 
 ## Not yet verified
 
-Local gateway disable during an active call; network recovery while switching
-between Wi-Fi and mobile data; a final `voice.call` event after the server
-revokes voice mid-call; FCM wake from the Firestore host and a real Firestore
-project with deployed indexes. Other phone/vendor images have not passed live
-acceptance.
+No Phase 1 acceptance item remains open on this phone. Other phone/vendor
+images have not passed live acceptance.
 
 Use [phone-gateway.md](phone-gateway.md) to supply these prerequisites and run
 the acceptance checks on each phone/vendor image. Do not label a device fully
