@@ -151,6 +151,11 @@ class SipMessage private constructor(
             return result
         }
 
+    /** Payload numbers on the peer's m=audio line; static ones need no rtpmap. */
+    val sdpOfferedPayloadTypes: Set<Int>
+        get() = body.lineSequence().firstOrNull { it.startsWith("m=audio") }
+            ?.trim()?.split(" ")?.drop(3)?.mapNotNull { it.toIntOrNull() }?.toSet() ?: emptySet()
+
     /** Payload type the peer uses for RFC 4733 telephone-event, if offered.
      *  The 8 kHz clock is preferred: that is the rate the event durations are
      *  counted in, and the only one Asterisk sends for narrowband calls. */
@@ -483,7 +488,8 @@ object SipBuilder {
     ): String {
         val to = msg.to ?: ""
         val toWithTag = if (to.contains(";tag=")) to else "$to;tag=$toTag"
-        val sdp = if (localRtpPort != null) buildSdp(localIp, localRtpPort, srtp, srtpTag) else null
+        val offer = msg.takeIf { m -> m.body.lineSequence().any { it.startsWith("m=audio") } }
+        val sdp = if (localRtpPort != null) buildSdp(localIp, localRtpPort, srtp, srtpTag, offer) else null
         return buildString {
             append("SIP/2.0 200 OK\r\n")
             msg.recordRoutes.forEach { append("Record-Route: $it\r\n") }
@@ -694,21 +700,30 @@ object SipBuilder {
      * @param srtpTag the crypto tag to answer with.  Answering an offer must
      *   echo the tag that was accepted (RFC 4568 §5.1.2); 1 is right for an
      *   offer we originate.
+     * @param offer the peer's offer when this is an answer.  An answer lists
+     *   only offered formats, under the offer's payload numbers (RFC 3264
+     *   §6.1): a fixed 101 made a peer that offered telephone-event as 120
+     *   send DTMF under a number this side discarded.
      */
     private fun buildSdp(
         localIp: String,
         rtpPort: Int,
         srtp: SrtpKeys? = null,
-        srtpTag: Int = 1
+        srtpTag: Int = 1,
+        offer: SipMessage? = null
     ): String = buildString {
         // G.722 is wideband (16 kHz sampling) but its SDP clock rate is
         // written as 8000 per RFC 3551 — a historical quirk, not a typo.
         // telephone-event is always offered: it carries DTMF, not voice.
-        val payloads = when (codecMode) {
-            "g711" -> "8 0 101"
-            "both" -> "9 8 0 101"
-            else -> "9 101"
+        val ours = when (codecMode) {
+            "g711" -> listOf(8, 0)
+            "both" -> listOf(9, 8, 0)
+            else -> listOf(9)
         }
+        val offered = offer?.sdpOfferedPayloadTypes
+        val voice = if (offered == null) ours else ours.filter { it in offered }.ifEmpty { ours }
+        val eventPt = if (offer == null) 101 else offer.sdpTelephoneEventPt
+        val payloads = (voice + listOfNotNull(eventPt)).joinToString(" ")
         append("v=0\r\n")
         append("o=gateway 0 0 IN IP4 $localIp\r\n")
         append("s=SIP Call\r\n")
@@ -721,13 +736,13 @@ object SipBuilder {
         if (srtp != null) {
             append("a=crypto:$srtpTag ${srtp.suite.sdpName} inline:${srtp.toInline()}\r\n")
         }
-        if (codecMode != "g711") append("a=rtpmap:9 G722/8000\r\n")
-        if (codecMode != "g722") {
-            append("a=rtpmap:8 PCMA/8000\r\n")
-            append("a=rtpmap:0 PCMU/8000\r\n")
+        if (9 in voice) append("a=rtpmap:9 G722/8000\r\n")
+        if (8 in voice) append("a=rtpmap:8 PCMA/8000\r\n")
+        if (0 in voice) append("a=rtpmap:0 PCMU/8000\r\n")
+        if (eventPt != null) {
+            append("a=rtpmap:$eventPt telephone-event/8000\r\n")
+            append("a=fmtp:$eventPt 0-16\r\n")
         }
-        append("a=rtpmap:101 telephone-event/8000\r\n")
-        append("a=fmtp:101 0-16\r\n")
         append("a=ptime:20\r\n")
         append("a=sendrecv\r\n")
     }

@@ -20,4 +20,8 @@ The SIP receive loop waits for the monitor to rebuild a dropped TLS stream
 instead of exiting. Upstream it exited while the network was down, so
 registration never recovered after the network returned.
 
+SDP answers list only offered formats under the offer's payload numbers
+(RFC 3264 §6.1). Upstream always answered `9 8 0 101`, so a PBX offering
+telephone-event as another number sent DTMF that the phone discarded.
+
 The MIT notice is also bundled in voice APKs at `assets/licenses/gsm2sip.txt`.

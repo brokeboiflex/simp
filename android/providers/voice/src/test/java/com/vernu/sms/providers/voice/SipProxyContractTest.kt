@@ -16,6 +16,26 @@ class SipProxyContractTest {
         "Call-ID: dialog\r\nCSeq: 5 INVITE\r\nContent-Length: 0\r\n\r\n"
     )!!
 
+    @Test fun answerUsesOnlyOfferedFormatsWithTheOffersPayloadNumbers() {
+        // RFC 3264 6.1. PJSUA offers telephone-event as 120; answering with a
+        // fixed 101 made it send DTMF under a number the phone discarded.
+        SipBuilder.codecMode = "both"
+        val sdp = "v=0\r\no=pbx 1 1 IN IP4 192.0.2.1\r\ns=-\r\nc=IN IP4 192.0.2.1\r\nt=0 0\r\n" +
+            "m=audio 42000 RTP/AVP 9 120\r\na=rtpmap:9 G722/8000\r\n" +
+            "a=rtpmap:120 telephone-event/8000\r\na=fmtp:120 0-16\r\n"
+        val offer = SipMessage.parse(
+            "INVITE sip:simp@phone SIP/2.0\r\nVia: SIP/2.0/TLS proxy;branch=z9hG4bK-offer\r\n" +
+            "From: <sip:1000@example.org>;tag=caller\r\nTo: <sip:+48123456789@example.org>\r\n" +
+            "Call-ID: offer\r\nCSeq: 1 INVITE\r\nContent-Type: application/sdp\r\n" +
+            "Content-Length: ${sdp.length}\r\n\r\n$sdp"
+        )!!
+        val answer = SipMessage.parse(SipBuilder.ok200(offer, "simp", "phone", 5061, localRtpPort = 40000))!!
+        val mLine = answer.body.lineSequence().first { it.startsWith("m=audio") }
+        assertEquals(listOf("9", "120"), mLine.trim().split(" ").drop(3))
+        assertEquals(listOf(9 to "G722/8000", 120 to "telephone-event/8000"), answer.sdpCodecs.toList())
+        assertEquals(120, answer.sdpTelephoneEventPt)
+    }
+
     @Test fun responsePreservesEveryViaAndRecordRouteInOrder() {
         // RFC 3261 8.2.6.2, 12.1.1; proxies prepend Via and Record-Route.
         for (response in listOf(

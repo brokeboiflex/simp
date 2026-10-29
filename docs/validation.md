@@ -290,6 +290,9 @@ the earlier calls. No call audio was recorded.
 | SIP after network loss | Defect found on call 3: SIP never re-registered after Wi-Fi returned. While the network was down the TLS rebuild left no transport, and the receive thread exited for good, so every later REGISTER reply went unread. The receive loop now waits for the rebuilt stream. After a 10-minute outage that alone re-registered in 298 s, held by backoff accumulated while offline. The voice engine now starts a fresh SIP client and clears the REGISTER cooldown when the default network returns, unless a call is active or SIP is still registered. A 60-second Wi-Fi outage then re-registered about 4 s after Wi-Fi returned |
 | Incoming call 4, raw | 00:15 CET. Backend `voice.answer` in raw mode took over the ringing PBX leg (PBX saw 487); the backend consumer attached at once. Uplink worked: it received 2,954 frames with speech levels. Downlink failed: the phone received all 2,954 returned frames (20 dropped) and its broker played 59 s at 8 kHz into the direct TELEPHONY_TX route, but the caller heard neither the 3-second tone nor the echo. Every audible incoming call used that route at 16 kHz. Raw mode now opens phone audio like SIP, 16 kHz first with 8 kHz fallback, and converts the unchanged 8 kHz wire frames; not yet retested on a call. The test's Shizuku kill matched no process (`pkill` uses the kernel name), so Shizuku-stop during a call was not exercised; the caller hung up after 61 s |
 | Incoming call 5, raw | 00:25 CET, after the raw-audio change. Phone audio started at 16 kHz on the direct route with 8 kHz wire frames; the caller heard the 3-second tone. The consumer received speech-level uplink frames. Shizuku was killed by PID 45 s after the call became active and was confirmed gone; the call failed 0.2 s later, the audio socket closed, and both SIM states were idle with MODE_NORMAL and the microphone unmuted. Restarting Shizuku restored the broker, SIP registration and passed preflight 22 s later without reauthorization. Phone: 2,200 playback packets, 3 dropped, 5 silence frames |
+| Outgoing from the PBX, 2026-10-29 | SIM topped up. With the phone in forced Doze, operator `1000` dialled the number through Flexisip's 302 redirection; the phone placed the SIM call and answered SIP once the recipient answered. 80.2-second G.722/SRTP call; REST `voice.dtmf` 4-5-6 was heard and REST `voice.hangup` ended it. PJSUA: 1.2% incoming loss, 7.7 ms average jitter. Defect: the SIP-side RFC 2833 digits never reached the SIM call. PJSUA offered telephone-event as payload 120, and the phone's answer always declared `9 8 0 101`, so the two sides disagreed on the DTMF payload number |
+| SDP answer fix | Answers now list only offered formats under the offer's payload numbers (RFC 3264 §6.1). A JVM test reproduced `[9, 8, 0, 101]` against an offer of `9 120` before the fix and passes after; all 25 Android tests pass. Retest at 13:14: the phone answered `9 120`, all three SIP digits reached Android Telecom as DTMF, the recipient heard them about 14 s in, and REST hangup ended the 26.7-second call |
+| Outgoing raw, 2026-10-29 | REST `voice.dial` in raw mode. The broker went straight to the direct route it had learned: audio started 0.87 s after the SIM call became active, against 1.53 s with the failing redirection attempt on the previous call. The recipient heard the tone and confirmed the echo. Revoking `voice` on the server 45 s in closed the media at once and ended the call; the phone sent no `ended` event because it withholds voice events once the grant is gone. Restoring the grant brought SIP back 21 s later |
 | Firestore host | `simp-mcp` against the Firestore emulator with a throwaway emulator-only key. Enrollment and registration succeeded; token reuse and a wrong device key returned 403. The phone's control socket came online in 4 s, a signed command succeeded, and its idempotent retry returned the same command. The phone's Postgres settings were then restored byte-identical and it reconnected. FCM wake, a real Firestore project and composite indexes were not exercised |
 | Release signing | A new 4096-bit RSA keystore is stored privately outside the repository. A combined release APK built with a temporary HTTPS brand and verified as APK Signature Scheme v2 with that certificate (SHA-256 `ed5761…4d47`). Release lint failed on Play's target-API rule; that rule is disabled because SIMP is self-hosted only. The release package `com.vernu.sms` was not installed over the existing app. A shippable release still needs the deployed HTTPS backend URL in its brand |
 
@@ -329,13 +332,11 @@ likely but does not prove it for call nine.
 
 ## Not yet verified
 
-The caller's confirmation of raw echo (the tone was heard); gateway disable
-during an active call; incoming startup time once the broker has learned the
-direct route;
-network recovery while switching between Wi-Fi and mobile data; outgoing calls after the SIM is topped up; FCM wake from the
-Firestore host and a real Firestore project with deployed indexes; a release
-APK with the deployed HTTPS backend URL. Other phone/vendor images have not
-passed live acceptance.
+Local gateway disable during an active call; network recovery while switching
+between Wi-Fi and mobile data; a final `voice.call` event after the server
+revokes voice mid-call; FCM wake from the Firestore host and a real Firestore
+project with deployed indexes. Other phone/vendor images have not passed live
+acceptance.
 
 Use [phone-gateway.md](phone-gateway.md) to supply these prerequisites and run
 the acceptance checks on each phone/vendor image. Do not label a device fully
