@@ -25,7 +25,15 @@ simp-mcp is one process. It:
    that implements the same `*Store` interfaces the Drizzle/Postgres
    adapter uses.
 4. Starts the shared HTTP/WebSocket gateway on `HOST:PORT` for phones.
-5. Exposes SMS, enrollment, capabilities and voice commands over MCP stdio.
+5. Exposes every [`simp` CLI](../cli/README.md) command as an MCP tool over
+   stdio. Each tool calls the embedded gateway's HTTP handler in-process,
+   exactly as the CLI calls a remote gateway.
+
+The MCP layer is a wrapper over the CLI: tool names, input schemas, handlers
+and JSON output all come from [`../cli/src/commands.ts`](../cli/src/commands.ts).
+Add a capability there, not here. With `SIMP_MCP_GATEWAY_URL` set, simp-mcp
+hosts nothing and wraps the CLI against that running gateway instead (see
+[Wrapper mode](#wrapper-mode)).
 
 The contract lives in [`../spec/`](../spec/) — same data model, same auth
 semantics, same webhook events. The shared `server/` gateway supplies the same REST and WebSocket behavior
@@ -42,19 +50,14 @@ simp-mcp/
 ├── src/
 │   ├── config.ts                # env loading + validation
 │   ├── firebase.ts              # Firebase Admin init (FCM + Firestore)
-│   ├── sender.ts                # wires the Firestore stores + FCM into a Sender
-│   ├── server.ts                # MCP server + tool registration
+│   ├── sender.ts                # wires the Firestore stores + FCM into a gateway
+│   ├── server.ts                # one MCP tool per CLI command
 │   ├── firestore/
 │   │   ├── index.ts             # createStores(firestore)
 │   │   ├── conversions.ts       # Firestore doc <-> domain type mappers
 │   │   ├── device-store.ts      # implements DeviceStore
 │   │   ├── sms-store.ts         # implements SmsStore
 │   │   └── webhook-store.ts     # implements WebhookStore
-│   └── tools/
-│       ├── devices.ts           # register_device, list_devices, ...
-│       ├── sms.ts               # send_sms, send_bulk_sms, ...
-│       ├── webhooks.ts          # create_webhook, list_webhooks, ...
-│       └── stats.ts             # get_stats
 ├── firestore.indexes.json       # composite indexes for the adapter
 ├── package.json
 └── .env.example
@@ -85,7 +88,8 @@ bun install    # from the repository root
 cd simp-mcp
 ```
 
-Bun links `@anytech/simp` and `@anytech/simp-server` as workspace dependencies.
+Bun links `@anytech/simp`, `@anytech/simp-cli` and `@anytech/simp-server` as
+workspace dependencies.
 The standalone package is run from this monorepo; no manual SDK symlink is needed.
 
 ### 3. Configure
@@ -105,7 +109,8 @@ reference hosts against the same devices.
 Optional knobs:
 
 - `FIRESTORE_DATABASE_ID` — use a non-default Firestore database.
-- `DEFAULT_SIM_NUMBER` — default SIM slot when `send_sms` omits one.
+- `DEFAULT_SIM_NUMBER` — default SIM slot when `send_sms` omits one (read the
+  same way as the CLI).
 - `WEBHOOK_DELIVERY_INTERVAL_MS` — webhook queue polling cadence
   (default 5000 ms).
 
@@ -138,6 +143,20 @@ simp-mcp ready (project=your-project-id)
 The process speaks JSON-RPC over stdio. Connect an MCP client (Claude
 Desktop, an IDE, your own agent) to it.
 
+### Wrapper mode
+
+To give an MCP client the tools for a gateway that already runs elsewhere (the
+PostgreSQL `server/`, another simp-mcp, or your own host), set:
+
+```bash
+SIMP_MCP_GATEWAY_URL=https://gw.example/   # that gateway's API base URL
+SERVER_SECRET=its-server-secret
+```
+
+No Firebase credentials, listener or webhook loop are started; the gateway
+host does all of that. This deliberately is not `SIMP_URL`, the CLI's variable,
+so a `SIMP_URL` exported in your shell never stops simp-mcp from hosting.
+
 ## Claude Desktop wiring
 
 Add to `~/Library/Application Support/Claude/claude_desktop_config.json`
@@ -162,12 +181,17 @@ Restart Claude. The SIMP tools appear under the hammer icon.
 
 ## Tools exposed
 
+Every tool is a `simp` command; `simp <command> --help` documents its fields.
+The [CLI README](../cli/README.md#commands) has the full command ↔ tool ↔
+route table.
+
 | Tool | Maps to |
 |---|---|
+| `get_health` | `GET /health` |
 | `create_enrollment` | One-use token with SMS/voice scopes |
 | `device_capabilities` | Phone health and grants |
 | `set_device_scopes` | Grant/revoke SMS/voice |
-| `voice_command` | Queue preflight/configure/dial/answer/hangup/DTMF |
+| `voice_preflight`, `voice_configure`, `voice_dial`, `voice_answer`, `voice_hangup`, `voice_dtmf` | Queue that `voice.*` command (`POST /devices/:id/commands`) |
 | `command_result` | Read durable execution result |
 | `device_events` | Read call events after a sequence |
 | `register_device` | `POST /devices` |
@@ -190,8 +214,8 @@ Restart Claude. The SIMP tools appear under the hammer icon.
 | `get_stats` | `GET /stats` |
 
 Tool input schemas mirror the OpenAPI request bodies in
-[`../spec/openapi.yaml`](../spec/openapi.yaml); field-level docs in the
-tool descriptions point to the spec where useful.
+[`../spec/openapi.yaml`](../spec/openapi.yaml). The single `voice_command` tool
+was split into one tool per command type, so each has typed parameters.
 
 ## Why Firestore
 
@@ -265,6 +289,7 @@ need a different storage engine, the only file that has to change is
 ```bash
 bun dev          # --watch on the entry point
 bun typecheck    # tsc --noEmit
+bun test tests   # tool/CLI parity and config; Firestore tests need the emulator
 ```
 
 The SDK is referenced via `workspace:*`, so any change in

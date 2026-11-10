@@ -17,7 +17,10 @@ adapter implementations, map these types to your engine's idiomatic shape
 
 ## Conventions
 
-- **`id`** — UUID v4 string.
+- **`id`** — UUID v4 string, generated in lowercase. IDs supplied by callers
+  are any 8-4-4-4-12 hex string and are matched case-insensitively: servers
+  lowercase them before lookup or state keys, so upper- and lowercase forms
+  name the same record. A well-formed ID that names nothing is `404`.
 - **Timestamps** — ISO-8601, UTC, with timezone. Serialized as
   `timestamptz` in SQL, `Date` in languages with a datetime type.
 - **`?` / nullable** — fields marked nullable may be missing, `null`, or
@@ -171,9 +174,10 @@ A subscriber that wants to be notified about events.
 Invariants:
 
 - `events` is matched exactly (no wildcards).
-- `signingSecret` is the shared secret used to sign every POST. Keep it
-  private. The backend never returns it in the wire shape except at
-  creation time; treat it like a password.
+- `signingSecret` is the shared secret used to sign every POST. It is
+  write-only: accepted on create and update, never returned by any HTTP
+  response, including the one that creates the subscription. Treat it like
+  a password.
 
 ## WebhookNotification
 

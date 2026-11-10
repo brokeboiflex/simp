@@ -1,7 +1,6 @@
-import { requireServer, requireDeviceAccess, type Sender, type Stores } from "@anytech/simp";
+import { badRequest, canonicalId, isUuid, notFound, requireServer, requireDeviceAccess, type Sender, type Stores } from "@anytech/simp";
 import { publicData } from "./gateway";
 const json = (data: unknown, status = 200) => Response.json({ data: publicData(data) }, { status });
-const uuidRe = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 export async function smsRoutes(req: Request, url: URL, parts: string[], sender: Sender, stores: Stores, secret: string): Promise<Response> {
   const method = req.method;
       // --- Devices ---
@@ -15,11 +14,15 @@ export async function smsRoutes(req: Request, url: URL, parts: string[], sender:
       if (
         parts[0] === "devices" &&
         parts.length === 2 &&
-        uuidRe.test(parts[1])
+        isUuid(parts[1])
       ) {
         const deviceId = parts[1];
         await requireDeviceAccess(stores.devices, req, deviceId, secret);
-        if (method === "GET") return json(await sender.getDevice(deviceId));
+        if (method === "GET") {
+          const device = await sender.getDevice(deviceId);
+          if (!device) throw notFound("Device not found");
+          return json(device);
+        }
         if (method === "PATCH") {
           const body = (await req.json()) as any;
           return json(await sender.updateDevice(deviceId, body));
@@ -155,6 +158,8 @@ export async function smsRoutes(req: Request, url: URL, parts: string[], sender:
         method === "GET"
       ) {
         requireServer(req, secret);
+        const subscriptionId = canonicalId(url.searchParams.get("webhookSubscriptionId") ?? undefined);
+        if (subscriptionId !== undefined && !isUuid(subscriptionId)) throw badRequest("webhookSubscriptionId must be a UUID");
         return json(
           await sender.listNotifications({
             page: url.searchParams.get("page")
@@ -163,6 +168,8 @@ export async function smsRoutes(req: Request, url: URL, parts: string[], sender:
             limit: url.searchParams.get("limit")
               ? Number(url.searchParams.get("limit"))
               : undefined,
+            webhookSubscriptionId: subscriptionId,
+            event: url.searchParams.get("event") ?? undefined,
           }),
         );
       }
@@ -170,11 +177,15 @@ export async function smsRoutes(req: Request, url: URL, parts: string[], sender:
       if (
         parts[0] === "webhooks" &&
         parts.length === 2 &&
-        uuidRe.test(parts[1])
+        isUuid(parts[1])
       ) {
         requireServer(req, secret);
         const id = parts[1];
-        if (method === "GET") return json(await sender.getWebhook(id));
+        if (method === "GET") {
+          const webhook = await sender.getWebhook(id);
+          if (!webhook) throw notFound("Webhook not found");
+          return json(webhook);
+        }
         if (method === "PATCH") {
           const body = (await req.json()) as any;
           return json(await sender.updateWebhook(id, body));

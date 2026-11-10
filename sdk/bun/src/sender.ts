@@ -133,8 +133,8 @@ export function createSender(config: SenderConfig): Sender {
     getDevice: (id) => getDevice(stores.devices, id),
     getDevices: () => getDevices(stores.devices),
 
-    sendSMS: (input) => sendSMS(stores.devices, stores.sms, fcm, input),
-    sendBulkSMS: (input) => sendBulkSMS(stores.devices, stores.sms, fcm, input),
+    sendSMS: (input) => sendSMS(stores.devices, stores.sms, fcm, notify, input),
+    sendBulkSMS: (input) => sendBulkSMS(stores.devices, stores.sms, fcm, notify, input),
     receiveSMS: (input) =>
       receiveSMS(stores.devices, stores.sms, notify, input),
     updateSMSStatus: (input) => updateSMSStatus(stores.sms, notify, input),

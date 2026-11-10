@@ -1,7 +1,7 @@
 import { createHmac, randomBytes } from "node:crypto";
 import type { DeviceStore } from "../abstractions";
 import { badRequest, forbidden, HttpError, notFound } from "../errors";
-import { hashApiKey, isUuid } from "../utils";
+import { canonicalId, hashApiKey, isUuid, MAX_SIM_NUMBER } from "../utils";
 
 /** Derived from spec/core/transport.md. Mutators must be synchronous and pure. */
 export interface StateStore {
@@ -29,9 +29,10 @@ export function object(value: unknown): asserts value is Record<string, any> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw badRequest("Expected object");
 }
 export function scopes(value: unknown): Scope[] {
-  if (!Array.isArray(value) || value.length > 2 || value.some(v => v !== "sms" && v !== "voice"))
+  if (!Array.isArray(value) || value.some(v => v !== "sms" && v !== "voice"))
     throw badRequest("scopes must contain only sms and/or voice");
-  return [...new Set(value)];
+  if (new Set(value).size !== value.length) throw badRequest("scopes must not repeat a scope");
+  return [...value];
 }
 const types = new Set(["sms.send", "voice.preflight", "voice.configure", "voice.dial", "voice.answer", "voice.hangup", "voice.dtmf"]);
 export function validateCommand(input: CommandInput): Scope {
@@ -46,7 +47,7 @@ export function validateCommand(input: CommandInput): Scope {
   const text = (key: string, max = 256) => {
     if (typeof p[key] !== "string" || !p[key].length || p[key].length > max || /[\r\n\0]/.test(p[key])) throw badRequest(`Invalid ${key}`);
   };
-  if (p.simNumber !== undefined && (!Number.isInteger(p.simNumber) || p.simNumber < 1 || p.simNumber > 8)) throw badRequest("Invalid SIM slot");
+  if (p.simNumber !== undefined && (!Number.isInteger(p.simNumber) || p.simNumber < 1 || p.simNumber > MAX_SIM_NUMBER)) throw badRequest("Invalid SIM slot");
   if (input.type === "voice.dial") {
     text("number", 16);
     if (!/^\+[1-9]\d{6,14}$/.test(p.number)) throw badRequest("Use an international phone number");
@@ -84,7 +85,8 @@ export class ControlPlane {
   constructor(readonly devices: DeviceStore, readonly store: StateStore, private now = Date.now) {}
   private tx<T>(deviceId: string, fn: (s: ReturnType<typeof stateDefaults>) => T) {
     if (!isUuid(deviceId)) throw badRequest("Invalid device id");
-    return this.store.transact(`device:${deviceId}`, raw => {
+    // State keys use the lowercase id, so case never selects a different device state.
+    return this.store.transact(`device:${canonicalId(deviceId)}`, raw => {
       const s = stateDefaults(raw); const result = fn(s);
       s.events = s.events.slice(-500);
       const done = s.commands.filter(c => c.status !== "pending").slice(-100);
@@ -97,11 +99,13 @@ export class ControlPlane {
     });
   }
   async requireEnabled(deviceId: string) {
+    deviceId = canonicalId(deviceId);
     const device = await this.devices.getById(deviceId);
     if (!device || !device.enabled) throw forbidden("Device is missing or disabled");
     return device;
   }
   async submit(deviceId: string, input: CommandInput): Promise<CommandRecord> {
+    deviceId = canonicalId(deviceId);
     const scope = validateCommand(input);
     await this.requireEnabled(deviceId);
     const now = this.now(); const id = crypto.randomUUID();
@@ -134,6 +138,7 @@ export class ControlPlane {
     return result;
   }
   async pending(deviceId: string) {
+    deviceId = canonicalId(deviceId);
     const device = await this.requireEnabled(deviceId);
     const now = this.now();
     const commands = await this.tx(deviceId, s => {
@@ -147,15 +152,18 @@ export class ControlPlane {
     });
   }
   async command(deviceId: string, id: string) {
+    deviceId = canonicalId(deviceId);
+    id = canonicalId(id);
     return this.tx(deviceId, s => { const c = s.commands.find(c => c.id === id); if (!c) throw notFound("Command not found"); return c; });
   }
   async complete(deviceId: string, input: ResultInput) {
+    deviceId = canonicalId(deviceId);
     object(input);
     if (!["succeeded", "failed", "indeterminate"].includes(input.status) || !isUuid(input.commandId)) throw badRequest("Invalid command result");
     if (JSON.stringify(input).length > 32768) throw badRequest("Result too large");
     const now = this.now();
     return this.tx(deviceId, s => {
-      const c = s.commands.find(c => c.id === input.commandId);
+      const c = s.commands.find(c => c.id === canonicalId(input.commandId));
       if (!c) throw notFound("Command not found");
       if (c.status !== "pending") return c;
       c.status = input.status; c.finishedAt = now;
@@ -165,6 +173,7 @@ export class ControlPlane {
     });
   }
   async presence(deviceId: string, capabilities: unknown, health: unknown) {
+    deviceId = canonicalId(deviceId);
     const caps = capabilities === undefined ? undefined : scopes(capabilities);
     object(health);
     if (JSON.stringify(health).length > 8192) throw badRequest("Health too large");
@@ -172,14 +181,17 @@ export class ControlPlane {
     return this.tx(deviceId, s => { if (caps) s.capabilities = caps; s.health = health; s.lastSeenAt = now; });
   }
   async capabilities(deviceId: string) {
+    deviceId = canonicalId(deviceId);
     return this.tx(deviceId, s => ({ grants: s.grants, capabilities: s.capabilities, health: s.health, lastSeenAt: s.lastSeenAt ?? null }));
   }
   async grant(deviceId: string, value: unknown) {
+    deviceId = canonicalId(deviceId);
     const grants = scopes(value); await this.requireEnabled(deviceId);
     const result = await this.tx(deviceId, s => { s.grants = grants; return { grants }; });
     this.onGrantsChanged(deviceId); return result;
   }
   async event(deviceId: string, event: { id: string; type: string; data: Record<string, any> }) {
+    deviceId = canonicalId(deviceId);
     object(event); object(event.data);
     if (!isUuid(event.id) || !["voice.call", "voice.health"].includes(event.type) || JSON.stringify(event).length > 8192) throw badRequest("Invalid event");
     if (event.type === "voice.call" && (typeof event.data.callId !== "string" || event.data.callId.length > 128 ||
@@ -193,6 +205,7 @@ export class ControlPlane {
     });
   }
   async events(deviceId: string, after = 0) {
+    deviceId = canonicalId(deviceId);
     if (!Number.isSafeInteger(after) || after < 0) throw badRequest("Invalid event cursor");
     return this.tx(deviceId, s => s.events.filter(e => e.sequence > after));
   }

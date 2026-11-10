@@ -8,13 +8,18 @@
     "message": { "type": "string" },
     "recipients": {
       "type": "array",
-      "items": { "type": "string" },
+      "items": {
+        "type": "string",
+        "pattern": "^[^,;]+$",
+        "description": "One phone number. Whitespace is stripped; `,` and `;` are rejected, so a list is never queued as one recipient."
+      },
       "minItems": 1
     },
     "simNumber": {
       "type": "integer",
       "minimum": 1,
-      "description": "1-based SIM slot index."
+      "maximum": 8,
+      "description": "1-based SIM slot index. The server rejects an out-of-range slot before storing any message."
     },
     "smsBody": { "type": "string" },
     "receivers": {

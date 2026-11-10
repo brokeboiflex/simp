@@ -35,6 +35,8 @@ test("SMS REST flow persists the signed queue, phone statuses and received reply
     expect((await stores.sms.getById(sent.data.smsIds[0]))?.status).toBe("delivered");
     expect((await request(`/devices/${device.id}/receive-sms`, "POST", { sender: "+48123456789", message: "reply", receivedAtInMillis: Date.now() }, device.apiKey)).status).toBe(200);
     expect((await stores.devices.getById(device.id))?.receivedSmsCount).toBe(1);
+    // spec/openapi.yaml: webhookSubscriptionId is format uuid, so a malformed one is a client error.
+    expect((await request("/webhooks/notifications?webhookSubscriptionId=not-a-uuid", "GET", undefined)).status).toBe(400);
     // A device disabled by admin cannot retain voice grants via the HTTP fallback.
     await stores.devices.update(device.id, { enabled: false });
     expect((await request(`/devices/${device.id}/capabilities`, "GET", undefined, device.apiKey)).status).toBe(403);

@@ -32,12 +32,43 @@ replacement SIM has no credit, so outgoing calls now fail at the carrier. See
 
 ## Verified locally
 
-- All four TypeScript workspaces pass `bun run typecheck`.
-- Fifteen backend tests (59 assertions) cover enrollment/auth isolation, scopes, expiry, idempotency,
+- All five TypeScript workspaces pass `bun run typecheck`.
+- Fifteen backend tests cover enrollment/auth isolation, scopes, expiry, idempotency,
   reconnect/results/events, raw PCM routing and revocation. A PGlite PostgreSQL
   test runs the actual schema and adapters through SMS queue/status/receive,
   plus concurrent state updates, rollback and durable idempotency. This is not a
   live external PostgreSQL server or carrier test.
+- Twenty-four CLI tests in `cli/tests` run the `simp` commands over
+  real HTTP against the reference gateway on PGlite: enrollment, device
+  listing, scope revocation, SMS send/get/batch with the queued SIM slot,
+  `DEFAULT_SIM_NUMBER`, spec-defined notification filters, voice commands
+  whose output omits SIP credentials, idempotent dial retries, gateway errors
+  (exit 1), usage errors before any request (exit 2, including an unreadable
+  `--input` file), help, and the binary against an unreachable host. The notification-filter test failed until the
+  reference route forwarded `webhookSubscriptionId` and `event`. An independent
+  test pass then found, and new tests now cover: success reported for non-SIMP
+  2xx responses, redirects that resent the server secret to another origin as
+  a GET, an invalid-header secret echoed in errors, misspelled `--input` keys
+  silently dropped, and config errors exiting 1 instead of 2. The redirect and
+  envelope tests fail without their fixes. The same pass found gateway and SDK
+  defects, now fixed with spec rules and tests: webhook responses returned the
+  signing secret (now write-only); an uppercase device ID reached separate
+  grants, events and idempotency state; a missing device or webhook returned
+  `200 null`; SIM slot 9 and comma-joined recipients were accepted and left
+  `pending` rows; bulk sends silently ignored bad entries and SIM slots;
+  messages the gateway could not queue stayed `pending` without
+  `message.failed`; and a `receivedAt` of the Unix epoch, or an ISO string
+  over HTTP, was stored wrongly. The secret, case and epoch tests fail without
+  their fixes.
+- Four MCP tests (41 assertions) in `simp-mcp/tests` check that the tools are
+  exactly the CLI commands (keeping every earlier tool name except
+  `voice_command`, now one tool per voice type), that a tool returns the CLI's
+  output byte for byte, and that rejections, misspelled arguments and non-SIMP
+  responses come back as tool errors. Two
+  config tests cover `SIMP_MCP_GATEWAY_URL` wrapper mode. A stdio run of
+  `bin/simp-mcp.ts` in wrapper mode listed 30 tools and answered
+  `create_enrollment` and `get_health`. Neither the CLI nor the MCP wrapper has
+  yet been run against the live phone.
 - Three Firestore adapter tests (17 assertions) in `simp-mcp/tests` repeat the
   state-store, one-use enrollment, concurrent-retry and SMS REST contracts
   against the Firestore emulator. They skip unless `FIRESTORE_EMULATOR_HOST` is

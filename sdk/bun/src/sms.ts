@@ -1,9 +1,10 @@
 import type { DeviceStore, SmsStore } from "./abstractions";
-import type { Paginated, Sms, SmsBatch } from "./domain";
+import type { Device, Paginated, Sms, SmsBatch } from "./domain";
 import { badRequest, HttpError, notFound } from "./errors";
 import {
   getRecipientsPreview,
   isUuid,
+  MAX_SIM_NUMBER,
   normalizeRecipients,
   parseSimNumber,
 } from "./utils";
@@ -41,7 +42,8 @@ export interface ReceiveSMSInput {
   deviceId: string;
   sender: string;
   message: string;
-  receivedAt?: Date;
+  /** A Date, or an ISO-8601 string as sent over HTTP. */
+  receivedAt?: Date | string;
   receivedAtInMillis?: number;
 }
 
@@ -85,116 +87,52 @@ function buildSmsDataPayload(args: {
   });
 }
 
-export async function sendSMS(
-  devices: DeviceStore,
-  smsStore: SmsStore,
-  fcm: SmsTransport,
-  input: SendSMSInput,
-): Promise<SendSMSResult> {
-  if (!isUuid(input.deviceId)) throw badRequest("Invalid device id");
-
-  const device = await devices.getById(input.deviceId);
-  if (!device || !device.enabled) {
-    throw badRequest("Device does not exist or is not enabled");
-  }
-
-  const message = input.message ?? input.smsBody;
-  const recipients = normalizeRecipients(input.recipients ?? input.receivers);
-  const simNumber = parseSimNumber(input.simNumber);
-  if (input.simNumber !== undefined && simNumber === undefined) {
-    throw badRequest("Invalid simNumber");
-  }
-  if (!message) throw badRequest("Message cannot be blank");
-  if (!recipients) throw badRequest("Invalid recipients");
-
-  const batch = await smsStore.createBatch({
-    deviceId: device.id,
-    message,
-    recipientCount: recipients.length,
-    recipientPreview: getRecipientsPreview(recipients),
-  });
-
-  const fcmMessages: Array<{
-    token: string;
-    data: Record<string, string>;
-    android: { priority: "high" };
-  }> = [];
-  const smsIds: string[] = [];
-
-  for (const recipient of recipients) {
-    const created = await smsStore.create({
-      deviceId: device.id,
-      smsBatchId: batch.id,
-      message,
-      type: "SENT",
-      recipient,
-      status: "pending",
-      metadata: simNumber !== undefined ? { simNumber } : null,
-      requestedAt: new Date(),
-    });
-    smsIds.push(created.id);
-
-    fcmMessages.push({
-      token: device.fcmToken!,
-      data: {
-        [FCM_DATA_KEY]: buildSmsDataPayload({
-          smsId: created.id,
-          smsBatchId: batch.id,
-          message,
-          simNumber,
-          recipient,
-        }),
-      },
-      android: { priority: "high" },
-    });
-  }
-
-  let fcmResponse: FcmSendResponse;
-  try {
-    fcmResponse = await fcm.sendEach(fcmMessages, input.deviceId);
-  } catch (err) {
-    await smsStore.updateBatch(batch.id, {
-      status: "failed",
-      error: (err as Error).message,
-    });
-    throw badRequest("Failed to send SMS");
-  }
-
-  if (
-    fcmResponse.failureCount === fcmResponse.responses.length &&
-    fcmResponse.responses.length > 0
-  ) {
-    await smsStore.updateBatch(batch.id, { status: "failed" });
-    throw badRequest("Failed to send SMS");
-  }
-
-  await devices.incrementSentCount(device.id, fcmResponse.successCount);
-  await smsStore.updateBatch(batch.id, { status: "completed" });
-
-  return { smsBatchId: batch.id, smsIds, fcm: fcmResponse };
+type MessageEntry = SendBulkSMSInput["messages"][number];
+interface PreparedMessage {
+  message: string;
+  recipients: string[];
+  simNumber?: number;
 }
 
-export async function sendBulkSMS(
-  devices: DeviceStore,
-  smsStore: SmsStore,
-  fcm: SmsTransport,
-  input: SendBulkSMSInput,
-): Promise<SendSMSResult> {
-  if (!isUuid(input.deviceId)) throw badRequest("Invalid device id");
+/** Validates one entry. Callers validate every entry before storing anything. */
+function prepareMessage(entry: MessageEntry, label = ""): PreparedMessage {
+  const message = entry.message ?? entry.smsBody;
+  if (!message) throw badRequest(`${label}Message cannot be blank`);
+  const recipients = normalizeRecipients(entry.recipients ?? entry.receivers);
+  if (!recipients) throw badRequest(`${label}Invalid recipients`);
+  if (recipients.some((r) => /[,;]/.test(r)))
+    throw badRequest(
+      `${label}Each recipient must be one phone number; list them separately instead of joining with , or ;`,
+    );
+  const simNumber = parseSimNumber(entry.simNumber);
+  if (entry.simNumber != null && simNumber === undefined)
+    throw badRequest(`${label}simNumber must be an integer from 1 to ${MAX_SIM_NUMBER}`);
+  return { message, recipients, simNumber };
+}
 
-  const device = await devices.getById(input.deviceId);
+async function enabledDevice(devices: DeviceStore, deviceId: string): Promise<Device> {
+  if (!isUuid(deviceId)) throw badRequest("Invalid device id");
+  const device = await devices.getById(deviceId);
   if (!device || !device.enabled) {
     throw badRequest("Device does not exist or is not enabled");
   }
+  return device;
+}
 
-  const allRecipients = input.messages.flatMap(
-    (m) => normalizeRecipients(m.recipients ?? m.receivers) ?? [],
-  );
-  if (allRecipients.length === 0) throw badRequest("Invalid message list");
-
+/** Stores the batch and its messages, hands them to the transport and settles both. */
+async function queueMessages(
+  devices: DeviceStore,
+  smsStore: SmsStore,
+  fcm: SmsTransport,
+  notify: (event: string, smsId: string) => Promise<void>,
+  device: Device,
+  batchMessage: string,
+  prepared: PreparedMessage[],
+): Promise<SendSMSResult> {
+  const allRecipients = prepared.flatMap((p) => p.recipients);
   const batch = await smsStore.createBatch({
     deviceId: device.id,
-    message: input.messageTemplate,
+    message: batchMessage,
     recipientCount: allRecipients.length,
     recipientPreview: getRecipientsPreview(allRecipients),
   });
@@ -206,14 +144,7 @@ export async function sendBulkSMS(
   }> = [];
   const smsIds: string[] = [];
 
-  for (const smsInput of input.messages) {
-    const message = smsInput.message ?? smsInput.smsBody;
-    const recipients = normalizeRecipients(
-      smsInput.recipients ?? smsInput.receivers,
-    );
-    const simNumber = parseSimNumber(smsInput.simNumber);
-    if (!message || !recipients) continue;
-
+  for (const { message, recipients, simNumber } of prepared) {
     for (const recipient of recipients) {
       const created = await smsStore.create({
         deviceId: device.id,
@@ -243,20 +174,72 @@ export async function sendBulkSMS(
     }
   }
 
-  if (fcmMessages.length === 0) {
-    await smsStore.updateBatch(batch.id, {
-      status: "failed",
-      error: "no resolvable messages",
-    });
-    throw badRequest("No messages could be queued");
+  let fcmResponse: FcmSendResponse;
+  try {
+    fcmResponse = await fcm.sendEach(fcmMessages, device.id);
+  } catch (err) {
+    const error = { message: (err as Error).message };
+    fcmResponse = {
+      successCount: 0,
+      failureCount: fcmMessages.length,
+      responses: fcmMessages.map(() => ({ success: false, error })),
+    };
   }
 
-  const fcmResponse = await fcm.sendEach(fcmMessages, input.deviceId);
+  // A message that never reached the transport is failed, not pending: it
+  // would otherwise look in flight forever. spec/webhooks.md: message.failed.
+  const failedAt = new Date();
+  for (const [i, smsId] of smsIds.entries()) {
+    const response = fcmResponse.responses[i];
+    if (response?.success) continue;
+    await smsStore.update(smsId, {
+      status: "failed",
+      failedAt,
+      errorCode: response?.error?.code ?? null,
+      errorMessage: response?.error?.message ?? "Dispatch failed",
+    });
+    notify("message.failed", smsId).catch(() => {});
+  }
+
+  if (fcmResponse.successCount === 0) {
+    await smsStore.updateBatch(batch.id, {
+      status: "failed",
+      error: fcmResponse.responses[0]?.error?.message ?? "Dispatch failed",
+    });
+    throw badRequest("Failed to send SMS");
+  }
 
   await devices.incrementSentCount(device.id, fcmResponse.successCount);
   await smsStore.updateBatch(batch.id, { status: "completed" });
 
   return { smsBatchId: batch.id, smsIds, fcm: fcmResponse };
+}
+
+export async function sendSMS(
+  devices: DeviceStore,
+  smsStore: SmsStore,
+  fcm: SmsTransport,
+  notify: (event: string, smsId: string) => Promise<void>,
+  input: SendSMSInput,
+): Promise<SendSMSResult> {
+  const device = await enabledDevice(devices, input.deviceId);
+  const prepared = prepareMessage(input);
+  return queueMessages(devices, smsStore, fcm, notify, device, prepared.message, [prepared]);
+}
+
+export async function sendBulkSMS(
+  devices: DeviceStore,
+  smsStore: SmsStore,
+  fcm: SmsTransport,
+  notify: (event: string, smsId: string) => Promise<void>,
+  input: SendBulkSMSInput,
+): Promise<SendSMSResult> {
+  const device = await enabledDevice(devices, input.deviceId);
+  if (!Array.isArray(input.messages) || input.messages.length === 0)
+    throw badRequest("Invalid message list");
+  // Reject the whole batch on one bad entry instead of sending the rest.
+  const prepared = input.messages.map((entry, i) => prepareMessage(entry, `messages[${i}]: `));
+  return queueMessages(devices, smsStore, fcm, notify, device, input.messageTemplate, prepared);
 }
 
 export async function receiveSMS(
@@ -272,9 +255,14 @@ export async function receiveSMS(
   const device = await devices.getById(input.deviceId);
   if (!device) throw notFound("Device not found");
 
-  const receivedAt = input.receivedAtInMillis
-    ? new Date(input.receivedAtInMillis)
-    : (input.receivedAt ?? new Date());
+  // `!= null`, not truthiness: 0 is the Unix epoch, a valid time.
+  const receivedAt =
+    input.receivedAtInMillis != null
+      ? new Date(input.receivedAtInMillis)
+      : input.receivedAt != null
+        ? new Date(input.receivedAt)
+        : new Date();
+  if (Number.isNaN(receivedAt.getTime())) throw badRequest("Invalid receivedAt");
 
   const created = await smsStore.create({
     deviceId: device.id,

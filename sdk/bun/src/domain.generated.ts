@@ -157,7 +157,7 @@ export interface SendSmsInput {
    */
   recipients?: [string, ...string[]];
   /**
-   * 1-based SIM slot index.
+   * 1-based SIM slot index. The server rejects an out-of-range slot before storing any message.
    */
   simNumber?: number;
   smsBody?: string;
@@ -266,7 +266,7 @@ export interface WebhookSubscription {
   events: string[];
   deliveryUrl: string;
   /**
-   * HMAC-SHA256 secret. Keep private.
+   * HMAC-SHA256 secret. Write-only: accepted on create and update, stored to sign deliveries, never returned by the HTTP API.
    */
   signingSecret: string;
   successfulDeliveryCount: number;

@@ -103,10 +103,10 @@ x-server-secret: …
 }
 ```
 
-The server returns the full `WebhookSubscription` (including the
-`signingSecret` you just sent; treat it as the canonical record). To
-rotate, `PATCH /webhooks/:id` with a new `signingSecret`; in-flight
-notifications signed with the old secret are NOT re-signed.
+The server returns the `WebhookSubscription` without `signingSecret`, which
+is write-only and never returned; keep your own copy. To rotate,
+`PATCH /webhooks/:id` with a new `signingSecret`; in-flight notifications
+signed with the old secret are NOT re-signed.
 
 ## What the protocol does NOT define
 

@@ -93,6 +93,10 @@ curl "$SIMP_URL/enrollments" \
   -d '{"scopes":["sms","voice"]}'
 ```
 
+The [`simp` CLI](../cli/README.md) reads the same `SIMP_URL` and
+`SERVER_SECRET`: `simp enroll --scopes sms --scopes voice`. Each request below
+has a CLI form; MCP clients call the same commands as simp-mcp tools.
+
 In the phone Settings, set the full backend base URL. For USB local development,
 `adb reverse tcp:3000 tcp:3000` lets a debug build use `http://127.0.0.1:3000/`.
 The built-in `10.0.2.2` address is only for an emulator. Paste the returned
@@ -107,6 +111,7 @@ Existing registered phones retain their device keys and default SMS grant.
 curl "$SIMP_URL/devices/$DEVICE_ID/send-sms" \
   -H "x-server-secret: $SERVER_SECRET" -H 'Content-Type: application/json' \
   -d '{"recipients":["+48123456789"],"message":"Gateway test","simNumber":1}'
+# or: simp sms send "$DEVICE_ID" --recipients +48123456789 --message "Gateway test" --sim-number 1
 ```
 
 **Replace the example number with a recipient who agreed to this test before
@@ -132,7 +137,8 @@ reissue an indeterminate SMS or call under a new idempotency key.
    choose SIMP as the default phone app and authorize SIMP in Shizuku.
 3. Grant `voice` on the server with `PATCH /devices/{id}/capabilities` and body
    `{"scopes":["sms","voice"]}` using server credentials, unless enrollment
-   already included it. Check `GET /devices/{id}/capabilities` for current health.
+   already included it (`simp devices scopes "$DEVICE_ID" --scopes sms --scopes voice`).
+   Check `GET /devices/{id}/capabilities` (`simp devices capabilities`) for current health.
 4. Save PBX hostname, TLS port (default 5061), username/password, inbound PBX
    destination and optional SIM slot. Wait for “SIP registered”.
 5. Complete the two-way acceptance checks below. A static audio preflight leaves
@@ -185,6 +191,7 @@ The REST alternative queues the cellular call and then rings `sipTarget`:
 curl "$SIMP_URL/devices/$DEVICE_ID/commands" \
   -H "x-server-secret: $SERVER_SECRET" -H 'Content-Type: application/json' \
   -d '{"type":"voice.dial","params":{"number":"+48123456789","mode":"sip","sipTarget":"1000","simNumber":1},"idempotencyKey":"my-call-001"}'
+# or: simp voice dial "$DEVICE_ID" --number +48123456789 --mode sip --sip-target 1000 --sim-number 1 --idempotency-key my-call-001
 ```
 
 This places a real SIM call. Use a fresh key for each intended call and reuse it

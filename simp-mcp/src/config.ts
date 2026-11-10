@@ -8,6 +8,7 @@
 
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { readDefaultSimNumber } from "@anytech/simp-cli";
 
 export interface FirebaseServiceAccount {
   project_id: string;
@@ -94,11 +95,31 @@ export function loadConfig(): AppConfig {
       databaseId: readEnv("FIRESTORE_DATABASE_ID") || undefined,
     },
     serverSecret: requireEnv("SERVER_SECRET"),
-    defaultSimNumber: readEnv("DEFAULT_SIM_NUMBER")
-      ? Number(readEnv("DEFAULT_SIM_NUMBER"))
-      : undefined,
+    defaultSimNumber: readDefaultSimNumber(process.env),
     webhookDeliveryIntervalMs: readEnv("WEBHOOK_DELIVERY_INTERVAL_MS")
       ? Number(readEnv("WEBHOOK_DELIVERY_INTERVAL_MS"))
       : 5_000,
+  };
+}
+
+export interface RemoteConfig {
+  url: string;
+  serverSecret: string;
+  defaultSimNumber: number | undefined;
+}
+
+/**
+ * With SIMP_MCP_GATEWAY_URL set, simp-mcp only wraps the CLI against that
+ * gateway (any SIMP host, e.g. server/): no Firebase, no phone listener, no
+ * webhook loop. It is not SIMP_URL, which docs/phone-gateway.md has users
+ * export for curl and the CLI, so an exported shell value cannot stop hosting.
+ */
+export function loadRemoteConfig(): RemoteConfig | undefined {
+  const url = readEnv("SIMP_MCP_GATEWAY_URL");
+  if (!url) return undefined;
+  return {
+    url,
+    serverSecret: requireEnv("SERVER_SECRET"),
+    defaultSimNumber: readDefaultSimNumber(process.env),
   };
 }

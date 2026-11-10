@@ -1,46 +1,39 @@
 /**
- * Assembles the MCP server: one McpServer instance with every Sender tool
- * registered. The instance is meant to be long-lived (the SDK's webhook
- * delivery loop is wired in here too).
+ * Assembles the MCP server as a wrapper over the CLI: every `simp` command in
+ * `@anytech/simp-cli` becomes one tool with the same name table, input schema
+ * and handler. Add capabilities in cli/src/commands.ts, never here.
  */
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
-import type { Sender, ControlPlane } from "@anytech/simp";
-import { registerDeviceTools } from "./tools/devices";
-import { registerSmsTools } from "./tools/sms";
-import { registerWebhookTools } from "./tools/webhooks";
-import { registerStatsTools } from "./tools/stats";
+import { commands, describeError, type Context } from "@anytech/simp-cli";
 
-import { registerControlTools } from "./tools/control";
-
-export interface BuildServerOptions {
-  control: ControlPlane;
-  sender: Sender;
-  defaultSimNumber: number | undefined;
-  serverSecret: string;
-  webhookDeliveryIntervalMs: number;
-}
-
-export function buildServer(opts: BuildServerOptions): {
-  server: McpServer;
-  stopWebhookDelivery: () => void;
-} {
+export function buildServer(context: Context): McpServer {
   const server = new McpServer({
     name: "simp-mcp",
     version: "0.1.0",
   });
 
-  registerControlTools(server, opts.control);
-  registerDeviceTools(server, opts.sender);
-  registerSmsTools(server, opts.sender, opts.defaultSimNumber);
-  registerWebhookTools(server, opts.sender);
-  registerStatsTools(server, opts.sender);
+  for (const command of commands) {
+    server.registerTool(
+      command.tool,
+      { description: command.description, inputSchema: command.input },
+      async (input) => {
+        try {
+          const data = await command.run(context, input);
+          return {
+            content: [
+              { type: "text" as const, text: JSON.stringify(data ?? null, null, 2) },
+            ],
+          };
+        } catch (error) {
+          return {
+            content: [{ type: "text" as const, text: describeError(error) }],
+            isError: true,
+          };
+        }
+      },
+    );
+  }
 
-  // The SDK's delivery loop polls Firestore for due webhook notifications
-  // and POSTs them. It runs forever; stop it on shutdown.
-  const stopWebhookDelivery = opts.sender.startWebhookDelivery(
-    opts.webhookDeliveryIntervalMs,
-  );
-
-  return { server, stopWebhookDelivery };
+  return server;
 }

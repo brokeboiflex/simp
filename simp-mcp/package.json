@@ -23,6 +23,7 @@
     "firebase-admin": "^13.0.0",
     "zod": "^4.2.0",
     "@anytech/simp": "workspace:*",
+    "@anytech/simp-cli": "workspace:*",
     "@anytech/simp-server": "workspace:*"
   },
   "devDependencies": {

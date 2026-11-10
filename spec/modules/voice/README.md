@@ -24,6 +24,8 @@ Commands (all `voice` scope):
 | `voice.hangup` | `{callId}` |
 | `voice.dtmf` | `{callId,digit}`; `0-9`, `*`, `#`, `A-D` |
 
+`simNumber` is a 1-based SIM slot, 1–8, as for SMS.
+
 SIP credentials remain in app-private storage, excluded from backups and event
 payloads. SIP registration authenticates the PBX with system-trusted TLS and
 requires SDES SRTP. Media offers cannot downgrade to plaintext. A PBX INVITE

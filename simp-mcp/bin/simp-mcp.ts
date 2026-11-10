@@ -1,56 +1,81 @@
 #!/usr/bin/env bun
 /**
- * simp-mcp entry point.
+ * simp-mcp entry point. The MCP tools are the `simp` CLI commands; this file
+ * only decides which gateway they talk to.
  *
- * 1. Load env config.
- * 2. Initialize Firebase Admin (Firestore + FCM via one service account).
- * 3. Build a `Sender` from the Firestore adapter.
- * 4. Assemble the MCP server, wire tools, connect over stdio.
+ * Default (hosting): load env config, initialize Firebase Admin (Firestore +
+ * FCM via one service account), start the phone gateway on HOST:PORT, and
+ * point the tools at it.
+ * With SIMP_MCP_GATEWAY_URL: point the tools at that running gateway and host
+ * nothing.
  *
  * Run with: `bun bin/simp-mcp.ts` or `bun start`.
  */
 
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
-import { loadConfig } from "../src/config";
+import { createClient, type Context } from "@anytech/simp-cli";
+import { loadConfig, loadRemoteConfig } from "../src/config";
 import { initFirebase } from "../src/firebase";
 import { buildGateway } from "../src/sender";
 import { buildServer } from "../src/server";
 
 async function main(): Promise<void> {
   // Load env first — fail fast with a helpful message if anything is missing.
-  const config = loadConfig();
+  const remote = loadRemoteConfig();
+  let context: Context;
+  let label: string;
+  let stop = () => {};
+  if (remote) {
+    context = {
+      client: createClient({ url: remote.url, secret: remote.serverSecret }),
+      defaultSimNumber: remote.defaultSimNumber,
+    };
+    label = `gateway=${remote.url}`;
+  } else {
+    const config = loadConfig();
 
-  // Initialize Firebase. One service account covers both Firestore and FCM.
-  const firebase = initFirebase(config.firebase);
+    // Initialize Firebase. One service account covers both Firestore and FCM.
+    const firebase = initFirebase(config.firebase);
 
-  // Build the protocol-level Sender from the Firestore-backed stores.
-  const gateway = buildGateway(firebase, config.serverSecret);
-  const http = Bun.serve({ hostname: process.env.HOST ?? "127.0.0.1", port: Number(process.env.PORT ?? 3000), maxRequestBodySize: 131072, fetch: gateway.fetch, websocket: gateway.websocket });
-  const sender = gateway.sender;
+    // Build the gateway from the Firestore-backed stores and serve the phone API.
+    const gateway = buildGateway(firebase, config.serverSecret);
+    const http = Bun.serve({ hostname: process.env.HOST ?? "127.0.0.1", port: Number(process.env.PORT ?? 3000), maxRequestBodySize: 131072, fetch: gateway.fetch, websocket: gateway.websocket });
 
-  // Wire the MCP server.
-  const { server, stopWebhookDelivery } = buildServer({
-    sender,
-    control: gateway.control,
-    defaultSimNumber: config.defaultSimNumber,
-    serverSecret: config.serverSecret,
-    webhookDeliveryIntervalMs: config.webhookDeliveryIntervalMs,
-  });
+    // The SDK's delivery loop polls Firestore for due webhook notifications
+    // and POSTs them. It runs forever; stop it on shutdown.
+    const stopWebhookDelivery = gateway.sender.startWebhookDelivery(
+      config.webhookDeliveryIntervalMs,
+    );
+
+    // Tools call the embedded gateway's own HTTP handler in-process, exactly
+    // as the CLI calls a remote one, so both paths share the same auth and routes.
+    context = {
+      client: createClient({
+        url: http.url.href,
+        secret: config.serverSecret,
+        fetch: (request) => http.fetch(request),
+      }),
+      defaultSimNumber: config.defaultSimNumber,
+    };
+    label = `project=${config.firebase.projectId}`;
+    stop = () => {
+      stopWebhookDelivery();
+      gateway.stop();
+      http.stop(true);
+    };
+  }
 
   // Connect over stdio. Logs go to stderr so they don't corrupt the
   // JSON-RPC stream on stdout.
+  const server = buildServer(context);
   const transport = new StdioServerTransport();
   await server.connect(transport);
-  console.error(
-    `simp-mcp ready (project=${config.firebase.projectId})`,
-  );
+  console.error(`simp-mcp ready (${label})`);
 
   // Graceful shutdown on SIGTERM/SIGINT.
   const shutdown = (signal: string) => {
     console.error(`simp-mcp: ${signal} received, shutting down`);
-    stopWebhookDelivery();
-    gateway.stop();
-    http.stop(true);
+    stop();
     process.exit(0);
   };
   process.on("SIGTERM", () => shutdown("SIGTERM"));

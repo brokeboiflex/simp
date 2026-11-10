@@ -4,7 +4,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadConfig } from "../src/config";
+import { loadConfig, loadRemoteConfig } from "../src/config";
 
 const saved = { ...process.env };
 afterEach(() => {
@@ -16,6 +16,7 @@ function env(values: Record<string, string | undefined>) {
     SERVER_SECRET: "test-secret",
     FIREBASE_SERVICE_ACCOUNT_PATH: undefined,
     FIREBASE_PROJECT_ID: undefined,
+    SIMP_MCP_GATEWAY_URL: undefined,
     ...values,
   };
 }
@@ -49,4 +50,19 @@ test("neither credential source fails with both options named", () => {
   expect(() => loadConfig()).toThrow(
     /FIREBASE_SERVICE_ACCOUNT_PATH, or FIREBASE_PROJECT_ID/,
   );
+});
+
+// Wrapper mode (simp-mcp/.env.example): only SIMP_MCP_GATEWAY_URL selects it.
+test("SIMP_MCP_GATEWAY_URL wraps that gateway without Firebase credentials", () => {
+  env({ SIMP_MCP_GATEWAY_URL: "https://gw.example/api/v1/sender/", DEFAULT_SIM_NUMBER: "2" });
+  expect(loadRemoteConfig()).toEqual({
+    url: "https://gw.example/api/v1/sender/",
+    serverSecret: "test-secret",
+    defaultSimNumber: 2,
+  });
+});
+
+test("the CLI's SIMP_URL alone keeps simp-mcp hosting its own gateway", () => {
+  env({ SIMP_URL: "https://gw.example/" });
+  expect(loadRemoteConfig()).toBeUndefined();
 });

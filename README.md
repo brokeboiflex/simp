@@ -29,7 +29,8 @@ android/providers/voice/ SIP, call lifecycle and PCM/SRTP media
 android/privileged/      Shizuku UserService audio broker
 android/branding/        APK identity, colors, Firebase config and assets
 server/                 reference REST/WebSocket/FCM control plane (PostgreSQL)
-simp-mcp/               same control plane with Firestore and MCP tools
+simp-mcp/               same control plane with Firestore; its MCP tools wrap the CLI
+cli/                    simp, the admin CLI over the HTTP API
 sdk/bun/                @anytech/simp SDK with optional storage adapters
 spec/                   authoritative, language-neutral protocol
 web/                    browser prototype, not a phone or a call-audio simulator
@@ -44,7 +45,7 @@ from the repository root:
 ```sh
 bun install
 bun run typecheck
-bun test sdk/bun/tests server/tests
+bun test sdk/bun/tests server/tests cli/tests simp-mcp/tests
 ```
 
 For the PostgreSQL server, copy `server/.env.example` to `server/.env`, fill in
@@ -65,6 +66,8 @@ The server binds to `127.0.0.1:3000` by default. Use an HTTPS/WSS reverse proxy
 for a phone outside local development. Set `HOST` explicitly for a LAN listener.
 Run **one gateway process per database**; live sockets and audio pairing are
 process-local. [simp-mcp](simp-mcp/README.md) is the alternative Firestore host.
+Administer either host with the [`simp` CLI](cli/README.md)
+(`bun cli/bin/simp.ts --help`); simp-mcp's MCP tools are the same commands.
 
 Build a configured Android APK:
 

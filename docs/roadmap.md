@@ -107,7 +107,8 @@ simp/
     bun/                      # backend SDK (package renamed to @anytech/simp)
     python/  go/              # future
   server/                     # NEW — reference control plane (WS + REST + FCM), not a hosted service
-  simp-mcp/                   # today's sender-mcp, generalised to all modules
+  simp-mcp/                   # today's sender-mcp, generalised to all modules; MCP tools wrap cli/
+  cli/                        # simp admin CLI over the HTTP API (added after Phase 1)
   tools/                      # cross-stack scripts, incl. the APK build script
   docs/
 ```
@@ -157,6 +158,12 @@ umbrella brand. No new user-facing capability — this is the groundwork.
 - **Voice**: SIP trunk (register to a PBX; inbound rings a DID, outbound via a
   request), a Shizuku call-audio broker, and the device preflight
   (`TELEPHONY_TX`/`RX` check). Raw audio stream API as the second track.
+
+### Admin CLI (between Phases 1 and 2) · done 2026-10-29
+`simp` drives any host through the HTTP API. Its command table is the single
+definition of admin capabilities: simp-mcp registers each command as an MCP
+tool, so later phases add a command once and get both. See
+[`cli/README.md`](../cli/README.md).
 
 ### Phase 2 — Signals & notifications · ~2–3 weeks
 Notification mirroring (`NotificationListenerService`), call-log / SMS-log sync,

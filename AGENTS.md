@@ -25,7 +25,13 @@ Key folders:
   as a Model Context Protocol server. Uses Firestore for storage and
   FCM for messaging, so the only third-party service a user has to run
   is one Firebase project. Reuses `sdk/bun` as a local dependency;
-  the Firestore adapter lives in `simp-mcp/src/firestore/`.
+  the Firestore adapter lives in `simp-mcp/src/firestore/`. Its MCP
+  tools are the `cli/` commands; `SIMP_MCP_GATEWAY_URL` makes it a pure
+  wrapper of an existing gateway.
+- `cli/` — `simp`, the admin CLI over the HTTP API in `spec/openapi.yaml`.
+  `cli/src/commands.ts` is the one command table: the CLI parses argv into
+  it and `simp-mcp` registers every entry as a tool. Add a capability
+  there, never as a hand-written MCP tool.
 - `server/` — reference REST/WebSocket/FCM control plane on PostgreSQL, for
   testing and embedding; not a hosted service.
 - `tools/` — APK branding/features wrapper and read-only ADB preflight.
@@ -60,6 +66,13 @@ does not move.
   `FIREBASE_PRIVATE_KEY`)
 - Typecheck: `bunx tsc --noEmit`
 - Apply schema: `psql "$DATABASE_URL" -f schema.sql`
+
+### CLI (`cli/`)
+
+- Run: `bun cli/bin/simp.ts --help` (env: `SIMP_URL`, `SERVER_SECRET`,
+  optional `DEFAULT_SIM_NUMBER`)
+- Test: `bun test cli/tests` (PGlite reference host, real HTTP)
+- Typecheck: `cd cli && bunx tsc --noEmit`
 
 ### simp-mcp (`simp-mcp/`) (Windows)
 
@@ -102,7 +115,7 @@ does not move.
   doesn't translate these — every MCP tool runs with admin scope; gate
   per-device access at the host layer if you need it.)
 - **simp-mcp / sdk/bun coupling**: `simp-mcp` declares
-  `@anytech/simp` as a workspace dependency. After editing files
+  `@anytech/simp` and `@anytech/simp-cli` as workspace dependencies. After editing files
   under `sdk/bun/`, re-run `bun install` from the repo root if
   `sdk/bun/package.json`'s `exports` map changed.
 - **Server → phone**: signed durable commands over WebSocket or REST; FCM
@@ -113,8 +126,8 @@ does not move.
 - **Webhook delivery**: background loop with exponential backoff
   (30 s → 6 h, max 6 attempts). HMAC-SHA256 signed payloads in
   `X-Anytech-Signature`. Full event spec in `spec/webhooks.md`.
-  Both `sdk/bun/example/server.ts` and `simp-mcp/bin/simp-mcp.ts`
-  start this loop on boot.
+  `sdk/bun/example/server.ts`, `server/src/main.ts` and a hosting
+  `simp-mcp/bin/simp-mcp.ts` start this loop on boot.
 
 ## End-to-end flows (source of truth)
 

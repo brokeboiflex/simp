@@ -68,7 +68,8 @@ applies a synchronous pure callback, persists the object and returns the callbac
 result. Calls on the same key serialize across processes. A callback may be
 retried by an adapter; it must not perform network or device side effects.
 PostgreSQL uses a row lock in `simp_state`; Firestore uses a document transaction
-in `simp_state`. Device keys are `device:<uuid>`; enrollment keys are
+in `simp_state`. Device keys are `device:<uuid>` with the lowercase device ID
+(see data-model.md, `id`); enrollment keys are
 `enrollment:<token-sha256>`. Idempotency keys use
 `idempotency:<deviceId>:<key-sha256>` and preserve the original envelope/expiry
 even after the command history is compacted. A retry never extends its expiry.

@@ -1,11 +1,20 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
+// Shape only, any case (spec/data-model.md, `id`). Lowercase with canonicalId before lookups.
 const UUID_RE =
-  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-export function isUuid(value: string): boolean {
-  return UUID_RE.test(value);
+export function isUuid(value: unknown): value is string {
+  return typeof value === "string" && UUID_RE.test(value);
 }
+
+/** The lowercase form servers key and look up IDs by; non-IDs pass through unchanged. */
+export function canonicalId<T>(value: T): T {
+  return (isUuid(value) ? value.toLowerCase() : value) as T;
+}
+
+/** Highest 1-based SIM slot (spec/schemas/send-sms-input.json). */
+export const MAX_SIM_NUMBER = 8;
 
 /**
  * Drop keys whose value is `undefined`. Keeps `null`, `0`, `""`, `false`.
@@ -39,7 +48,7 @@ export function normalizeRecipients(value: unknown): string[] | null {
 export function parseSimNumber(value: unknown): number | undefined {
   if (value === undefined || value === null) return undefined;
   const parsed = Number(value);
-  if (!Number.isInteger(parsed) || parsed < 1) return undefined;
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > MAX_SIM_NUMBER) return undefined;
   return parsed;
 }
 

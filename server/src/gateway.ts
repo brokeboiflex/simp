@@ -1,6 +1,6 @@
 import type { ServerWebSocket } from "bun";
 import {
-  ControlPlane, createSender, FcmClient, HttpError, object, requireDeviceAccess,
+  canonicalId, ControlPlane, createSender, FcmClient, HttpError, object, requireDeviceAccess,
   requireServer, resolveDeviceByApiKey, toResponse, verifyServerSecret,
   type FcmConfig, type Sender, type StateStore, type Stores, type Scope, type CommandInput, type ResultInput,
 } from "@anytech/simp";
@@ -13,11 +13,13 @@ interface SocketData {
 }
 type Socket = ServerWebSocket<SocketData>;
 const json = (data: unknown, status = 200) => Response.json({ data }, { status });
-// Hashes are storage credentials for command signing, never public Device fields.
+// Stored credentials that responses never carry: the device key hash signs commands,
+// and a webhook signingSecret is write-only (spec/schemas/webhook-subscription.json).
+const privateFields = new Set(["apiKeyHash", "signingSecret"]);
 export function publicData(data: any): any {
   if (Array.isArray(data)) return data.map(publicData);
   if (data && typeof data === "object" && !(data instanceof Date))
-    return Object.fromEntries(Object.entries(data).filter(([k]) => k !== "apiKeyHash").map(([k, v]) => [k, publicData(v)]));
+    return Object.fromEntries(Object.entries(data).filter(([k]) => !privateFields.has(k)).map(([k, v]) => [k, publicData(v)]));
   return data;
 }
 export function createGateway(config: GatewayConfig) {
@@ -93,7 +95,9 @@ export function createGateway(config: GatewayConfig) {
         const url = new URL(req.url);
         // Existing saved base URLs keep working; Retrofit now uses relative routes.
         let path = url.pathname.replace(/^\/api\/v1\/sender(?=\/|$)/, "").replace(/^\/gateway(?=\/|$)/, "");
-        const parts = path.split("/").filter(Boolean); const method = req.method;
+        // IDs match case-insensitively (spec/data-model.md); an audio callId is the phone's own string.
+        const parts = path.split("/").filter(Boolean).map((p, i, all) => i === 3 && all[2] === "audio" ? p : canonicalId(p));
+        const method = req.method;
         if (path === "/health") return json({ ok: true, protocol: 1 });
         if (parts[0] === "enrollments" && parts.length === 1 && method === "POST") {
           requireServer(req, config.serverSecret); const body = await req.json(); object(body);

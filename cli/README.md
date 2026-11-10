@@ -1,0 +1,133 @@
+# simp CLI
+
+`simp` is the admin command line for a SIMP gateway. It calls the gateway's HTTP
+API ([`../spec/openapi.yaml`](../spec/openapi.yaml)) with the server secret, so
+it works against either reference host (`server/`, `simp-mcp/`) or your own host
+built on the SDK.
+
+[simp-mcp](../simp-mcp/README.md) is a wrapper over this CLI. Every command
+here is one MCP tool with the same input schema, handler and JSON output. To add
+a capability, add a command to [`src/commands.ts`](src/commands.ts); it then
+shows up in both the CLI and MCP.
+
+```
+simp sms send ──┐                       ┌─ server/   (PostgreSQL)
+                ├─ commands.ts ─ HTTP ──┤
+MCP send_sms  ──┘                       └─ simp-mcp/ (Firestore) or your own host
+```
+
+## Run
+
+From the repository root, after `bun install`:
+
+```sh
+bun cli/bin/simp.ts --help
+alias simp="bun $PWD/cli/bin/simp.ts"   # optional
+```
+
+Configuration comes from the environment, the same names
+[phone setup](../docs/phone-gateway.md) uses:
+
+| Variable | Meaning |
+| --- | --- |
+| `SIMP_URL` | Gateway API base URL, including any mount prefix. Default `http://127.0.0.1:3000`. `--url` overrides it. |
+| `SERVER_SECRET` | Server secret, sent as `x-server-secret`. Required for everything except `health`. |
+| `DEFAULT_SIM_NUMBER` | SIM slot `sms send` uses when `--sim-number` is omitted. |
+
+Keep the secret in a private env file (`bun --env-file=… cli/bin/simp.ts …`) or
+your shell profile. The CLI has no secret flag, so the secret never lands in
+shell history or the process list.
+
+## Commands
+
+| Command | MCP tool | Route |
+| --- | --- | --- |
+| `health` | `get_health` | `GET /health` |
+| `enroll --scopes sms --scopes voice` | `create_enrollment` | `POST /enrollments` |
+| `devices list` | `list_devices` | `GET /devices` |
+| `devices get <deviceId>` | `get_device` | `GET /devices/:id` |
+| `devices register --fcm-token …` | `register_device` | `POST /devices` |
+| `devices update <deviceId> [--no-enabled]` | `update_device` | `PATCH /devices/:id` |
+| `devices capabilities <deviceId>` | `device_capabilities` | `GET /devices/:id/capabilities` |
+| `devices scopes <deviceId> --scopes …` | `set_device_scopes` | `PATCH /devices/:id/capabilities` |
+| `devices events <deviceId> [--after n]` | `device_events` | `GET /devices/:id/events` |
+| `sms send <deviceId> --recipients … --message …` | `send_sms` | `POST /devices/:id/send-sms` |
+| `sms send-bulk <deviceId> --input file.json` | `send_bulk_sms` | `POST /devices/:id/send-bulk-sms` |
+| `sms receive <deviceId> --sender … --message …` | `receive_sms` | `POST /devices/:id/receive-sms` |
+| `sms status <deviceId> --sms-id … --status …` | `update_sms_status` | `PATCH /devices/:id/sms-status` |
+| `sms list <deviceId> [--type sent]` | `list_messages` | `GET /devices/:id/messages` |
+| `sms received <deviceId>` | `list_received_sms` | `GET /devices/:id/get-received-sms` |
+| `sms get <deviceId> <smsId>` | `get_message` | `GET /devices/:id/sms/:smsId` |
+| `sms batch <deviceId> <batchId>` | `get_sms_batch` | `GET /devices/:id/sms-batch/:batchId` |
+| `voice preflight\|configure\|dial\|answer\|hangup\|dtmf <deviceId> …` | `voice_<type>` | `POST /devices/:id/commands` |
+| `commands get <deviceId> <commandId>` | `command_result` | `GET /devices/:id/commands/:commandId` |
+| `webhooks create\|list\|get\|update` | `create_webhook`, … | `/webhooks` |
+| `webhooks notifications [--event …]` | `list_notifications` | `GET /webhooks/notifications` |
+| `stats` | `get_stats` | `GET /stats` |
+
+`simp <command> --help` (or `simp help <command>`) lists a command's options.
+Options are the API's field names in kebab-case (`simNumber` → `--sim-number`):
+
+- Repeat an option for each list item (`--recipients +48… --recipients +49…`),
+  or pass a JSON array (`--scopes '[]'` revokes every scope). Any other option
+  given twice is an error.
+- Booleans take `--enabled` / `--no-enabled`.
+- Numbers are plain decimals; nested values (`sms send-bulk --messages`) take JSON.
+- `--input <file>` or `--input -` (stdin) reads options from a JSON object whose
+  keys are the API's camelCase field names (`simNumber`, not `sim-number`).
+  Unknown keys are rejected. Options given on the command line take precedence.
+  Use it for SIP passwords and webhook signing secrets.
+
+The voice commands queue signed commands for the phone and print
+`{commandId, status}`. `--idempotency-key` is required: use a fresh key for
+each intended action and reuse it only to retry that same request. `voice dial`
+places a real SIM call. Read the outcome with `simp commands get` and call state
+with `simp devices events`. The command parameters, which can contain SIP
+credentials, are never printed.
+
+Gateway rules the CLI relies on ([`../spec/`](../spec/)):
+
+- IDs are matched case-insensitively, so an uppercase device ID names the same
+  device. A well-formed ID that names nothing is `HTTP 404`.
+- `signingSecret` is write-only: no webhook response returns it, including
+  `webhooks create`. Keep your own copy.
+- `--sim-number` is 1–8, and each `--recipients` value is one number (`,` and
+  `;` are rejected). An invalid send stores no messages. Messages the gateway
+  could not queue are marked `failed` and fire `message.failed`.
+- On `devices update`, `null` clears an info field (`--model null`).
+
+## Output and exit codes
+
+stdout receives the API's `data` as indented JSON, ready for `jq`.
+`devices register` adds a `_warning` field reminding you to save `apiKey`. Errors
+go to stderr. A response without the API's `{data}` envelope (for example a web
+page from a wrong mount prefix) is an error, and redirects are not followed, so
+the secret is only ever sent to the configured URL. A request with no answer
+within 30 s fails with exit 1.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Success |
+| 1 | The gateway rejected the request (`simp: HTTP 403: Device has no voice grant`) or was unreachable |
+| 2 | Usage or configuration error (bad option, URL, `SERVER_SECRET` or `DEFAULT_SIM_NUMBER`), found before any request is sent |
+
+## Examples
+
+```sh
+export SIMP_URL=https://gw.example/ SERVER_SECRET=…   # private values
+simp enroll --scopes sms --scopes voice
+simp devices list | jq -r '.[].id'
+simp sms send "$DEVICE_ID" --recipients +48123456789 --message "Gateway test" --sim-number 1
+simp devices scopes "$DEVICE_ID" --scopes sms --scopes voice
+simp voice configure "$DEVICE_ID" --idempotency-key sip-1 --input sip.json
+simp voice dial "$DEVICE_ID" --number +48123456789 --mode sip --sip-target 1000 --idempotency-key call-001
+```
+
+Replace the example numbers with a recipient who agreed to the test.
+
+## Development
+
+```sh
+bun test cli/tests      # from the repo root; runs the commands against the PGlite reference host
+bunx tsc --noEmit       # from cli/
+```

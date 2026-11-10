@@ -1,0 +1,518 @@
+/**
+ * The command table. The CLI parses argv into these inputs, and simp-mcp
+ * registers every entry as an MCP tool with the same schema and handler, so a
+ * capability added here appears in both. Routes and bodies follow
+ * spec/openapi.yaml. Schemas check shape only; the gateway owns the rules.
+ */
+
+import { z } from "zod/v4";
+import type { Client } from "./client";
+
+export interface Context {
+  client: Client;
+  /** SIM slot `sms send` uses when the caller omits one (DEFAULT_SIM_NUMBER). */
+  defaultSimNumber?: number;
+}
+
+export interface Command<Input extends z.ZodObject = z.ZodObject> {
+  /** CLI words, e.g. `["sms", "send"]` for `simp sms send`. */
+  path: string[];
+  /** MCP tool name. */
+  tool: string;
+  description: string;
+  input: Input;
+  /** Input fields that may also be given as positional arguments, in order. */
+  positional?: Array<keyof z.input<Input> & string>;
+  run(context: Context, input: z.output<Input>): Promise<unknown>;
+}
+
+// Strict: an unknown or misspelled field (sim_number) is an error, not dropped.
+const define = <Input extends z.ZodObject>(command: Command<Input>) =>
+  ({ ...command, input: command.input.strict() }) as unknown as Command;
+
+const route = (...parts: string[]) => parts.map(encodeURIComponent).join("/");
+
+// Any 8-4-4-4-12 hex, any case: the gateway's own check (spec/data-model.md, `id`).
+const deviceId = z.guid().describe("Device id.");
+const scopes = z
+  .array(z.enum(["sms", "voice"]))
+  .describe("Capability scopes: sms, voice.");
+const page = z
+  .number()
+  .int()
+  .min(1)
+  .optional()
+  .describe("Page number, from 1.");
+const limit = z
+  .number()
+  .int()
+  .min(1)
+  .max(200)
+  .optional()
+  .describe("Page size, up to 200.");
+const recipients = z
+  .array(z.string().min(1))
+  .min(1)
+  .describe("Phone numbers in E.164 or local format. Whitespace is stripped.");
+const simNumber = z
+  .number()
+  .int()
+  .min(1)
+  .max(8)
+  .optional()
+  .describe("One-based SIM slot, 1-8.");
+const idempotencyKey = z
+  .string()
+  .min(1)
+  .max(128)
+  .describe(
+    "Reuse only to retry this same action. A new action needs a new key.",
+  );
+// spec/webhooks.md, Events.
+const webhookEvents = z.enum([
+  "message.received",
+  "message.sent",
+  "message.delivered",
+  "message.failed",
+  "message.status",
+]);
+/** Device info fields; `PATCH /devices/:id` also takes null to clear one. */
+function deviceInfo(clearable: boolean) {
+  const text = clearable ? z.string().nullable().optional() : z.string().optional();
+  const int = clearable
+    ? z.number().int().nullable().optional()
+    : z.number().int().optional();
+  return {
+    brand: text,
+    manufacturer: text,
+    model: text,
+    serial: text,
+    buildId: text,
+    os: text,
+    osVersion: text,
+    appVersionName: text,
+    appVersionCode: int,
+    simCardCount: int,
+  };
+}
+
+/** voice.* commands share one route; the result omits params, which can hold SIP credentials. */
+function voice(
+  name: string,
+  description: string,
+  params: z.ZodRawShape,
+  fixed: Record<string, unknown> = {},
+) {
+  return define({
+    path: ["voice", name],
+    tool: `voice_${name}`,
+    description: `${description} Returns the queued command id; read its outcome with command_result (simp commands get).`,
+    positional: ["deviceId"],
+    input: z.object({ deviceId, ...params, idempotencyKey }),
+    async run({ client }, input) {
+      const { deviceId, idempotencyKey, ...rest } = input as Record<
+        string,
+        any
+      >;
+      const command = (await client.request(
+        "POST",
+        route("devices", deviceId, "commands"),
+        {
+          body: {
+            type: `voice.${name}`,
+            params: { ...rest, ...fixed },
+            idempotencyKey,
+          },
+        },
+      )) as { id: string; status: string };
+      return { commandId: command.id, status: command.status };
+    },
+  });
+}
+
+export const commands: Command[] = [
+  define({
+    path: ["health"],
+    tool: "get_health",
+    description:
+      "Check that the gateway is reachable and report its protocol version.",
+    input: z.object({}),
+    run: ({ client }) => client.request("GET", "health"),
+  }),
+  define({
+    path: ["enroll"],
+    tool: "create_enrollment",
+    description:
+      "Create a one-use 15-minute phone enrollment token. Paste it into SIMP on the phone.",
+    input: z.object({ scopes }),
+    run: ({ client }, { scopes }) =>
+      client.request("POST", "enrollments", { body: { scopes } }),
+  }),
+
+  define({
+    path: ["devices", "list"],
+    tool: "list_devices",
+    description: "List all registered devices.",
+    input: z.object({}),
+    run: ({ client }) => client.request("GET", "devices"),
+  }),
+  define({
+    path: ["devices", "get"],
+    tool: "get_device",
+    description: "Fetch a single device by id.",
+    positional: ["deviceId"],
+    input: z.object({ deviceId }),
+    run: ({ client }, { deviceId }) =>
+      client.request("GET", route("devices", deviceId)),
+  }),
+  define({
+    path: ["devices", "register"],
+    tool: "register_device",
+    description:
+      "Register a phone with server credentials and the default sms grant. Phones normally self-register with an enrollment token. Returns a one-time API key the caller must save immediately; the server never returns it again.",
+    input: z.object({
+      enabled: z
+        .boolean()
+        .optional()
+        .describe("Defaults to true. Pause the device by setting false."),
+      fcmToken: z.string().describe("FCM registration token from the phone."),
+      ...deviceInfo(false),
+    }),
+    async run({ client }, body) {
+      const device = (await client.request("POST", "devices", {
+        body,
+      })) as object;
+      return {
+        ...device,
+        _warning: "Save apiKey now. The server cannot return it again.",
+      };
+    },
+  }),
+  define({
+    path: ["devices", "update"],
+    tool: "update_device",
+    description:
+      "Partially update a device. Use it to refresh fcmToken or to toggle enabled; disabling drops the phone's live connection. A null info field (e.g. model) clears it.",
+    positional: ["deviceId"],
+    input: z.object({
+      deviceId,
+      enabled: z.boolean().optional(),
+      fcmToken: z.string().optional(),
+      ...deviceInfo(true),
+    }),
+    run: ({ client }, { deviceId, ...body }) =>
+      client.request("PATCH", route("devices", deviceId), { body }),
+  }),
+  define({
+    path: ["devices", "capabilities"],
+    tool: "device_capabilities",
+    description:
+      "Read phone capabilities, grants, last heartbeat, online state and voice preflight health.",
+    positional: ["deviceId"],
+    input: z.object({ deviceId }),
+    run: ({ client }, { deviceId }) =>
+      client.request("GET", route("devices", deviceId, "capabilities")),
+  }),
+  define({
+    path: ["devices", "scopes"],
+    tool: "set_device_scopes",
+    description:
+      "Grant or revoke a device's SMS/voice capabilities. Android local consent is also required.",
+    positional: ["deviceId"],
+    input: z.object({
+      deviceId,
+      scopes: scopes.describe("Capability scopes: sms, voice. Pass [] to revoke all."),
+    }),
+    run: ({ client }, { deviceId, scopes }) =>
+      client.request("PATCH", route("devices", deviceId, "capabilities"), {
+        body: { scopes },
+      }),
+  }),
+  define({
+    path: ["devices", "events"],
+    tool: "device_events",
+    description:
+      "Read call/health events after a sequence number. Archive them externally for long-term history.",
+    positional: ["deviceId"],
+    input: z.object({
+      deviceId,
+      after: z
+        .number()
+        .int()
+        .nonnegative()
+        .default(0)
+        .describe("Return events with a higher sequence number."),
+    }),
+    run: ({ client }, { deviceId, after }) =>
+      client.request("GET", route("devices", deviceId, "events"), {
+        query: { after },
+      }),
+  }),
+
+  define({
+    path: ["sms", "send"],
+    tool: "send_sms",
+    description:
+      "Send an SMS from the device's SIM. Queues a signed command per recipient; the phone reports carrier status back. Acceptance is not delivery.",
+    positional: ["deviceId"],
+    input: z.object({
+      deviceId,
+      recipients,
+      message: z.string().min(1).describe("SMS body."),
+      simNumber: simNumber.describe(
+        "One-based SIM slot. Defaults to DEFAULT_SIM_NUMBER when set, else the phone's preferred SIM.",
+      ),
+    }),
+    run: ({ client, defaultSimNumber }, { deviceId, ...body }) =>
+      client.request("POST", route("devices", deviceId, "send-sms"), {
+        body: { ...body, simNumber: body.simNumber ?? defaultSimNumber },
+      }),
+  }),
+  define({
+    path: ["sms", "send-bulk"],
+    tool: "send_bulk_sms",
+    description:
+      "Send several messages, each to its own recipients, as one batch.",
+    positional: ["deviceId"],
+    input: z.object({
+      deviceId,
+      messageTemplate: z
+        .string()
+        .describe("Display-only template string for the batch."),
+      messages: z
+        .array(
+          z.object({
+            message: z.string().min(1),
+            recipients,
+            simNumber,
+          }),
+        )
+        .min(1)
+        .describe("JSON array of {message, recipients, simNumber?}."),
+    }),
+    run: ({ client }, { deviceId, ...body }) =>
+      client.request("POST", route("devices", deviceId, "send-bulk-sms"), {
+        body,
+      }),
+  }),
+  define({
+    path: ["sms", "receive"],
+    tool: "receive_sms",
+    description:
+      "Record an inbound SMS as if the phone reported it. Triggers the message.received webhook for every active subscriber.",
+    positional: ["deviceId"],
+    input: z.object({
+      deviceId,
+      sender: z.string().describe("Originating phone number."),
+      message: z.string().describe("SMS body."),
+      receivedAt: z.iso
+        .datetime({ offset: true })
+        .optional()
+        .describe("ISO-8601 timestamp; defaults to now."),
+    }),
+    run: ({ client }, { deviceId, receivedAt, ...body }) =>
+      client.request("POST", route("devices", deviceId, "receive-sms"), {
+        body: {
+          ...body,
+          receivedAtInMillis: receivedAt ? Date.parse(receivedAt) : undefined,
+        },
+      }),
+  }),
+  define({
+    path: ["sms", "status"],
+    tool: "update_sms_status",
+    description:
+      "Update the status of a sent SMS as if the phone reported it. Triggers message.sent, message.delivered, message.failed or message.status webhooks.",
+    positional: ["deviceId"],
+    input: z.object({
+      deviceId,
+      smsId: z.guid(),
+      smsBatchId: z.guid().optional(),
+      status: z.enum(["pending", "sent", "delivered", "failed"]),
+      errorCode: z.string().optional(),
+      errorMessage: z.string().optional(),
+    }),
+    run: ({ client }, { deviceId, ...body }) =>
+      client.request("PATCH", route("devices", deviceId, "sms-status"), {
+        body,
+      }),
+  }),
+  define({
+    path: ["sms", "list"],
+    tool: "list_messages",
+    description:
+      "List SMS messages for a device, newest first. Filter by type to see only sent or only received.",
+    positional: ["deviceId"],
+    input: z.object({
+      deviceId,
+      type: z.enum(["sent", "received", "all"]).optional(),
+      page,
+      limit,
+    }),
+    run: ({ client }, { deviceId, ...query }) =>
+      client.request("GET", route("devices", deviceId, "messages"), { query }),
+  }),
+  define({
+    path: ["sms", "received"],
+    tool: "list_received_sms",
+    description: "List received SMS messages for a device, newest first.",
+    positional: ["deviceId"],
+    input: z.object({ deviceId, page, limit }),
+    run: ({ client }, { deviceId, ...query }) =>
+      client.request("GET", route("devices", deviceId, "get-received-sms"), {
+        query,
+      }),
+  }),
+  define({
+    path: ["sms", "get"],
+    tool: "get_message",
+    description: "Fetch a single SMS by id. Verifies it belongs to the device.",
+    positional: ["deviceId", "smsId"],
+    input: z.object({ deviceId, smsId: z.guid() }),
+    run: ({ client }, { deviceId, smsId }) =>
+      client.request("GET", route("devices", deviceId, "sms", smsId)),
+  }),
+  define({
+    path: ["sms", "batch"],
+    tool: "get_sms_batch",
+    description:
+      "Fetch an SMS batch and all its messages. Use it to check a bulk send.",
+    positional: ["deviceId", "batchId"],
+    input: z.object({ deviceId, batchId: z.guid() }),
+    run: ({ client }, { deviceId, batchId }) =>
+      client.request("GET", route("devices", deviceId, "sms-batch", batchId)),
+  }),
+
+  voice(
+    "preflight",
+    "Queue a voice preflight that checks the phone's call-audio routes.",
+    {},
+  ),
+  voice(
+    "configure",
+    "Queue SIP settings for the phone. TLS/SRTP only. The password goes to the phone and is never returned.",
+    {
+      host: z.string().describe("PBX hostname."),
+      port: z.number().int().optional().describe("SIP TLS port, default 5061."),
+      username: z.string(),
+      password: z.string(),
+      inboundNumber: z
+        .string()
+        .describe("PBX destination that inbound SIM calls ring."),
+      simNumber,
+    },
+  ),
+  voice(
+    "dial",
+    "Queue a real SIM call to an international number. SIP mode then rings sipTarget; raw mode streams PCM over the audio socket.",
+    {
+      number: z.string().describe("International number, e.g. +48123456789."),
+      mode: z.enum(["sip", "raw"]),
+      sipTarget: z
+        .string()
+        .optional()
+        .describe("SIP destination; defaults to the configured inboundNumber."),
+      simNumber,
+    },
+  ),
+  voice(
+    "answer",
+    "Queue a raw-mode answer for a ringing incoming call.",
+    { callId: z.string().describe("callId from a ringing voice.call event.") },
+    { mode: "raw" },
+  ),
+  voice("hangup", "Queue a hangup of the current call.", {
+    callId: z.string().describe("callId of the current call."),
+  }),
+  voice("dtmf", "Queue one DTMF digit on the current call.", {
+    callId: z.string().describe("callId of the current call."),
+    digit: z.string().describe("One of 0-9, *, #, A-D."),
+  }),
+  define({
+    path: ["commands", "get"],
+    tool: "command_result",
+    description:
+      "Read the dispatch outcome of a queued command. Carrier delivery and call end are separate events.",
+    positional: ["deviceId", "commandId"],
+    input: z.object({ deviceId, commandId: z.guid() }),
+    async run({ client }, { deviceId, commandId }) {
+      const { params, ...result } = (await client.request(
+        "GET",
+        route("devices", deviceId, "commands", commandId),
+      )) as Record<string, unknown>;
+      return result;
+    },
+  }),
+
+  define({
+    path: ["webhooks", "create"],
+    tool: "create_webhook",
+    description:
+      "Create a webhook subscription. The gateway POSTs events to deliveryUrl, signed with HMAC-SHA256 using signingSecret. The secret is write-only: keep your own copy, it is never returned.",
+    input: z.object({
+      deliveryUrl: z.url(),
+      signingSecret: z
+        .string()
+        .min(16)
+        .describe("HMAC secret. Treat like a password."),
+      events: z.array(webhookEvents).min(1),
+      isActive: z.boolean().optional(),
+    }),
+    run: ({ client }, body) => client.request("POST", "webhooks", { body }),
+  }),
+  define({
+    path: ["webhooks", "list"],
+    tool: "list_webhooks",
+    description: "List all webhook subscriptions.",
+    input: z.object({}),
+    run: ({ client }) => client.request("GET", "webhooks"),
+  }),
+  define({
+    path: ["webhooks", "get"],
+    tool: "get_webhook",
+    description: "Fetch a single webhook subscription by id.",
+    positional: ["webhookId"],
+    input: z.object({ webhookId: z.guid() }),
+    run: ({ client }, { webhookId }) =>
+      client.request("GET", route("webhooks", webhookId)),
+  }),
+  define({
+    path: ["webhooks", "update"],
+    tool: "update_webhook",
+    description:
+      "Partially update a webhook subscription: toggle isActive, change events, rotate the signing secret or repoint the URL.",
+    positional: ["webhookId"],
+    input: z.object({
+      webhookId: z.guid(),
+      deliveryUrl: z.url().optional(),
+      signingSecret: z.string().min(16).optional(),
+      events: z.array(webhookEvents).min(1).optional(),
+      isActive: z.boolean().optional(),
+    }),
+    run: ({ client }, { webhookId, ...body }) =>
+      client.request("PATCH", route("webhooks", webhookId), { body }),
+  }),
+  define({
+    path: ["webhooks", "notifications"],
+    tool: "list_notifications",
+    description:
+      "List webhook delivery attempts (the queue), newest first. Useful for debugging stuck or failed deliveries.",
+    input: z.object({
+      page,
+      limit,
+      webhookSubscriptionId: z.guid().optional(),
+      event: z.string().optional(),
+    }),
+    run: ({ client }, query) =>
+      client.request("GET", "webhooks/notifications", { query }),
+  }),
+
+  define({
+    path: ["stats"],
+    tool: "get_stats",
+    description:
+      "Aggregate counters across all devices: total sent, total received, total devices.",
+    input: z.object({}),
+    run: ({ client }) => client.request("GET", "stats"),
+  }),
+];

@@ -27,7 +27,8 @@
     "deliveryUrl": { "type": "string", "format": "uri" },
     "signingSecret": {
       "type": "string",
-      "description": "HMAC-SHA256 secret. Keep private."
+      "writeOnly": true,
+      "description": "HMAC-SHA256 secret. Write-only: accepted on create and update, stored to sign deliveries, never returned by the HTTP API."
     },
     "successfulDeliveryCount": { "type": "integer", "minimum": 0 },
     "deliveryFailureCount": { "type": "integer", "minimum": 0 },
