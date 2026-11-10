@@ -27,7 +27,7 @@ import com.google.zxing.integration.android.IntentResult;
 import com.vernu.sms.ApiManager;
 import com.vernu.sms.AppConstants;
 import com.vernu.sms.BuildConfig;
-import com.vernu.sms.TextBeeUtils;
+import com.vernu.sms.SimpUtils;
 import com.vernu.sms.R;
 import com.vernu.sms.dtos.RegisterDeviceInputDTO;
 import com.vernu.sms.dtos.RegisterDeviceResponseDTO;
@@ -124,13 +124,13 @@ public class MainActivity extends AppCompatActivity {
                 boolean gatewayEnabled = SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_GATEWAY_ENABLED_KEY, false);
                 boolean stickyNotificationEnabled = SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_STICKY_NOTIFICATION_ENABLED_KEY, true);
         if (gatewayEnabled && stickyNotificationEnabled) {
-            TextBeeUtils.startStickyNotificationService(mContext);
+            SimpUtils.startStickyNotificationService(mContext);
             Log.d(TAG, "Starting sticky notification service on app start");
         }
 
         refreshRegisterButtonLabel();
 
-        String[] missingPermissions = Arrays.stream(AppConstants.requiredPermissions).filter(permission -> !TextBeeUtils.isPermissionGranted(mContext, permission)).toArray(String[]::new);
+        String[] missingPermissions = Arrays.stream(AppConstants.requiredPermissions).filter(permission -> !SimpUtils.isPermissionGranted(mContext, permission)).toArray(String[]::new);
         if (missingPermissions.length == 0) {
             renderPermissionMessage(true);
             grantSMSPermissionBtn.setEnabled(false);
@@ -143,7 +143,7 @@ public class MainActivity extends AppCompatActivity {
             grantSMSPermissionBtn.setOnClickListener(this::handleRequestPermissions);
         }
 
-//        TextBeeUtils.startStickyNotificationService(mContext);
+//        SimpUtils.startStickyNotificationService(mContext);
 
         copyDeviceIdImgBtn.setOnClickListener(view -> {
             ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
@@ -165,7 +165,7 @@ public class MainActivity extends AppCompatActivity {
 
             RegisterDeviceInputDTO registerDeviceInput = new RegisterDeviceInputDTO();
             registerDeviceInput.setEnabled(isCheked);
-            registerDeviceInput.setSimCardCount(TextBeeUtils.getSimCardCount(mContext));
+            registerDeviceInput.setSimCardCount(SimpUtils.getSimCardCount(mContext));
             registerDeviceInput.setAppVersionCode(BuildConfig.VERSION_CODE);
             registerDeviceInput.setAppVersionName(BuildConfig.VERSION_NAME);
 
@@ -186,10 +186,10 @@ public class MainActivity extends AppCompatActivity {
                     if (enabled) {
                                             // Check if sticky notification is enabled
                                             if (SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_STICKY_NOTIFICATION_ENABLED_KEY, true)) {
-                                                TextBeeUtils.startStickyNotificationService(mContext);
+                                                SimpUtils.startStickyNotificationService(mContext);
                                             }
                     } else {
-                        TextBeeUtils.stopStickyNotificationService(mContext);
+                        SimpUtils.stopStickyNotificationService(mContext);
                     }
                     compoundButton.setEnabled(true);
                     refreshStatusIndicators();
@@ -199,7 +199,7 @@ public class MainActivity extends AppCompatActivity {
                     Snackbar.make(view, "An error occurred :(", Snackbar.LENGTH_LONG).show();
                     Log.e(TAG, "API_ERROR "+ t.getMessage());
                     Log.e(TAG, "API_ERROR "+ t.getLocalizedMessage());
-                    TextBeeUtils.logException(t, "Error updating device");
+                    SimpUtils.logException(t, "Error updating device");
                     compoundButton.setEnabled(true);
                 }
             });
@@ -221,10 +221,10 @@ public class MainActivity extends AppCompatActivity {
             SharedPreferenceHelper.setSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_STICKY_NOTIFICATION_ENABLED_KEY, isChecked);
 
             if (isChecked) {
-                TextBeeUtils.startStickyNotificationService(mContext);
+                SimpUtils.startStickyNotificationService(mContext);
                 Snackbar.make(view, "Background service enabled - app will be more reliable", Snackbar.LENGTH_LONG).show();
             } else {
-                TextBeeUtils.stopStickyNotificationService(mContext);
+                SimpUtils.stopStickyNotificationService(mContext);
                 Snackbar.make(view, "Background service disabled - app may be killed when in background", Snackbar.LENGTH_LONG).show();
             }
         });
@@ -310,7 +310,7 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private boolean hasRequiredPermissions() {
-        return Arrays.stream(AppConstants.requiredPermissions).allMatch(permission -> TextBeeUtils.isPermissionGranted(mContext, permission));
+        return Arrays.stream(AppConstants.requiredPermissions).allMatch(permission -> SimpUtils.isPermissionGranted(mContext, permission));
     }
 
     private boolean isDeviceRegistered() {
@@ -339,7 +339,7 @@ public class MainActivity extends AppCompatActivity {
             defaultSimSlotRadioGroup.addView(defaultSimSlotRadioBtn);
 
             // Create radio buttons for each SIM with proper styling
-            TextBeeUtils.getAvailableSimSlots(mContext).forEach(subscriptionInfo -> {
+            SimpUtils.getAvailableSimSlots(mContext).forEach(subscriptionInfo -> {
                 String simInfo = "SIM " + (subscriptionInfo.getSimSlotIndex() + 1) + " (" + subscriptionInfo.getDisplayName() + ")";
                 RadioButton radioButton = new RadioButton(mContext);
                 radioButton.setText(simInfo);
@@ -418,7 +418,7 @@ public class MainActivity extends AppCompatActivity {
         if (requestCode != PERMISSION_REQUEST_CODE) {
             return;
         }
-        boolean allPermissionsGranted = Arrays.stream(permissions).allMatch(permission -> TextBeeUtils.isPermissionGranted(mContext, permission));
+        boolean allPermissionsGranted = Arrays.stream(permissions).allMatch(permission -> SimpUtils.isPermissionGranted(mContext, permission));
         if (allPermissionsGranted) {
             Snackbar.make(findViewById(R.id.grantSMSPermissionBtn), "All Permissions Granted", Snackbar.LENGTH_SHORT).show();
             renderPermissionMessage(true);
@@ -461,7 +461,7 @@ public class MainActivity extends AppCompatActivity {
                     RegisterDeviceInputDTO registerDeviceInput = new RegisterDeviceInputDTO();
                     registerDeviceInput.setEnabled(true);
                     registerDeviceInput.setFcmToken(token);
-                    registerDeviceInput.setSimCardCount(TextBeeUtils.getSimCardCount(mContext));
+                    registerDeviceInput.setSimCardCount(SimpUtils.getSimCardCount(mContext));
                     registerDeviceInput.setBrand(Build.BRAND);
                     registerDeviceInput.setManufacturer(Build.MANUFACTURER);
                     registerDeviceInput.setModel(Build.MODEL);
@@ -510,7 +510,7 @@ public class MainActivity extends AppCompatActivity {
                                 Snackbar.make(view, "An error occurred :(", Snackbar.LENGTH_LONG).show();
                                 Log.e(TAG, "API_ERROR "+ t.getMessage());
                                 Log.e(TAG, "API_ERROR "+ t.getLocalizedMessage());
-                                TextBeeUtils.logException(t, "Error registering device");
+                                SimpUtils.logException(t, "Error registering device");
                                 registerDeviceBtn.setEnabled(true);
                                 refreshRegisterButtonLabel();
                             }
@@ -559,7 +559,7 @@ public class MainActivity extends AppCompatActivity {
                             Snackbar.make(view, "An error occurred :(", Snackbar.LENGTH_LONG).show();
                             Log.e(TAG, "API_ERROR "+ t.getMessage());
                             Log.e(TAG, "API_ERROR "+ t.getLocalizedMessage());
-                            TextBeeUtils.logException(t, "Error registering device");
+                            SimpUtils.logException(t, "Error registering device");
                             registerDeviceBtn.setEnabled(true);
                             refreshRegisterButtonLabel();
                         }
@@ -591,7 +591,7 @@ public class MainActivity extends AppCompatActivity {
                     RegisterDeviceInputDTO updateDeviceInput = new RegisterDeviceInputDTO();
                     updateDeviceInput.setEnabled(true);
                     updateDeviceInput.setFcmToken(token);
-                    updateDeviceInput.setSimCardCount(TextBeeUtils.getSimCardCount(mContext));
+                    updateDeviceInput.setSimCardCount(SimpUtils.getSimCardCount(mContext));
                     updateDeviceInput.setBrand(Build.BRAND);
                     updateDeviceInput.setManufacturer(Build.MANUFACTURER);
                     updateDeviceInput.setModel(Build.MODEL);
@@ -635,7 +635,7 @@ public class MainActivity extends AppCompatActivity {
                             Snackbar.make(view, "An error occurred :(", Snackbar.LENGTH_LONG).show();
                             Log.e(TAG, "API_ERROR "+ t.getMessage());
                             Log.e(TAG, "API_ERROR "+ t.getLocalizedMessage());
-                            TextBeeUtils.logException(t, "Error updating device");
+                            SimpUtils.logException(t, "Error updating device");
                             registerDeviceBtn.setEnabled(true);
                             refreshRegisterButtonLabel();
                         }
@@ -644,12 +644,12 @@ public class MainActivity extends AppCompatActivity {
     }
 
     private void handleRequestPermissions(View view) {
-        boolean allPermissionsGranted = Arrays.stream(AppConstants.requiredPermissions).allMatch(permission -> TextBeeUtils.isPermissionGranted(mContext, permission));
+        boolean allPermissionsGranted = Arrays.stream(AppConstants.requiredPermissions).allMatch(permission -> SimpUtils.isPermissionGranted(mContext, permission));
         if (allPermissionsGranted) {
             Snackbar.make(view, "Already got permissions", Snackbar.LENGTH_SHORT).show();
             return;
         }
-        String[] permissionsToRequest = Arrays.stream(AppConstants.requiredPermissions).filter(permission -> !TextBeeUtils.isPermissionGranted(mContext, permission)).toArray(String[]::new);
+        String[] permissionsToRequest = Arrays.stream(AppConstants.requiredPermissions).filter(permission -> !SimpUtils.isPermissionGranted(mContext, permission)).toArray(String[]::new);
         Snackbar.make(view, "Please Grant Required Permissions to continue", Snackbar.LENGTH_SHORT).show();
         ActivityCompat.requestPermissions(this, permissionsToRequest, PERMISSION_REQUEST_CODE);
     }

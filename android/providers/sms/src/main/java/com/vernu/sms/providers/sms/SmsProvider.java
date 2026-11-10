@@ -8,7 +8,7 @@ import androidx.core.app.NotificationCompat;
 import android.telephony.SubscriptionInfo;
 import com.google.gson.*;
 import com.vernu.sms.AppConstants;
-import com.vernu.sms.TextBeeUtils;
+import com.vernu.sms.SimpUtils;
 import com.vernu.sms.core.*;
 import com.vernu.sms.helpers.SMSHelper;
 import com.vernu.sms.helpers.SharedPreferenceHelper;
@@ -19,7 +19,7 @@ public final class SmsProvider implements CapabilityProvider {
     @Override public String name() { return "sms"; }
     @Override public void start(Context context, GatewayRuntime host) { this.context = context; }
     @Override public JsonObject health() {
-        JsonObject result = new JsonObject(); result.addProperty("permission", context != null && TextBeeUtils.isPermissionGranted(context, android.Manifest.permission.SEND_SMS)); return result;
+        JsonObject result = new JsonObject(); result.addProperty("permission", context != null && SimpUtils.isPermissionGranted(context, android.Manifest.permission.SEND_SMS)); return result;
     }
     @Override public JsonObject execute(String type, JsonObject params) {
         if (!"sms.send".equals(type)) throw new IllegalArgumentException("Unknown SMS command");
@@ -44,7 +44,7 @@ public final class SmsProvider implements CapabilityProvider {
         int subscription = SharedPreferenceHelper.getSharedPreferenceInt(context, AppConstants.SHARED_PREFS_PREFERRED_SIM_KEY, -1);
         if (sms.getSimNumber() != null) {
             subscription = -1;
-            for (SubscriptionInfo sim : TextBeeUtils.getAvailableSimSlots(context)) if (sim.getSimSlotIndex() == sms.getSimNumber() - 1) subscription = sim.getSubscriptionId();
+            for (SubscriptionInfo sim : SimpUtils.getAvailableSimSlots(context)) if (sim.getSimSlotIndex() == sms.getSimNumber() - 1) subscription = sim.getSubscriptionId();
             if (subscription == -1) { SMSHelper.reportError(context, sms.getSmsId(), sms.getSmsBatchId(), "SIM_NOT_AVAILABLE", "Requested SIM is unavailable"); throw new IllegalStateException("Requested SIM is unavailable"); }
         }
         int submitted = 0;

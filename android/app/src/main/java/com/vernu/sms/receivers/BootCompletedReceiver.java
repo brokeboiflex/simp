@@ -11,7 +11,7 @@ import com.google.firebase.messaging.FirebaseMessaging;
 import com.vernu.sms.ApiManager;
 import com.vernu.sms.AppConstants;
 import com.vernu.sms.BuildConfig;
-import com.vernu.sms.TextBeeUtils;
+import com.vernu.sms.SimpUtils;
 import com.vernu.sms.dtos.RegisterDeviceInputDTO;
 import com.vernu.sms.dtos.RegisterDeviceResponseDTO;
 import com.vernu.sms.helpers.SharedPreferenceHelper;
@@ -35,7 +35,7 @@ public class BootCompletedReceiver extends BroadcastReceiver {
 
             if(stickyNotificationEnabled){
                 Log.i(TAG, "Device booted, starting sticky notification service");
-                TextBeeUtils.startStickyNotificationService(context);
+                SimpUtils.startStickyNotificationService(context);
             }
 
             // Report device info to server if device is registered

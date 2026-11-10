@@ -8,7 +8,7 @@ import com.vernu.sms.helpers.SharedPreferenceHelper;
 import com.vernu.sms.dtos.RegisterDeviceInputDTO;
 import com.vernu.sms.dtos.RegisterDeviceResponseDTO;
 import com.vernu.sms.core.GatewayRuntime;
-import com.vernu.sms.TextBeeUtils;
+import com.vernu.sms.SimpUtils;
 import retrofit2.Call;
 import retrofit2.Callback;
 import retrofit2.Response;
@@ -25,7 +25,7 @@ public class FCMService extends FirebaseMessagingService {
         }
     }
     private void keepAlive() {
-        try { TextBeeUtils.startStickyNotificationService(this); }
+        try { SimpUtils.startStickyNotificationService(this); }
         catch (IllegalStateException error) { Log.w(TAG, "Android deferred foreground startup; attempting pending delivery"); }
     }
     @Override
