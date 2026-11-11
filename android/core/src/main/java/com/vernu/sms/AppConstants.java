@@ -13,7 +13,7 @@ public class AppConstants {
     public static final String DEFAULT_API_BASE_URL = com.vernu.sms.core.BuildConfig.DEFAULT_SERVER_URL;
 
     public static final String[] requiredPermissions = com.vernu.sms.core.BuildConfig.SMS_ENABLED
-            ? new String[]{Manifest.permission.SEND_SMS, Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS, Manifest.permission.READ_PHONE_STATE}
+            ? new String[]{Manifest.permission.SEND_SMS, Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS, Manifest.permission.RECEIVE_MMS, Manifest.permission.READ_PHONE_STATE}
             : new String[]{Manifest.permission.READ_PHONE_STATE};
 
     public static final String SHARED_PREFS_DEVICE_ID_KEY = "DEVICE_ID";

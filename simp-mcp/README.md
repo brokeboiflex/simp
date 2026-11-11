@@ -206,6 +206,7 @@ route table.
 | `list_received_sms` | `GET /devices/:id/get-received-sms` |
 | `get_message` | `GET /devices/:id/sms/:smsId` |
 | `get_sms_batch` | `GET /devices/:id/sms-batch/:batchId` |
+| `get_media` | `GET /devices/:id/media/:mediaId` (MMS attachment; `out` writes it to a file) |
 | `create_webhook` | `POST /webhooks` |
 | `list_webhooks` | `GET /webhooks` |
 | `get_webhook` | `GET /webhooks/:id` |
@@ -255,6 +256,8 @@ Collection layout:
 devices/{deviceId}
 sms_batches/{batchId}
 sms/{smsId}
+sms_media/{mediaId}                  # MMS attachment metadata
+sms_media/{mediaId}/chunks/{n}       # its bytes, up to 512 KiB per document
 webhook_subscriptions/{subscriptionId}
 webhook_notifications/{notificationId}
 simp_state/{transactionKey}

@@ -46,6 +46,8 @@ create table if not exists sms (
   device_id uuid not null references devices(id) on delete cascade,
   sms_batch_id uuid references sms_batches(id) on delete set null,
   message text,
+  subject text,
+  attachments jsonb,
   type text not null,
   sender text,
   recipient text,
@@ -64,6 +66,23 @@ create table if not exists sms (
 
 create index if not exists sms_device_type_created_idx
   on sms (device_id, type, created_at desc);
+
+-- MMS. Re-applying this file upgrades a database created before MMS.
+alter table sms add column if not exists subject text;
+alter table sms add column if not exists attachments jsonb;
+
+-- One stored MMS attachment; written once, never updated.
+create table if not exists sms_media (
+  id uuid primary key default gen_random_uuid(),
+  device_id uuid not null references devices(id) on delete cascade,
+  content_type text not null,
+  name text,
+  size integer not null,
+  data bytea not null,
+  created_at timestamptz not null default now()
+);
+
+create index if not exists sms_media_device_id_idx on sms_media (device_id);
 
 create table if not exists webhook_subscriptions (
   id uuid primary key default gen_random_uuid(),

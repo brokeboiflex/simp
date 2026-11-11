@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://anytech.dev/schemas/media.json",
+  "title": "Media",
+  "description": "One stored MMS attachment with its bytes. Returned by `GET /devices/{deviceId}/media/{mediaId}`.",
+  "type": "object",
+  "required": ["id", "deviceId", "contentType", "name", "size", "data", "createdAt"],
+  "properties": {
+    "id": { "type": "string", "format": "uuid" },
+    "deviceId": { "type": "string", "format": "uuid" },
+    "contentType": { "type": "string" },
+    "name": { "type": ["string", "null"] },
+    "size": { "type": "integer", "minimum": 1 },
+    "data": { "type": "string", "contentEncoding": "base64", "description": "Standard base64 of the bytes." },
+    "createdAt": { "type": "string", "format": "date-time" }
+  }
+}

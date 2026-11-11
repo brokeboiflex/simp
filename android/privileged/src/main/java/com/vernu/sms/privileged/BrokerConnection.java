@@ -32,6 +32,8 @@ public final class BrokerConnection implements ServiceConnection {
     public BrokerConnection(Context context, Runnable changed) { this.context = context; this.changed = changed; }
     public IAudioBroker get() { return broker; }
     public String getStatus() { return error != null ? error : "Connecting privileged audio broker"; }
+    /** True after a startup attempt failed, until a later attempt succeeds. */
+    public boolean failed() { return error != null; }
     public void bind() {
         if (binding || broker != null || SystemClock.elapsedRealtime() < retryAfter || !Shizuku.pingBinder() || Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) return;
         args = new Shizuku.UserServiceArgs(new ComponentName(context.getPackageName(), AudioBroker.class.getName())).daemon(false).processNameSuffix("simp_audio").debuggable(false).version(4);

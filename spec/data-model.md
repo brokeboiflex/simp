@@ -99,7 +99,8 @@ Invariants:
 
 ## Sms
 
-A single message, sent or received.
+A single message, sent or received. A message whose `attachments` has at
+least one item is an MMS; see [MMS](#mms).
 
 ```jsonc
 {
@@ -107,6 +108,8 @@ A single message, sent or received.
   "deviceId":      "uuid",
   "smsBatchId":    "uuid | null",            // null for RECEIVED messages
   "message":       "string | null",
+  "subject":       "string | null",          // MMS subject
+  "attachments":   "MmsAttachment[] | null", // null or [] for SMS
   "type":          "SENT | RECEIVED",
   "sender":        "string | null",          // populated for RECEIVED
   "recipient":     "string | null",          // populated for SENT
@@ -144,10 +147,39 @@ pending ──► sent ──► delivered
 | `delivered` | phone | `PATCH /devices/:id/sms-status` with `status: "delivered"`. |
 | `failed` | phone | `PATCH /devices/:id/sms-status` with `status: "failed"`. Also set by the backend if FCM dispatch itself fails. |
 
+An MMS follows the same lifecycle but never reaches `delivered`: the
+phone reports `sent` once the carrier's MMS center accepts it.
+
 ### Sms.status lifecycle (RECEIVED)
 
 Single value: `received`. Set by the backend on
 `POST /devices/:id/receive-sms`. Never transitions.
+
+## MMS
+
+`send-sms` with `attachments` sends one MMS per recipient; every recipient's
+`Sms` row lists the same stored attachments. Group MMS is not supported, and
+`send-bulk-sms` sends SMS only. Inline attachments are limited to 20 items
+and 5 MiB of decoded bytes per request; the phone also enforces its
+carrier's limit. An inbound MMS arrives through `receive-sms` with its
+non-text parts in `attachments` and its text parts joined in `message`.
+
+### MmsAttachment
+
+```jsonc
+{
+  "id":           "uuid",            // media ID
+  "contentType":  "image/jpeg",      // lowercase, no parameters
+  "name":         "string | null",
+  "size":         12345              // bytes, at least 1
+}
+```
+
+### Media
+
+The stored bytes of one attachment, owned by one device. Media is written
+once and never changes. `GET /devices/{deviceId}/media/{mediaId}` returns
+the `MmsAttachment` fields plus `deviceId`, `createdAt` and base64 `data`.
 
 ## WebhookSubscription
 

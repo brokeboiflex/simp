@@ -2,6 +2,7 @@ import { createHmac, randomBytes } from "node:crypto";
 import type { DeviceStore } from "../abstractions";
 import { badRequest, forbidden, HttpError, notFound } from "../errors";
 import { canonicalId, hashApiKey, isUuid, MAX_SIM_NUMBER } from "../utils";
+import { isAttachmentMetadata, MAX_MMS_ATTACHMENTS, MAX_MMS_SUBJECT } from "../mms";
 
 /** Derived from spec/core/transport.md. Mutators must be synchronous and pure. */
 export interface StateStore {
@@ -34,13 +35,14 @@ export function scopes(value: unknown): Scope[] {
   if (new Set(value).size !== value.length) throw badRequest("scopes must not repeat a scope");
   return [...value];
 }
-const types = new Set(["sms.send", "voice.preflight", "voice.configure", "voice.dial", "voice.answer", "voice.hangup", "voice.dtmf"]);
+const types = new Set(["sms.send", "mms.send", "voice.preflight", "voice.configure", "voice.dial", "voice.answer", "voice.hangup", "voice.dtmf"]);
 export function validateCommand(input: CommandInput): Scope {
   object(input); object(input.params);
   if (!types.has(input.type)) throw badRequest("Unknown command type");
   if (typeof input.idempotencyKey !== "string" || !input.idempotencyKey.length || input.idempotencyKey.length > 128)
     throw badRequest("idempotencyKey is required (1-128 characters)");
-  const scope = input.type.split(".")[0] as Scope;
+  // mms.send runs under the sms scope (spec/modules/sms/README.md, MMS).
+  const scope: Scope = input.type.startsWith("voice.") ? "voice" : "sms";
   if (input.ttlMs !== undefined && (!Number.isInteger(input.ttlMs) || input.ttlMs < 1000 || input.ttlMs > (scope === "voice" ? 300000 : 86400000)))
     throw badRequest("Invalid command TTL");
   const p = input.params;
@@ -66,6 +68,14 @@ export function validateCommand(input: CommandInput): Scope {
   if (input.type === "sms.send") {
     if (!isUuid(p.smsId) || !isUuid(p.smsBatchId) || typeof p.message !== "string" || !p.message ||
         !Array.isArray(p.recipients) || p.recipients.length !== 1 || typeof p.recipients[0] !== "string") throw badRequest("Invalid SMS command");
+  }
+  // sms.send params plus subject and attachment metadata; the text may be empty.
+  if (input.type === "mms.send") {
+    if (!isUuid(p.smsId) || !isUuid(p.smsBatchId) || typeof p.message !== "string" ||
+        !Array.isArray(p.recipients) || p.recipients.length !== 1 || typeof p.recipients[0] !== "string" ||
+        (p.subject !== undefined && (typeof p.subject !== "string" || !p.subject || [...p.subject].length > MAX_MMS_SUBJECT)) ||
+        !Array.isArray(p.attachments) || !p.attachments.length || p.attachments.length > MAX_MMS_ATTACHMENTS ||
+        !p.attachments.every(isAttachmentMetadata)) throw badRequest("Invalid MMS command");
   }
   if (JSON.stringify(input).length > 32768) throw badRequest("Command too large");
   return scope;

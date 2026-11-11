@@ -5,8 +5,8 @@
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { initializeApp, deleteApp } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
-import { ControlPlane } from "@anytech/simp";
-import { createGateway } from "@anytech/simp-server";
+import { ControlPlane, MAX_MMS_BYTES } from "@anytech/simp";
+import { createGateway, MAX_REQUEST_BODY_BYTES } from "@anytech/simp-server";
 import { createStores } from "../src/firestore";
 import { createStateStore } from "../src/firestore/state-store";
 import { devicesFixture } from "../../sdk/bun/tests/fixtures";
@@ -216,4 +216,96 @@ test.skipIf(!emulator)(
     }
   },
   30000,
+);
+
+// spec/storage-contract.md, media: 5 MiB split across documents under Firestore's 1 MiB limit.
+test.skipIf(!emulator)(
+  "MMS media round-trips through chunked Firestore documents",
+  async () => {
+    const stores = createStores(db!);
+    const gateway = createGateway({
+      stores,
+      state: createStateStore(db!),
+      serverSecret: "test-server",
+      fcm: { projectId: "test", clientEmail: "test", privateKey: "test" },
+    });
+    gateway.control.onQueued = async () => {};
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      maxRequestBodySize: MAX_REQUEST_BODY_BYTES,
+      fetch: gateway.fetch,
+      websocket: gateway.websocket,
+    });
+    const request = (path: string, method = "GET", body?: unknown, key?: string) =>
+      fetch(new URL(path, server.url), {
+        method,
+        headers: {
+          "Content-Type": "application/json",
+          ...(key ? { "x-api-key": key } : { "x-server-secret": "test-server" }),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    try {
+      const device = (
+        (await (
+          await request("/devices", "POST", { enabled: true, fcmToken: "fake" })
+        ).json()) as any
+      ).data;
+      const big = Buffer.from(
+        Uint8Array.from({ length: MAX_MMS_BYTES }, (_, i) => (i * 13 + (i >> 9)) & 0xff),
+      );
+      const sent = await request(`/devices/${device.id}/send-sms`, "POST", {
+        recipients: ["+48123456789"],
+        subject: "Big",
+        attachments: [{ contentType: "video/mp4", name: "clip.mp4", data: big.toString("base64") }],
+      });
+      expect(sent.status).toBe(200);
+      const smsId = ((await sent.json()) as any).data.smsIds[0];
+      const sms = await stores.sms.getById(smsId);
+      expect(sms?.subject).toBe("Big");
+      const [attachment] = sms!.attachments!;
+      expect(attachment).toEqual({
+        id: expect.any(String),
+        contentType: "video/mp4",
+        name: "clip.mp4",
+        size: MAX_MMS_BYTES,
+      });
+      const chunks = await db!
+        .collection("sms_media")
+        .doc(attachment!.id)
+        .collection("chunks")
+        .get();
+      expect(chunks.size).toBe(10);
+      const media: any = (
+        (await (
+          await request(`/devices/${device.id}/media/${attachment!.id}`, "GET", undefined, device.apiKey)
+        ).json()) as any
+      ).data;
+      expect(media.size).toBe(MAX_MMS_BYTES);
+      expect(Buffer.from(media.data, "base64").equals(big)).toBe(true);
+
+      const received = await request(
+        `/devices/${device.id}/receive-sms`,
+        "POST",
+        {
+          sender: "+48123456789",
+          subject: "Hi",
+          attachments: [{ contentType: "image/png", data: "AAEC" }],
+        },
+        device.apiKey,
+      );
+      expect(received.status).toBe(200);
+      const row = ((await received.json()) as any).data;
+      expect(row.subject).toBe("Hi");
+      const small = await stores.sms.getMedia(row.attachments[0].id);
+      expect(small).toMatchObject({ deviceId: device.id, contentType: "image/png", name: null, size: 3 });
+      expect(Buffer.from(small!.data).equals(Buffer.from([0, 1, 2]))).toBe(true);
+      expect(await stores.sms.getMedia(crypto.randomUUID())).toBeNull();
+    } finally {
+      gateway.stop();
+      await server.stop(true);
+    }
+  },
+  60000,
 );

@@ -219,7 +219,9 @@ paths:
       description: |
         Persists a batch + one `Sms` row per recipient, then dispatches an
         FCM data message to the device. Sending requires the device to be
-        `enabled` and to have a non-null `fcmToken`.
+        `enabled` and to have a non-null `fcmToken`. With `attachments`, each
+        recipient gets one MMS; the attachments are stored once and each `Sms`
+        lists them. MMS requires a host with the command transport.
       security:
         - ServerSecret: []
         - DeviceApiKey: []
@@ -409,6 +411,34 @@ paths:
             application/json:
               schema:
                 $ref: "./schemas/sms.json"
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "404": { $ref: "#/components/responses/NotFound" }
+
+  /devices/{deviceId}/media/{mediaId}:
+    parameters:
+      - $ref: "#/components/parameters/DeviceId"
+      - in: path
+        name: mediaId
+        required: true
+        schema: { type: string, format: uuid }
+    get:
+      tags: [SMS]
+      summary: Get one MMS attachment with its bytes
+      description: |
+        Returns the stored attachment as base64. The phone fetches the
+        attachments of an `mms.send` command here with its device key.
+      security:
+        - ServerSecret: []
+        - DeviceApiKey: []
+      responses:
+        "200":
+          description: The attachment.
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/media.json"
+        "400": { $ref: "#/components/responses/BadRequest" }
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }

@@ -9,6 +9,13 @@ public class CommandVerifierTest {
         JsonObject f = fixture();
         assertEquals("voice.preflight", CommandVerifier.verify(f.getAsJsonObject("delivery"), f.get("deviceId").getAsString(), f.get("apiKey").getAsString()).get("type").getAsString());
     }
+    @Test public void scopeFollowsTheCommandFamily() {
+        assertEquals("sms", CommandVerifier.scopeOf("sms.send"));
+        assertEquals("sms", CommandVerifier.scopeOf("mms.send"));
+        assertEquals("voice", CommandVerifier.scopeOf("voice.dial"));
+        assertNull(CommandVerifier.scopeOf("smsx.send"));
+        assertNull(CommandVerifier.scopeOf("send"));
+    }
     @Test public void rejectsWrongOwningKey() {
         JsonObject f = fixture();
         assertThrows(SecurityException.class, () -> CommandVerifier.verify(f.getAsJsonObject("delivery"), f.get("deviceId").getAsString(), "other-key"));

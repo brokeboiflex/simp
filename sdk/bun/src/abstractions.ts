@@ -24,6 +24,8 @@
 
 import type {
   Device,
+  Media,
+  MmsAttachment,
   Paginated,
   Sms,
   SmsBatch,
@@ -82,6 +84,9 @@ export interface NewSms {
   deviceId: string;
   smsBatchId?: string | null;
   message: string | null;
+  subject?: string | null;
+  /** As returned by `saveMedia`. */
+  attachments?: MmsAttachment[] | null;
   type: Sms["type"];
   recipient?: string | null;
   sender?: string | null;
@@ -90,6 +95,21 @@ export interface NewSms {
   receivedAt?: Date | null;
   requestedAt?: Date | null;
 }
+
+export interface NewMedia {
+  deviceId: string;
+  /** Lowercase. */
+  contentType: string;
+  name: string | null;
+  /** At least one byte. */
+  data: Uint8Array;
+}
+
+/**
+ * The storage contract's `Media`: the wire `Media` with raw bytes in `data`
+ * instead of base64.
+ */
+export type StoredMedia = Omit<Media, "data"> & { data: Uint8Array };
 
 export interface SmsUpdate {
   status?: string;
@@ -178,6 +198,12 @@ export interface SmsStore {
     opts?: ListSmsOptions,
   ): Promise<Paginated<Sms>>;
   listForBatch(batchId: string): Promise<Sms[]>;
+
+  // media
+  /** Storage assigns `id` and `createdAt` and sets `size` to the byte length. */
+  saveMedia(input: NewMedia): Promise<MmsAttachment>;
+  /** Callers check `deviceId` before returning it. */
+  getMedia(id: string): Promise<StoredMedia | null>;
 }
 
 /** Owns webhook subscriptions and the per-event delivery queue. */

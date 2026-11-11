@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://anytech.dev/schemas/send-sms-input.json",
   "title": "SendSmsInput",
-  "description": "Body of `POST /devices/:id/send-sms`. The SDK accepts either `message` (canonical) or `smsBody` (legacy alias). At least one must be present and non-empty; the SDK enforces this and rejects empty sends.",
+  "description": "Body of `POST /devices/:id/send-sms`. The SDK accepts either `message` (canonical) or `smsBody` (legacy alias). A message without attachments must be non-empty; the SDK rejects empty sends. With `attachments` it is sent as one MMS per recipient, and the text may be empty.",
   "type": "object",
   "properties": {
     "message": { "type": "string" },
@@ -20,6 +20,19 @@
       "minimum": 1,
       "maximum": 8,
       "description": "1-based SIM slot index. The server rejects an out-of-range slot before storing any message."
+    },
+    "subject": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256,
+      "description": "MMS subject. Only valid with `attachments`."
+    },
+    "attachments": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "items": { "$ref": "./mms-attachment-input.json" },
+      "description": "Sends an MMS. At most 20 items and 5 MiB of decoded bytes in total; the phone also enforces its carrier's smaller limit. Requires a host with the SIMP command transport."
     },
     "smsBody": { "type": "string" },
     "receivers": {

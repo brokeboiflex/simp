@@ -337,6 +337,54 @@ Incoming call 1 shows the same caller behaviour at the same point (about 17
 seconds, during the start of the echo), which makes a hang-up by the person
 likely but does not prove it for call nine.
 
+### Shizuku setup alert, 2026-11-10
+
+When voice is enabled and has waited 60 seconds on Shizuku, SIMP shows a card on
+its main screen and a high-priority notification that names the missing step and
+opens Shizuku (or its download page, or SIMP's voice setup). Tested on the same
+Android 14 phone with the dev APK and official Shizuku 13.5.4:
+
+| Check | Result |
+| --- | --- |
+| Shizuku killed while idle | Notification "Voice is off: start Shizuku" appeared 74 s later on the lock screen; the main screen showed the card and "Attention". Its button opened Shizuku |
+| Reboot | Boot completed 23:32:29; the notification appeared at 23:34:01, without SIMP being opened |
+| Shizuku restarted over ADB | The alert cleared 6 s later in both runs, once the audio broker restarted and passed preflight |
+
+Missing Shizuku, 2026-11-11: Shizuku disabled and its server stopped. "Voice
+needs Shizuku" appeared 70 s later; its button opened the Shizuku download page.
+After re-enabling and starting Shizuku the alert cleared in 6 s. The outdated,
+unauthorized and failed-broker alerts share this code but were not triggered on
+hardware: they need an old Shizuku, a revoked authorization or a vendor startup
+failure.
+
+### MMS, 2026-11-11
+
+Local reference gateway on PostgreSQL, the same Android 14 phone over USB, SIM 2
+(T-Mobile.pl prepaid), Google Messages as the default SMS app, Wi-Fi and mobile
+data on. One authorized MMS from the gateway SIM to its own number, sent with
+`simp sms send --attach` (12,776-byte JPEG, text and subject):
+
+| Check | Result |
+| --- | --- |
+| First attempt | Defect: the phone rejected the signed `mms.send` command as "Wrong command scope", because it required the type to start with its scope name. The phone now maps `sms.*` and `mms.*` to `sms` and `voice.*` to `voice`, as [transport](../spec/core/transport.md) now states; a JVM test covers the mapping |
+| Send | After reinstalling, the phone ran the queued command (still within its 24 h expiry). Android's MMS service brought up the carrier's MMS APN alongside Wi-Fi, the MMS center accepted the PDU 1 s later, and the server recorded `sent` |
+| Receive | The WAP push arrived; Google Messages downloaded the MMS 3.5 s after the send. SIMP forwarded it 14 s later, after its first 15-second scan: sender, text, subject and one `image/jpeg` attachment named `simp-mms-test.jpg` |
+| Round trip | The attachment fetched with `simp sms media --out` has the same SHA-256 as the original file. One SENT and one RECEIVED row were stored, with no duplicate |
+
+Second session, same setup. The carrier's MMS limit is 307,200 bytes:
+
+| Check | Result |
+| --- | --- |
+| Too large, cannot shrink | 400 KiB of random bytes as `audio/mpeg`: `failed` with `MMS_TOO_LARGE` (410,184 against 307,200 bytes). Android's MMS service was never called |
+| Mobile data off | `svc data disable` (data confirmed off; only the IMS network up). The MMS was still sent and received: this phone and carrier allow MMS with mobile data off, so `MMS_ERROR_DATA_DISABLED` and its alert cannot occur here. The mapping is covered by `MmsSentReceiverTest` |
+| No network | Airplane mode: Android's MMS service failed to get a network three times over 15 minutes, then returned `MMS_ERROR_UNABLE_CONNECT_MMS`. The status report waited in WorkManager until the network returned and reached the server 6 s later as `failed` |
+| Mixed MMS | Text with emoji and Polish letters, subject, a 3.8 MB JPEG, PNG, GIF, vCard and WAV in one MMS to the own number: `sent`. The photo arrived re-encoded at 1600x1200 and 284 KB; GIF, vCard and WAV were byte-identical |
+| Defect: small image re-encoded | That MMS also turned the 567-byte PNG into a 1,280-byte JPEG. Images are now replaced only when the JPEG is smaller |
+| Defect: stalled scans | The inbound copy waited behind the scans queued during airplane mode. Each push now schedules its own scans, a lock keeps scans from overlapping, and the app scans on start; it was forwarded 5 s after the new build started |
+| Orientation and PNG | A 2400x1800 JPEG with EXIF orientation 6 and the PNG: the photo arrived as an upright 1200x1600 JPEG of 285 KB; the PNG arrived byte-identical as `image/png` |
+| Carrier rejection | MMS to `+4812`: Android reported success, but the MMS center's `m-send-conf` carried status 0xE5. SIMP reported `failed` with `mms-response-229` |
+| Inbound from another phone | The user's consenting test phone (another number) sent a photo with no text. Google Messages downloaded it; SIMP forwarded it 14 s after it arrived as `RECEIVED` with an empty message and one `image/jpeg` attachment, `IMG_4127.jpg`, 242,733 bytes. Its SHA-256 matches the part stored in Android's MMS store |
+
 ## Flexisip deployment and interoperability
 
 - The selected SIP service is Flexisip 2.6.2, installed as the isolated

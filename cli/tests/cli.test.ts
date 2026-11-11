@@ -1,6 +1,9 @@
 // Cases follow spec/openapi.yaml and docs/phone-gateway.md; the gateway under
 // test is the reference host on PGlite, reached over real HTTP.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { pgcrypto } from "@electric-sql/pglite/contrib/pgcrypto";
 import { drizzle } from "drizzle-orm/pglite";
@@ -578,6 +581,71 @@ test("invalid sends are rejected before any message is stored", async () => {
   expect(joined.code).toBe(1);
   expect(joined.stderr).toContain("HTTP 400: Each recipient must be one phone number");
   expect((await f.cli(["sms", "list", phone.id])).json().meta.total).toBe(0);
+});
+
+// spec/modules/sms/README.md, MMS; GET /devices/{id}/media/{mediaId} in spec/openapi.yaml.
+test("sms send --attach sends a file as MMS and sms media --out writes back the same bytes", async () => {
+  const f = await setup();
+  const phone = await f.enrollPhone(["sms"]);
+  const dir = await mkdtemp(join(tmpdir(), "simp-cli-mms-"));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  const photo = join(dir, "Holiday.JPG");
+  const bytes = Buffer.from(Uint8Array.from({ length: 70_000 }, (_, i) => (i * 7 + (i >> 8)) & 0xff));
+  await writeFile(photo, bytes);
+
+  const sent = await f.cli(["sms", "send", phone.id, "--recipients", "+48123456789", "--subject", "Trip", "--attach", photo]);
+  expect(sent.code).toBe(0);
+  const sms = (await f.cli(["sms", "get", phone.id, sent.json().smsIds[0]])).json();
+  expect(sms.subject).toBe("Trip");
+  expect(sms.attachments).toEqual([{ id: expect.any(String), contentType: "image/jpeg", name: "Holiday.JPG", size: bytes.length }]);
+  const mediaId = sms.attachments[0].id;
+
+  const out = join(dir, "copy.jpg");
+  const saved = await f.cli(["sms", "media", phone.id, mediaId, "--out", out]);
+  expect(saved.code).toBe(0);
+  expect(saved.json()).toEqual({ id: mediaId, deviceId: phone.id, contentType: "image/jpeg", name: "Holiday.JPG",
+    size: bytes.length, createdAt: expect.any(String), path: out });
+  expect((await readFile(out)).equals(bytes)).toBe(true);
+  expect((await f.cli(["sms", "media", phone.id, mediaId])).json().data).toBe(bytes.toString("base64"));
+  // An existing file is never overwritten.
+  const again = await f.cli(["sms", "media", phone.id, mediaId, "--out", out]);
+  expect(again.code).toBe(1);
+  expect(again.stderr).toContain(`cannot write ${out}`);
+  expect((await readFile(out)).equals(bytes)).toBe(true);
+
+  // Inline attachments come first; an unknown extension fails before any request.
+  const card = join(dir, "me.vcf");
+  await writeFile(card, "BEGIN:VCARD\r\nEND:VCARD\r\n");
+  const inline = { contentType: "text/plain", name: "a.txt", data: Buffer.from("hi").toString("base64") };
+  const both = await f.cli(["sms", "send", phone.id, "--recipients", "+48123456789", "--message", "two",
+    "--attachments", JSON.stringify([inline]), "--attach", card]);
+  expect(both.code).toBe(0);
+  expect((await f.cli(["sms", "get", phone.id, both.json().smsIds[0]])).json().attachments
+    .map((a: any) => [a.contentType, a.name])).toEqual([["text/plain", "a.txt"], ["text/x-vcard", "me.vcf"]]);
+  const requests = f.requests.length;
+  const unknown = await f.cli(["sms", "send", phone.id, "--recipients", "+48123456789", "--attach", join(dir, "notes.xyz")]);
+  expect([unknown.code, unknown.stderr]).toEqual([1, `simp: cannot attach ${join(dir, "notes.xyz")}: unknown file type; pass it in attachments with its contentType`]);
+  expect(f.requests.length).toBe(requests);
+  expect((await f.cli(["sms", "media", phone.id, crypto.randomUUID()])).stderr).toBe("simp: HTTP 404: Media not found");
+});
+
+// spec/schemas/receive-sms-input.json: an inbound MMS may have no text.
+test("sms receive --attach records an inbound MMS without text", async () => {
+  const f = await setup();
+  const phone = await f.enrollPhone(["sms"]);
+  const dir = await mkdtemp(join(tmpdir(), "simp-cli-mms-in-"));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  const picture = join(dir, "reply.png");
+  const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3, 4]);
+  await writeFile(picture, bytes);
+  const received = await f.cli(["sms", "receive", phone.id, "--sender", "+48123456789", "--subject", "Re", "--attach", picture]);
+  expect(received.code).toBe(0);
+  const sms = received.json();
+  expect([sms.type, sms.message, sms.subject]).toEqual(["RECEIVED", "", "Re"]);
+  expect(sms.attachments).toEqual([{ id: expect.any(String), contentType: "image/png", name: "reply.png", size: bytes.length }]);
+  expect((await f.cli(["sms", "media", phone.id, sms.attachments[0].id])).json().data).toBe(bytes.toString("base64"));
+  const empty = await f.cli(["sms", "receive", phone.id, "--sender", "+48123456789"]);
+  expect([empty.code, empty.stderr]).toEqual([1, "simp: HTTP 400: Message is required"]);
 });
 
 test("a send the gateway cannot queue is marked failed, not left pending", async () => {

@@ -39,6 +39,8 @@ class VoiceEngine private constructor(private val context: Context) {
     private var sipStarting = false
     private var sipGeneration = 0
     private var status = "Voice disabled"
+    private var shizukuIssue: ShizukuGuide.Issue? = null
+    private val shizukuGuide = ShizukuGuide(context)
     private var preflight = JsonObject()
     private val bindReceived = Shizuku.OnBinderReceivedListener { main.post { refresh() } }
     private val bindDied = Shizuku.OnBinderDeadListener { main.post { broker.close(); preflight = JsonObject(); end("Shizuku stopped"); refresh() } }
@@ -83,6 +85,7 @@ class VoiceEngine private constructor(private val context: Context) {
         refresh()
     }
     private fun localReady(): Boolean {
+        shizukuIssue = null
         try {
         if (Build.VERSION.SDK_INT < 30) { status = "Voice requires Android 11+"; return false }
         if (!enabled()) { status = "Voice disabled"; return false }
@@ -90,13 +93,16 @@ class VoiceEngine private constructor(private val context: Context) {
         if (context.checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED || context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
             status = "Grant phone permissions"; return false
         }
-        if (!Shizuku.pingBinder()) { status = "Install and start Shizuku (restart after each reboot)"; return false }
-        if (Shizuku.getVersion() < 13) { status = "Update Shizuku to version 13 or newer"; return false }
-        if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) { status = "Allow SIMP in Shizuku"; return false }
+        if (!Shizuku.pingBinder()) {
+            shizukuIssue = if (ShizukuGuide.installed(context)) ShizukuGuide.Issue.STOPPED else ShizukuGuide.Issue.MISSING
+            status = "Install and start Shizuku (restart after each reboot)"; return false
+        }
+        if (Shizuku.getVersion() < 13) { shizukuIssue = ShizukuGuide.Issue.OUTDATED; status = "Update Shizuku to version 13 or newer"; return false }
+        if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) { shizukuIssue = ShizukuGuide.Issue.UNAUTHORIZED; status = "Allow SIMP in Shizuku"; return false }
         broker.bind()
-        if (broker.get() == null) { status = broker.status; return false }
+        if (broker.get() == null) { if (broker.failed()) shizukuIssue = ShizukuGuide.Issue.BROKER; status = broker.status; return false }
         try { preflight = JsonParser.parseString(broker.get()!!.preflight()).asJsonObject }
-        catch (_: Exception) { status = "Shizuku audio broker unavailable"; return false }
+        catch (_: Exception) { shizukuIssue = ShizukuGuide.Issue.BROKER; status = "Shizuku audio broker unavailable"; return false }
         if (!preflight.get("supported").asBoolean) { status = "Vendor audio policy has no usable telephony RX/TX pair"; return false }
         status = "Audio preflight passed; real-call verification required"
         return true
@@ -105,6 +111,7 @@ class VoiceEngine private constructor(private val context: Context) {
     private fun refresh() {
         if (!running) return
         val ready = localReady()
+        shizukuGuide.update(shizukuIssue)
         if (!ready) { if (session != null) end(status); stopSip(); return }
         if (!granted) { status = "Waiting for server voice grant and connection"; return }
         if (sip == null && !sipStarting && prefs.contains("sip")) startSip()
@@ -362,7 +369,7 @@ class VoiceEngine private constructor(private val context: Context) {
     fun localHangup() = onMain { end(null) }
     fun callLabel(): String = onMain { session?.let { "${it.number}\n${it.state}" } ?: "No active call" }
     fun stop() = onMain {
-        running = false; granted = false; main.removeCallbacks(healthLoop); end("Gateway stopped"); stopSip(); broker.close()
+        running = false; granted = false; main.removeCallbacks(healthLoop); end("Gateway stopped"); stopSip(); broker.close(); shizukuGuide.update(null)
         Shizuku.removeBinderReceivedListener(bindReceived); Shizuku.removeBinderDeadListener(bindDied); Shizuku.removeRequestPermissionResultListener(permission)
     }
 }

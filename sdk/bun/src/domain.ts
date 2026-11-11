@@ -20,6 +20,9 @@
 import type {
   ApiError,
   Device,
+  Media,
+  MmsAttachment,
+  MmsAttachmentInput,
   PaginatedMeta,
   PaginatedNotifications,
   PaginatedSms,
@@ -41,6 +44,9 @@ import type {
 export type {
   ApiError,
   Device,
+  Media,
+  MmsAttachment,
+  MmsAttachmentInput,
   PaginatedMeta,
   PaginatedNotifications,
   PaginatedSms,

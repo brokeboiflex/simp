@@ -9,6 +9,7 @@ export {
   devices,
   smsBatches,
   sms,
+  smsMedia,
   webhookSubscriptions,
   webhookNotifications,
   schema,

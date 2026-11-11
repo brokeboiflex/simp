@@ -1,7 +1,17 @@
 import type { DeviceStore, SmsStore } from "./abstractions";
-import type { Device, Paginated, Sms, SmsBatch } from "./domain";
+import type {
+  Device,
+  Media,
+  MmsAttachment,
+  MmsAttachmentInput,
+  Paginated,
+  Sms,
+  SmsBatch,
+} from "./domain";
 import { badRequest, HttpError, notFound } from "./errors";
+import { decodeAttachments, parseSubject, type DecodedAttachment } from "./mms";
 import {
+  canonicalId,
   getRecipientsPreview,
   isUuid,
   MAX_SIM_NUMBER,
@@ -15,6 +25,10 @@ export interface SendSMSInput {
   message?: string;
   recipients?: string[];
   simNumber?: number;
+  /** MMS subject; only valid with `attachments`. */
+  subject?: string;
+  /** Sends one MMS per recipient. Needs a transport with `supportsMms`. */
+  attachments?: MmsAttachmentInput[];
   /** Legacy fields kept for older clients. */
   smsBody?: string;
   receivers?: string[];
@@ -41,7 +55,10 @@ export interface SendSMSResult {
 export interface ReceiveSMSInput {
   deviceId: string;
   sender: string;
-  message: string;
+  /** Required and non-empty unless `attachments` has an item. */
+  message?: string;
+  subject?: string | null;
+  attachments?: MmsAttachmentInput[] | null;
   /** A Date, or an ISO-8601 string as sent over HTTP. */
   receivedAt?: Date | string;
   receivedAtInMillis?: number;
@@ -73,14 +90,19 @@ function buildSmsDataPayload(args: {
   message: string;
   simNumber?: number;
   recipient: string;
+  subject?: string;
+  attachments?: MmsAttachment[];
 }): string {
-  const { smsId, smsBatchId, message, simNumber, recipient } = args;
+  const { smsId, smsBatchId, message, simNumber, recipient, subject, attachments } = args;
   return JSON.stringify({
     smsId,
     smsBatchId,
     message,
     simNumber,
     recipients: [recipient],
+    // MMS only (spec/modules/sms/README.md): metadata, never bytes.
+    subject,
+    attachments,
     // legacy fields kept for older Android clients:
     smsBody: message,
     receivers: [recipient],
@@ -92,12 +114,17 @@ interface PreparedMessage {
   message: string;
   recipients: string[];
   simNumber?: number;
+  subject?: string;
+  attachments: DecodedAttachment[];
 }
 
 /** Validates one entry. Callers validate every entry before storing anything. */
-function prepareMessage(entry: MessageEntry, label = ""): PreparedMessage {
-  const message = entry.message ?? entry.smsBody;
-  if (!message) throw badRequest(`${label}Message cannot be blank`);
+function prepareMessage(entry: MessageEntry | SendSMSInput, label = ""): PreparedMessage {
+  const { subject: rawSubject, attachments: rawAttachments } = entry as SendSMSInput;
+  const mms = rawAttachments != null;
+  // An MMS may have no text (spec/schemas/send-sms-input.json).
+  const message = entry.message ?? entry.smsBody ?? "";
+  if (!message && !mms) throw badRequest(`${label}Message cannot be blank`);
   const recipients = normalizeRecipients(entry.recipients ?? entry.receivers);
   if (!recipients) throw badRequest(`${label}Invalid recipients`);
   if (recipients.some((r) => /[,;]/.test(r)))
@@ -107,7 +134,10 @@ function prepareMessage(entry: MessageEntry, label = ""): PreparedMessage {
   const simNumber = parseSimNumber(entry.simNumber);
   if (entry.simNumber != null && simNumber === undefined)
     throw badRequest(`${label}simNumber must be an integer from 1 to ${MAX_SIM_NUMBER}`);
-  return { message, recipients, simNumber };
+  const subject = parseSubject(rawSubject, 1, label);
+  if (subject !== undefined && !mms) throw badRequest(`${label}subject requires attachments`);
+  const attachments = mms ? decodeAttachments(rawAttachments, 1, label) : [];
+  return { message, recipients, simNumber, subject, attachments };
 }
 
 async function enabledDevice(devices: DeviceStore, deviceId: string): Promise<Device> {
@@ -129,6 +159,15 @@ async function queueMessages(
   batchMessage: string,
   prepared: PreparedMessage[],
 ): Promise<SendSMSResult> {
+  // Each attachment is stored once; every recipient's message lists the same media.
+  const media: MmsAttachment[][] = [];
+  for (const { attachments } of prepared) {
+    const saved: MmsAttachment[] = [];
+    for (const attachment of attachments)
+      saved.push(await smsStore.saveMedia({ deviceId: device.id, ...attachment }));
+    media.push(saved);
+  }
+
   const allRecipients = prepared.flatMap((p) => p.recipients);
   const batch = await smsStore.createBatch({
     deviceId: device.id,
@@ -144,12 +183,15 @@ async function queueMessages(
   }> = [];
   const smsIds: string[] = [];
 
-  for (const { message, recipients, simNumber } of prepared) {
+  for (const [i, { message, recipients, simNumber, subject }] of prepared.entries()) {
+    const attachments = media[i]!.length ? media[i] : undefined;
     for (const recipient of recipients) {
       const created = await smsStore.create({
         deviceId: device.id,
         smsBatchId: batch.id,
         message,
+        subject: subject ?? null,
+        attachments: attachments ?? null,
         type: "SENT",
         recipient,
         status: "pending",
@@ -167,6 +209,8 @@ async function queueMessages(
             message,
             simNumber,
             recipient,
+            subject,
+            attachments,
           }),
         },
         android: { priority: "high" },
@@ -223,6 +267,9 @@ export async function sendSMS(
   input: SendSMSInput,
 ): Promise<SendSMSResult> {
   const device = await enabledDevice(devices, input.deviceId);
+  // spec/fcm.md: legacy smsData carries no attachments.
+  if (input.attachments != null && !fcm.supportsMms)
+    throw badRequest("MMS needs a host with the SIMP command transport");
   const prepared = prepareMessage(input);
   return queueMessages(devices, smsStore, fcm, notify, device, prepared.message, [prepared]);
 }
@@ -238,7 +285,14 @@ export async function sendBulkSMS(
   if (!Array.isArray(input.messages) || input.messages.length === 0)
     throw badRequest("Invalid message list");
   // Reject the whole batch on one bad entry instead of sending the rest.
-  const prepared = input.messages.map((entry, i) => prepareMessage(entry, `messages[${i}]: `));
+  const prepared = input.messages.map((entry, i) => {
+    const label = `messages[${i}]: `;
+    const { subject, attachments } = entry as SendSMSInput;
+    // spec/data-model.md, MMS: send-bulk-sms sends SMS only.
+    if (subject != null || attachments != null)
+      throw badRequest(`${label}send-bulk-sms sends SMS only; send an MMS with send-sms`);
+    return prepareMessage(entry, label);
+  });
   return queueMessages(devices, smsStore, fcm, notify, device, input.messageTemplate, prepared);
 }
 
@@ -250,7 +304,11 @@ export async function receiveSMS(
 ): Promise<Sms> {
   if (!isUuid(input.deviceId)) throw badRequest("Invalid device id");
   if (!input.sender) throw badRequest("Sender is required");
-  if (!input.message) throw badRequest("Message is required");
+  // spec/schemas/receive-sms-input.json: an MMS with attachments may have no text.
+  const hasAttachments = Array.isArray(input.attachments) && input.attachments.length > 0;
+  if (!input.message && !hasAttachments) throw badRequest("Message is required");
+  const subject = parseSubject(input.subject, 0);
+  const attachments = input.attachments == null ? [] : decodeAttachments(input.attachments, 0);
 
   const device = await devices.getById(input.deviceId);
   if (!device) throw notFound("Device not found");
@@ -264,9 +322,15 @@ export async function receiveSMS(
         : new Date();
   if (Number.isNaN(receivedAt.getTime())) throw badRequest("Invalid receivedAt");
 
+  const saved: MmsAttachment[] = [];
+  for (const attachment of attachments)
+    saved.push(await smsStore.saveMedia({ deviceId: device.id, ...attachment }));
+
   const created = await smsStore.create({
     deviceId: device.id,
-    message: input.message,
+    message: input.message ?? "",
+    subject: subject ?? null,
+    attachments: saved.length ? saved : null,
     type: "RECEIVED",
     status: "received",
     sender: input.sender,
@@ -365,6 +429,24 @@ export async function getSMS(
     throw new HttpError(403, "SMS does not belong to this device");
   }
   return row;
+}
+
+/** One stored attachment with base64 bytes, as `GET /devices/{id}/media/{mediaId}` returns it. */
+export async function getMedia(
+  smsStore: SmsStore,
+  deviceId: string,
+  mediaId: string,
+): Promise<Media> {
+  if (!isUuid(deviceId)) throw badRequest("Invalid device id");
+  if (!isUuid(mediaId)) throw badRequest("Invalid mediaId");
+  const row = await smsStore.getMedia(canonicalId(mediaId));
+  if (!row) throw notFound("Media not found");
+  if (row.deviceId !== canonicalId(deviceId)) {
+    throw new HttpError(403, "Media does not belong to this device");
+  }
+  const { id, contentType, name, size, data, createdAt } = row;
+  const base64 = Buffer.from(data.buffer, data.byteOffset, data.byteLength).toString("base64");
+  return { id, deviceId: row.deviceId, contentType, name, size, data: base64, createdAt };
 }
 
 export async function getSmsBatch(

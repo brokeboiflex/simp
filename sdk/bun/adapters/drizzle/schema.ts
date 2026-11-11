@@ -1,5 +1,6 @@
 import {
   boolean,
+  customType,
   index,
   integer,
   jsonb,
@@ -8,6 +9,11 @@ import {
   timestamp,
   uuid,
 } from 'drizzle-orm/pg-core'
+
+// postgres-js returns bytea as a Buffer, PGlite as a Uint8Array; both are Uint8Arrays.
+const bytea = customType<{ data: Uint8Array; driverData: Uint8Array }>({
+  dataType: () => 'bytea',
+})
 
 export const devices = pgTable('devices', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -52,6 +58,8 @@ export const sms = pgTable('sms', {
   deviceId: uuid('device_id').notNull().references(() => devices.id, { onDelete: 'cascade' }),
   smsBatchId: uuid('sms_batch_id').references(() => smsBatches.id, { onDelete: 'set null' }),
   message: text('message'),
+  subject: text('subject'),
+  attachments: jsonb('attachments'),
   type: text('type').notNull(),
   sender: text('sender'),
   recipient: text('recipient'),
@@ -68,6 +76,18 @@ export const sms = pgTable('sms', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   deviceTypeCreatedIdx: index('sms_device_type_created_idx').on(t.deviceId, t.type, t.createdAt),
+}))
+
+export const smsMedia = pgTable('sms_media', {
+  id: uuid('id').defaultRandom().primaryKey(),
+  deviceId: uuid('device_id').notNull().references(() => devices.id, { onDelete: 'cascade' }),
+  contentType: text('content_type').notNull(),
+  name: text('name'),
+  size: integer('size').notNull(),
+  data: bytea('data').notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
+}, (t) => ({
+  deviceIdx: index('sms_media_device_id_idx').on(t.deviceId),
 }))
 
 export const webhookSubscriptions = pgTable('webhook_subscriptions', {
@@ -104,4 +124,4 @@ export const webhookNotifications = pgTable('webhook_notifications', {
   subscriptionIdx: index('webhook_notifications_subscription_idx').on(t.webhookSubscriptionId),
 }))
 
-export const schema = { devices, smsBatches, sms, webhookSubscriptions, webhookNotifications }
+export const schema = { devices, smsBatches, sms, smsMedia, webhookSubscriptions, webhookNotifications }

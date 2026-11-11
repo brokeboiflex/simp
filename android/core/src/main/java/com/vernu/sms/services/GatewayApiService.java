@@ -26,6 +26,12 @@ public interface GatewayApiService {
     @POST("devices/{deviceId}/receive-sms")
     Call<SMSForwardResponseDTO> sendReceivedSMS(@Path("deviceId") String deviceId, @Header("x-api-key") String apiKey, @Body() SMSDTO body);
 
+    @POST("devices/{deviceId}/receive-sms")
+    Call<com.google.gson.JsonObject> sendReceivedMms(@Path("deviceId") String deviceId, @Header("x-api-key") String apiKey, @Body() com.google.gson.JsonObject body);
+
+    @GET("devices/{deviceId}/media/{mediaId}")
+    Call<ApiResponse<com.google.gson.JsonObject>> getMedia(@Path("deviceId") String deviceId, @Path("mediaId") String mediaId, @Header("x-api-key") String apiKey);
+
     @PATCH("devices/{deviceId}/sms-status")
     Call<SMSForwardResponseDTO> updateSMSStatus(@Path("deviceId") String deviceId, @Header("x-api-key") String apiKey, @Body() SMSDTO body);
 

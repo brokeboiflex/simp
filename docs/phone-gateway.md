@@ -12,6 +12,7 @@ The current evidence is in [validation.md](validation.md).
 | Capability | Requirements | What can prevent it |
 | --- | --- | --- |
 | SMS send/receive/status | Android 7+ (API 24), working SIM with SMS service, Google Play services/FCM, runtime SMS and phone-state permissions | Carrier restrictions, unavailable SIM, revoked permissions, vendor battery management |
+| MMS send/receive | As SMS, plus MMS service on the SIM, mobile data allowed for the carrier's MMS APN, `RECEIVE_MMS`, and a default SMS app that downloads MMS automatically | Mobile data off, carrier MMS size limit, default SMS app with auto-download disabled |
 | SIP or raw SIM audio | Android 11+ (API 30), all local voice consent steps below, usable telephony RX/TX or Android 13+ call-redirection implementation | Some vendor audio HALs expose routes but return silence or reject injection |
 | Shizuku privilege | Shizuku v13+ with working UserService startup, running as shell or root, SIMP explicitly authorized | Debugging disabled, Shizuku killed, incompatible vendor framework, or phone reboot; start Shizuku again after reboot |
 | Always-on operation | Gateway and background service enabled, network access to backend/PBX, vendor battery optimization exemption, continuous power | Force stop prevents wake delivery; Doze/OEM restrictions can interrupt sockets |
@@ -127,12 +128,39 @@ A process death after claiming a command can produce `indeterminate`: inspect
 SMS history/carrier status before making a new request. Do not automatically
 reissue an indeterminate SMS or call under a new idempotency key.
 
+### MMS
+
+Add `attachments` to `send-sms` to send one MMS per recipient
+([contract](../spec/modules/sms/README.md#mms)):
+
+```sh
+curl "$SIMP_URL/devices/$DEVICE_ID/send-sms" \
+  -H "x-server-secret: $SERVER_SECRET" -H 'Content-Type: application/json' \
+  -d "{\"recipients\":[\"+48123456789\"],\"message\":\"Photo\",\"attachments\":[{\"contentType\":\"image/jpeg\",\"name\":\"photo.jpg\",\"data\":\"$(base64 < photo.jpg | tr -d '\n')\"}]}"
+# or: simp sms send "$DEVICE_ID" --recipients +48123456789 --message "Photo" --attach photo.jpg
+```
+
+The phone downloads the attachments from the server, checks the carrier's MMS
+size limit and sends through Android's MMS service. MMS needs mobile data for
+the SIM even on Wi-Fi; when Android reports data off, SIMP shows "MMS needs
+mobile data" on its main screen and as a notification. A sent MMS reports `sent`
+or `failed`, never `delivered`.
+
+Inbound MMS are downloaded by the phone's default SMS app (Google Messages or the
+vendor app; keep its auto-download setting on). SIMP then forwards each new one
+through `receive-sms`; read attachments with `GET /devices/{id}/media/{mediaId}`
+(`simp sms media "$DEVICE_ID" "$MEDIA_ID" --out photo.jpg`).
+MMS already on the phone when forwarding starts are not sent.
+
 ## 4. Enable SIP voice
 
 1. Install and start [Shizuku](https://shizuku.rikka.app/guide/setup/) using wireless
    debugging or the ADB command shown by the installed Shizuku app. Version 13.6
    uses its native `libshizuku.so` starter; older versions use `start.sh`, so copy
-   the command from your installed version. Restart it after each reboot.
+   the command from your installed version. Restart it after each reboot: when
+   voice has waited a minute for Shizuku, SIMP shows the step on its main screen
+   and as a notification whose button opens Shizuku. On Android 13+, Shizuku 13.6
+   can start itself on trusted Wi-Fi, but see the MediaTek issue below.
 2. Open SIMP Settings → Voice gateway setup. Enable voice, grant phone permissions,
    choose SIMP as the default phone app and authorize SIMP in Shizuku.
 3. Grant `voice` on the server with `PATCH /devices/{id}/capabilities` and body
@@ -225,6 +253,7 @@ The API does not encode Opus, implement WebRTC, or supply an AI agent itself.
 | --- | --- |
 | Enrollment/reconnect | Device appears online; restart the backend and see the same phone reconnect without re-enrollment |
 | SMS | One agreed test SMS arrives, its status updates, an inbound reply reaches the backend, and requested SIM is correct |
+| MMS | One agreed test MMS with an image arrives intact and reports `sent`; an inbound MMS reaches the backend with its image and text |
 | Outgoing voice | PBX-to-SIM call has intelligible audio in both directions for at least 60 seconds; DTMF and hangup work |
 | Incoming voice | SIM-to-PBX call rings, answers only when the PBX answers, and has two-way audio |
 | Recovery | Repeat calls without stuck mute/audio; network interruption, Shizuku stop and gateway disable terminate owned calls and release resources |

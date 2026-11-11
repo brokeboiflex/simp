@@ -28,6 +28,9 @@ export interface AnytechSender {
   Device?: Device;
   RegisteredDevice?: RegisteredDevice;
   RegisterDeviceInput?: RegisterDeviceInput;
+  MmsAttachment?: MmsAttachment;
+  MmsAttachmentInput?: MmsAttachmentInput;
+  Media?: Media;
   Sms?: Sms;
   SmsBatch?: SmsBatch;
   SendSmsInput?: SendSmsInput;
@@ -97,18 +100,76 @@ export interface RegisterDeviceInput {
   simCardCount?: number | null;
 }
 /**
- * A single SMS message, sent or received. See data-model.md for the full lifecycle.
+ * A stored MMS attachment as it appears on an `Sms`. Fetch its bytes with `GET /devices/{deviceId}/media/{id}`.
+ */
+export interface MmsAttachment {
+  /**
+   * Media ID.
+   */
+  id: string;
+  /**
+   * Lowercase MIME type without parameters.
+   */
+  contentType: string;
+  name: string | null;
+  /**
+   * Bytes.
+   */
+  size: number;
+}
+/**
+ * One MMS attachment supplied inline, on send or receive. A message with at least one attachment is an MMS.
+ */
+export interface MmsAttachmentInput {
+  /**
+   * MIME type without parameters, such as `image/jpeg`. Stored in lowercase. `application/smil` is rejected: the phone writes the presentation itself.
+   */
+  contentType: string;
+  /**
+   * File name shown to the recipient. No slashes or control characters. The phone generates one when absent and may replace characters an MMS header cannot carry.
+   */
+  name?: string | null;
+  /**
+   * Standard base64 (RFC 4648 section 4, with padding) of the attachment bytes. At least one byte.
+   */
+  data: string;
+}
+/**
+ * One stored MMS attachment with its bytes. Returned by `GET /devices/{deviceId}/media/{mediaId}`.
+ */
+export interface Media {
+  id: string;
+  deviceId: string;
+  contentType: string;
+  name: string | null;
+  size: number;
+  /**
+   * Standard base64 of the bytes.
+   */
+  data: string;
+  createdAt: Date;
+}
+/**
+ * A single SMS or MMS message, sent or received. See data-model.md for the full lifecycle.
  */
 export interface Sms {
   id: string;
   deviceId: string;
   smsBatchId?: string | null;
   message?: string | null;
+  /**
+   * MMS subject.
+   */
+  subject?: string | null;
+  /**
+   * Null or empty for SMS; at least one item for MMS.
+   */
+  attachments?: MmsAttachment[] | null;
   type: "SENT" | "RECEIVED";
   sender?: string | null;
   recipient?: string | null;
   /**
-   * Lower-case. Lifecycle: `pending` -> `sent` -> `delivered`, or `pending` -> `failed`. For RECEIVED messages, status is `received`.
+   * Lower-case. Lifecycle: `pending` -> `sent` -> `delivered`, or `pending` -> `failed`. An MMS is never reported `delivered`. For RECEIVED messages, status is `received`.
    */
   status: string;
   receivedAt?: Date | null;
@@ -148,7 +209,7 @@ export interface SmsBatch {
   updatedAt: Date;
 }
 /**
- * Body of `POST /devices/:id/send-sms`. The SDK accepts either `message` (canonical) or `smsBody` (legacy alias). At least one must be present and non-empty; the SDK enforces this and rejects empty sends.
+ * Body of `POST /devices/:id/send-sms`. The SDK accepts either `message` (canonical) or `smsBody` (legacy alias). A message without attachments must be non-empty; the SDK rejects empty sends. With `attachments` it is sent as one MMS per recipient, and the text may be empty.
  */
 export interface SendSmsInput {
   message?: string;
@@ -160,11 +221,22 @@ export interface SendSmsInput {
    * 1-based SIM slot index. The server rejects an out-of-range slot before storing any message.
    */
   simNumber?: number;
+  /**
+   * MMS subject. Only valid with `attachments`.
+   */
+  subject?: string;
+  /**
+   * Sends an MMS. At most 20 items and 5 MiB of decoded bytes in total; the phone also enforces its carrier's smaller limit. Requires a host with the SIMP command transport.
+   *
+   * @minItems 1
+   * @maxItems 20
+   */
+  attachments?: [MmsAttachmentInput, ...MmsAttachmentInput[]];
   smsBody?: string;
   receivers?: string[];
 }
 /**
- * Body of `POST /devices/:id/send-bulk-sms`. `messageTemplate` is a per-batch label; each entry in `messages` can override with its own body and SIM.
+ * Body of `POST /devices/:id/send-bulk-sms`. `messageTemplate` is a per-batch label; each entry in `messages` can override with its own body and SIM. Entries are SMS only: one with `subject` or `attachments` is rejected with 400; send MMS with `send-sms`.
  */
 export interface SendBulkSmsInput {
   messageTemplate: string;
@@ -196,11 +268,24 @@ export interface SendSmsResult {
   };
 }
 /**
- * Body of `POST /devices/:id/receive-sms`. Called by the phone when it receives an SMS.
+ * Body of `POST /devices/:id/receive-sms`. Called by the phone when it receives an SMS or MMS. `message` is required and non-empty unless `attachments` has at least one item.
  */
 export interface ReceiveSmsInput {
   sender: string;
-  message: string;
+  /**
+   * Text. For an MMS, its text parts joined with newlines; may be empty.
+   */
+  message?: string;
+  /**
+   * MMS subject.
+   */
+  subject?: string | null;
+  /**
+   * Non-text MMS parts. Same limits as sending: 20 items and 5 MiB decoded in total.
+   *
+   * @maxItems 20
+   */
+  attachments?: MmsAttachmentInput[];
   receivedAt?: Date;
   /**
    * Alternative to `receivedAt`; takes precedence if both are sent.

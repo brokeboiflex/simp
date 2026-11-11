@@ -112,7 +112,7 @@ Wire HTTP routes however you like (Hono, Elysia, Express, Bun.serve,
 ### Sender methods
 
 - **Devices**: `registerDevice`, `updateDevice`, `getDevice`, `getDevices`
-- **SMS**: `sendSMS`, `sendBulkSMS`, `receiveSMS`, `updateSMSStatus`, `getMessages`, `getReceivedSMS`, `getSMS`, `getSmsBatch`
+- **SMS**: `sendSMS`, `sendBulkSMS`, `receiveSMS`, `updateSMSStatus`, `getMessages`, `getReceivedSMS`, `getSMS`, `getSmsBatch`, `getMedia`
 - **Stats**: `getStats`
 - **Webhooks**: `createWebhook`, `listWebhooks`, `getWebhook`, `updateWebhook`, `listNotifications`, `startWebhookDelivery`
 
@@ -225,6 +225,8 @@ signed command queues, idempotency records, enrollment and device health.
 The runnable reference host now lives in `../../server/`; `example/server.ts`
 forwards there inside this monorepo. `createSender` remains an embeddable SMS
 API and defaults to legacy FCM delivery. The reference host injects its durable
-SMS transport through `smsTransport`; voice uses `ControlPlane`. Never import
+SMS transport through `smsTransport`; voice uses `ControlPlane`. Only a
+transport with `supportsMms: true` accepts MMS attachments; legacy FCM rejects
+them with 400 before storing anything. Never import
 the reference host from a published SDK consumer. See
 [phone-gateway.md](../../docs/phone-gateway.md) for enrollment and voice setup.

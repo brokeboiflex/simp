@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://anytech.dev/schemas/mms-attachment.json",
+  "title": "MmsAttachment",
+  "description": "A stored MMS attachment as it appears on an `Sms`. Fetch its bytes with `GET /devices/{deviceId}/media/{id}`.",
+  "type": "object",
+  "required": ["id", "contentType", "name", "size"],
+  "properties": {
+    "id": { "type": "string", "format": "uuid", "description": "Media ID." },
+    "contentType": { "type": "string", "description": "Lowercase MIME type without parameters." },
+    "name": { "type": ["string", "null"] },
+    "size": { "type": "integer", "minimum": 1, "description": "Bytes." }
+  }
+}

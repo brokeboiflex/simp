@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://anytech.dev/schemas/sms.json",
   "title": "Sms",
-  "description": "A single SMS message, sent or received. See data-model.md for the full lifecycle.",
+  "description": "A single SMS or MMS message, sent or received. See data-model.md for the full lifecycle.",
   "type": "object",
   "required": [
     "id",
@@ -17,12 +17,18 @@
     "deviceId": { "type": "string", "format": "uuid" },
     "smsBatchId": { "type": ["string", "null"], "format": "uuid" },
     "message": { "type": ["string", "null"] },
+    "subject": { "type": ["string", "null"], "description": "MMS subject." },
+    "attachments": {
+      "type": ["array", "null"],
+      "items": { "$ref": "./mms-attachment.json" },
+      "description": "Null or empty for SMS; at least one item for MMS."
+    },
     "type": { "type": "string", "enum": ["SENT", "RECEIVED"] },
     "sender": { "type": ["string", "null"] },
     "recipient": { "type": ["string", "null"] },
     "status": {
       "type": "string",
-      "description": "Lower-case. Lifecycle: `pending` -> `sent` -> `delivered`, or `pending` -> `failed`. For RECEIVED messages, status is `received`.",
+      "description": "Lower-case. Lifecycle: `pending` -> `sent` -> `delivered`, or `pending` -> `failed`. An MMS is never reported `delivered`. For RECEIVED messages, status is `received`.",
       "examples": ["pending"]
     },
     "receivedAt": { "type": ["string", "null"], "format": "date-time" },

@@ -165,6 +165,15 @@ definition of admin capabilities: simp-mcp registers each command as an MCP
 tool, so later phases add a command once and get both. See
 [`cli/README.md`](../cli/README.md).
 
+### MMS and setup alerts (between Phases 1 and 2) · 2026-11-10
+- **MMS**: `send-sms` with attachments sends one MMS per recipient; inbound MMS
+  arrive through `receive-sms` with their attachments, read back from
+  `GET /devices/{id}/media/{mediaId}`. Contract: [SMS module](../spec/modules/sms/README.md#mms).
+- **Setup alerts**: the app's main screen and a notification name the step a
+  feature waits on, starting with Shizuku after a reboot and mobile data for MMS.
+- Not planned: ICE/TURN NAT traversal for SIP. A PBX reachable from the phone,
+  with symmetric RTP and media anchored at the PBX, covers the supported setup.
+
 ### Phase 2 — Signals & notifications · ~2–3 weeks
 Notification mirroring (`NotificationListenerService`), call-log / SMS-log sync,
 SIM & device status (signal, carrier, dual-SIM, battery/health). Low privilege,

@@ -5,6 +5,8 @@
  * spec/openapi.yaml. Schemas check shape only; the gateway owns the rules.
  */
 
+import { readFile, writeFile } from "node:fs/promises";
+import { basename, extname, resolve } from "node:path";
 import { z } from "zod/v4";
 import type { Client } from "./client";
 
@@ -68,6 +70,44 @@ const idempotencyKey = z
   .describe(
     "Reuse only to retry this same action. A new action needs a new key.",
   );
+// spec/schemas/mms-attachment-input.json.
+const attachment = z.strictObject({
+  contentType: z.string().describe("MIME type, e.g. image/jpeg."),
+  name: z.string().nullable().optional().describe("File name shown to the recipient."),
+  data: z.string().describe("Standard padded base64 of the bytes."),
+});
+/** Content types for `sms send --attach`, by lowercase file extension. */
+const attachmentTypes: Record<string, string> = {
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  gif: "image/gif",
+  webp: "image/webp",
+  bmp: "image/bmp",
+  heic: "image/heic",
+  mp4: "video/mp4",
+  "3gp": "video/3gpp",
+  mp3: "audio/mpeg",
+  m4a: "audio/mp4",
+  amr: "audio/amr",
+  ogg: "audio/ogg",
+  wav: "audio/wav",
+  vcf: "text/x-vcard",
+  txt: "text/plain",
+  pdf: "application/pdf",
+};
+/** Reads a local file into an inline attachment; the gateway checks the limits. */
+async function readAttachment(path: string) {
+  const contentType = attachmentTypes[extname(path).slice(1).toLowerCase()];
+  if (!contentType)
+    throw new Error(
+      `cannot attach ${path}: unknown file type; pass it in attachments with its contentType`,
+    );
+  const bytes = await readFile(path).catch((error: Error) => {
+    throw new Error(`cannot attach ${path}: ${error.message}`);
+  });
+  return { contentType, name: basename(path), data: bytes.toString("base64") };
+}
 // spec/webhooks.md, Events.
 const webhookEvents = z.enum([
   "message.received",
@@ -253,20 +293,44 @@ export const commands: Command[] = [
     path: ["sms", "send"],
     tool: "send_sms",
     description:
-      "Send an SMS from the device's SIM. Queues a signed command per recipient; the phone reports carrier status back. Acceptance is not delivery.",
+      "Send an SMS from the device's SIM, or one MMS per recipient when it has attachments. Queues a signed command per recipient; the phone reports carrier status back. Acceptance is not delivery.",
     positional: ["deviceId"],
     input: z.object({
       deviceId,
       recipients,
-      message: z.string().min(1).describe("SMS body."),
+      message: z
+        .string()
+        .optional()
+        .describe("Message text. Required unless there are attachments."),
       simNumber: simNumber.describe(
         "One-based SIM slot. Defaults to DEFAULT_SIM_NUMBER when set, else the phone's preferred SIM.",
       ),
+      subject: z.string().optional().describe("MMS subject; needs attachments."),
+      attachments: z
+        .array(attachment)
+        .optional()
+        .describe(
+          "JSON array of {contentType, name?, data} with base64 data. Up to 20 items and 5 MiB in total.",
+        ),
+      attach: z
+        .array(z.string().min(1))
+        .optional()
+        .describe(
+          `Local file to attach, read by the machine running simp or simp-mcp. Its extension sets the type: ${Object.keys(attachmentTypes).join(", ")}. Added after attachments.`,
+        ),
     }),
-    run: ({ client, defaultSimNumber }, { deviceId, ...body }) =>
-      client.request("POST", route("devices", deviceId, "send-sms"), {
-        body: { ...body, simNumber: body.simNumber ?? defaultSimNumber },
-      }),
+    async run({ client, defaultSimNumber }, { deviceId, attach, ...body }) {
+      const files = await Promise.all((attach ?? []).map(readAttachment));
+      return client.request("POST", route("devices", deviceId, "send-sms"), {
+        body: {
+          ...body,
+          attachments: files.length
+            ? [...(body.attachments ?? []), ...files]
+            : body.attachments,
+          simNumber: body.simNumber ?? defaultSimNumber,
+        },
+      });
+    },
   }),
   define({
     path: ["sms", "send-bulk"],
@@ -299,24 +363,46 @@ export const commands: Command[] = [
     path: ["sms", "receive"],
     tool: "receive_sms",
     description:
-      "Record an inbound SMS as if the phone reported it. Triggers the message.received webhook for every active subscriber.",
+      "Record an inbound SMS or MMS as if the phone reported it. Triggers the message.received webhook for every active subscriber.",
     positional: ["deviceId"],
     input: z.object({
       deviceId,
       sender: z.string().describe("Originating phone number."),
-      message: z.string().describe("SMS body."),
+      message: z
+        .string()
+        .optional()
+        .describe("Message text. Required unless there are attachments."),
+      subject: z.string().optional().describe("MMS subject."),
+      attachments: z
+        .array(attachment)
+        .optional()
+        .describe(
+          "JSON array of {contentType, name?, data} with base64 data. Up to 20 items and 5 MiB in total.",
+        ),
+      attach: z
+        .array(z.string().min(1))
+        .optional()
+        .describe(
+          `Local file to attach, read by the machine running simp or simp-mcp. Its extension sets the type: ${Object.keys(attachmentTypes).join(", ")}. Added after attachments.`,
+        ),
       receivedAt: z.iso
         .datetime({ offset: true })
         .optional()
         .describe("ISO-8601 timestamp; defaults to now."),
     }),
-    run: ({ client }, { deviceId, receivedAt, ...body }) =>
-      client.request("POST", route("devices", deviceId, "receive-sms"), {
+    async run({ client }, { deviceId, receivedAt, attach, ...body }) {
+      const files = await Promise.all((attach ?? []).map(readAttachment));
+      return client.request("POST", route("devices", deviceId, "receive-sms"), {
         body: {
           ...body,
+          message: body.message ?? "",
+          attachments: files.length
+            ? [...(body.attachments ?? []), ...files]
+            : body.attachments,
           receivedAtInMillis: receivedAt ? Date.parse(receivedAt) : undefined,
         },
-      }),
+      });
+    },
   }),
   define({
     path: ["sms", "status"],
@@ -381,6 +467,39 @@ export const commands: Command[] = [
     input: z.object({ deviceId, batchId: z.guid() }),
     run: ({ client }, { deviceId, batchId }) =>
       client.request("GET", route("devices", deviceId, "sms-batch", batchId)),
+  }),
+  define({
+    path: ["sms", "media"],
+    tool: "get_media",
+    description:
+      "Fetch one MMS attachment with its bytes as base64 data. A message's attachments list the media ids. With out, write the bytes to that file and return its path instead of data.",
+    positional: ["deviceId", "mediaId"],
+    input: z.object({
+      deviceId,
+      mediaId: z.guid().describe("Media id from a message's attachments."),
+      out: z
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+          "New file for the decoded bytes, on the machine running simp or simp-mcp. An existing file is never overwritten.",
+        ),
+    }),
+    async run({ client }, { deviceId, mediaId, out }) {
+      const media = (await client.request(
+        "GET",
+        route("devices", deviceId, "media", mediaId),
+      )) as Record<string, unknown>;
+      if (out === undefined) return media;
+      const { data, ...metadata } = media;
+      const path = resolve(out);
+      await writeFile(path, Buffer.from(String(data), "base64"), {
+        flag: "wx",
+      }).catch((error: Error) => {
+        throw new Error(`cannot write ${path}: ${error.message}`);
+      });
+      return { ...metadata, path };
+    },
   }),
 
   voice(

@@ -12,16 +12,36 @@ import com.vernu.sms.SimpUtils;
 import com.vernu.sms.core.*;
 import com.vernu.sms.helpers.SMSHelper;
 import com.vernu.sms.helpers.SharedPreferenceHelper;
+import com.vernu.sms.mms.MmsInbox;
+import com.vernu.sms.mms.MmsInboxWorker;
+import com.vernu.sms.mms.MmsSender;
 import com.vernu.sms.models.SMSPayload;
 
 public final class SmsProvider implements CapabilityProvider {
     private Context context;
     @Override public String name() { return "sms"; }
-    @Override public void start(Context context, GatewayRuntime host) { this.context = context; }
+    @Override public void start(Context context, GatewayRuntime host) {
+        this.context = context;
+        // Inbound MMS that arrive from now on are forwarded; older ones stay on the phone.
+        if (SimpUtils.isPermissionGranted(context, android.Manifest.permission.READ_SMS)) {
+            try { MmsInbox.startForwarding(context); } catch (RuntimeException e) { android.util.Log.w("SIMP-MMS", "Cannot read the MMS store: " + e.getMessage()); }
+            // Catch up on MMS downloaded while the app was stopped or offline.
+            MmsInboxWorker.enqueue(context, "start", 5);
+        }
+    }
     @Override public JsonObject health() {
-        JsonObject result = new JsonObject(); result.addProperty("permission", context != null && SimpUtils.isPermissionGranted(context, android.Manifest.permission.SEND_SMS)); return result;
+        JsonObject result = new JsonObject(); result.addProperty("permission", context != null && SimpUtils.isPermissionGranted(context, android.Manifest.permission.SEND_SMS));
+        if (context != null) result.addProperty("mmsReceivePermission", SimpUtils.isPermissionGranted(context, android.Manifest.permission.RECEIVE_MMS));
+        return result;
     }
     @Override public JsonObject execute(String type, JsonObject params) {
+        if ("mms.send".equals(type)) {
+            String smsId = params.has("smsId") ? params.get("smsId").getAsString() : null, batchId = params.has("smsBatchId") ? params.get("smsBatchId").getAsString() : null;
+            Integer simNumber = params.has("simNumber") && !params.get("simNumber").isJsonNull() ? params.get("simNumber").getAsInt() : null;
+            notifyStatus("MMS Sending", "Sending an MMS");
+            MmsSender.send(context, params, subscription(simNumber, smsId, batchId));
+            JsonObject result = new JsonObject(); result.addProperty("submitted", true); return result;
+        }
         if (!"sms.send".equals(type)) throw new IllegalArgumentException("Unknown SMS command");
         SMSPayload sms = new Gson().fromJson(params, SMSPayload.class);
         if (sms.getRecipients() == null || sms.getRecipients().length == 0) throw new IllegalArgumentException("SMS recipients are required");
@@ -41,12 +61,7 @@ public final class SmsProvider implements CapabilityProvider {
             }
         }
         notifyStatus("SMS Sending", "Sending to " + sms.getRecipients().length + " recipient(s)");
-        int subscription = SharedPreferenceHelper.getSharedPreferenceInt(context, AppConstants.SHARED_PREFS_PREFERRED_SIM_KEY, -1);
-        if (sms.getSimNumber() != null) {
-            subscription = -1;
-            for (SubscriptionInfo sim : SimpUtils.getAvailableSimSlots(context)) if (sim.getSimSlotIndex() == sms.getSimNumber() - 1) subscription = sim.getSubscriptionId();
-            if (subscription == -1) { SMSHelper.reportError(context, sms.getSmsId(), sms.getSmsBatchId(), "SIM_NOT_AVAILABLE", "Requested SIM is unavailable"); throw new IllegalStateException("Requested SIM is unavailable"); }
-        }
+        int subscription = subscription(sms.getSimNumber(), sms.getSmsId(), sms.getSmsBatchId());
         int submitted = 0;
         for (String recipient : sms.getRecipients()) {
             boolean sent = subscription == -1 ? SMSHelper.sendSMS(recipient, sms.getMessage(), sms.getSmsId(), sms.getSmsBatchId(), context)
@@ -56,6 +71,13 @@ public final class SmsProvider implements CapabilityProvider {
         notifyStatus(submitted == sms.getRecipients().length ? "SMS Submitted" : submitted > 0 ? "SMS Partially Submitted" : "SMS Failed", submitted + " submitted; " + (sms.getRecipients().length - submitted) + " failed. Delivery updates follow separately.");
         if (submitted != sms.getRecipients().length) throw new IllegalStateException("Android rejected one or more SMS submissions; see SMS status");
         JsonObject result = new JsonObject(); result.addProperty("submitted", true); return result;
+    }
+    /** The requested 1-based SIM slot's subscription, else the preferred one, else -1 for Android's default. */
+    private int subscription(Integer simNumber, String smsId, String batchId) {
+        if (simNumber == null) return SharedPreferenceHelper.getSharedPreferenceInt(context, AppConstants.SHARED_PREFS_PREFERRED_SIM_KEY, -1);
+        for (SubscriptionInfo sim : SimpUtils.getAvailableSimSlots(context)) if (sim.getSimSlotIndex() == simNumber - 1) return sim.getSubscriptionId();
+        SMSHelper.reportError(context, smsId, batchId, "SIM_NOT_AVAILABLE", "Requested SIM is unavailable");
+        throw new IllegalStateException("Requested SIM is unavailable");
     }
     private void notifyStatus(String title, String message) {
         NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);

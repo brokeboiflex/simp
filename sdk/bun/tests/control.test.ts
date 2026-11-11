@@ -66,4 +66,17 @@ describe("spec/core control contract", () => {
     }
     expect(cp.submit(f.id, { type: "voice.dial", params: { number: "+48123456789", mode: "raw", simNumber: 0 }, idempotencyKey: "sim" })).rejects.toThrow("SIM");
   });
+  test("mms.send needs the sms grant, allows the 24 h SMS TTL and carries attachment metadata, never bytes", async () => {
+    const f = devicesFixture(); const cp = new ControlPlane(f.devices, memoryState());
+    const attachment = { id: crypto.randomUUID(), contentType: "image/png", name: null, size: 10 };
+    const params = { smsId: crypto.randomUUID(), smsBatchId: crypto.randomUUID(), message: "", recipients: ["+48123456789"], subject: "s", attachments: [attachment] };
+    expect((await cp.submit(f.id, { type: "mms.send", params, idempotencyKey: "mms", ttlMs: 86400000 })).scope).toBe("sms");
+    await expect(cp.submit(f.id, { type: "mms.send", params, idempotencyKey: "ttl", ttlMs: 86400001 })).rejects.toThrow("TTL");
+    for (const bad of [{ ...params, attachments: [] }, { ...params, attachments: [{ ...attachment, data: "AA==" }] },
+      { ...params, attachments: [{ ...attachment, contentType: "Image/PNG" }] }, { ...params, attachments: [{ ...attachment, size: 0 }] },
+      { ...params, subject: "" }, { ...params, message: undefined }])
+      await expect(cp.submit(f.id, { type: "mms.send", params: bad, idempotencyKey: crypto.randomUUID() })).rejects.toThrow("Invalid MMS command");
+    await cp.grant(f.id, ["voice"]);
+    await expect(cp.submit(f.id, { type: "mms.send", params, idempotencyKey: "no-grant" })).rejects.toThrow("no sms grant");
+  });
 });

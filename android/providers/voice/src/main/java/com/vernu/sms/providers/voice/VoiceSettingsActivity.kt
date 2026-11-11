@@ -40,11 +40,11 @@ class VoiceSettingsActivity : Activity() {
             if (Build.VERSION.SDK_INT >= 29) startActivityForResult(getSystemService(RoleManager::class.java).createRequestRoleIntent(RoleManager.ROLE_DIALER), 71)
             else startActivity(Intent(TelecomManager.ACTION_CHANGE_DEFAULT_DIALER).putExtra(TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME, packageName))
         }
-        button("3. Allow Shizuku") {
-            if (!Shizuku.pingBinder()) { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://shizuku.rikka.app/download/"))); return@button }
+        button("3. Start and allow Shizuku") {
+            if (!Shizuku.pingBinder()) { startActivity(ShizukuGuide.openIntent(this)); return@button }
             if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) Shizuku.requestPermission(72)
         }
-        text("Start Shizuku again after each reboot. Keep the phone powered and allow SIMP and Shizuku to run in the background in your vendor's battery settings.")
+        text("Shizuku stops on every reboot. If voice waits on it for a minute, SIMP shows an alert on its main screen and a notification: connect to Wi-Fi, open Shizuku and tap Start under wireless debugging. On Android 13+, Shizuku 13.6 can start itself on trusted Wi-Fi, but 13.6.0 crashes on some MediaTek phones, which need 13.5.4. Keep the phone powered and allow SIMP and Shizuku to run in the background in your vendor's battery settings.")
         val config = JsonParser.parseString(engine.prefs.getString("sip", "{}")).asJsonObject
         val fields = linkedMapOf<String, EditText>()
         for ((key, hint) in linkedMapOf("host" to "PBX hostname (TLS certificate must match)", "port" to "TLS port (5061)", "username" to "SIP username", "password" to "SIP password", "inboundNumber" to "PBX destination for incoming SIM calls", "simNumber" to "SIM slot (1-based, optional)")) {

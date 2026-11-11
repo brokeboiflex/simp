@@ -1,12 +1,14 @@
 import type { ServerWebSocket } from "bun";
 import {
-  canonicalId, ControlPlane, createSender, FcmClient, HttpError, object, requireDeviceAccess,
+  canonicalId, ControlPlane, createSender, FcmClient, HttpError, MAX_MMS_BYTES, object, requireDeviceAccess,
   requireServer, resolveDeviceByApiKey, toResponse, verifyServerSecret,
   type FcmConfig, type Sender, type StateStore, type Stores, type Scope, type CommandInput, type ResultInput,
 } from "@anytech/simp";
 import { smsRoutes } from "./sms-routes";
 
 export interface GatewayConfig { stores: Stores; state: StateStore; serverSecret: string; fcm: FcmConfig }
+/** Bun.serve body limit: base64 of the largest MMS (5 MiB decoded) plus 128 KiB for the rest of the JSON. */
+export const MAX_REQUEST_BODY_BYTES = Math.ceil(MAX_MMS_BYTES / 3) * 4 + 131072;
 interface SocketData {
   deviceId: string; key: string; role: "device" | "consumer"; channel: "control" | "audio";
   callId?: string; lastSeen: number; chain: Promise<void>;
@@ -30,13 +32,16 @@ export function createGateway(config: GatewayConfig) {
   const activeCalls = new Map<string, { callId: string; mode: string }>();
   const audio = new Map<string, { device?: Socket; consumer?: Socket }>();
   const sender: Sender = createSender({ ...config, smsTransport: {
+    supportsMms: true,
     async sendEach(messages, deviceId) {
       if (!deviceId) throw new Error("SMS delivery requires a target device");
       const responses = [];
       for (const message of messages) {
         try {
           const params = JSON.parse(message.data!.smsData);
-          const queued = await control.submit(deviceId, { type: "sms.send", params, idempotencyKey: `sms:${params.smsId}`, ttlMs: 86400000 });
+          // Attachments make it an MMS (spec/modules/sms/README.md); params carry metadata, never bytes.
+          const type = params.attachments?.length ? "mms.send" : "sms.send";
+          const queued = await control.submit(deviceId, { type, params, idempotencyKey: `sms:${params.smsId}`, ttlMs: 86400000 });
           responses.push({ success: true as const, messageId: queued.id });
         } catch (error) {
           responses.push({ success: false as const, error: { message: error instanceof Error ? error.message : "Queue failed" } });

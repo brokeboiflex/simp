@@ -136,6 +136,18 @@ export async function smsRoutes(req: Request, url: URL, parts: string[], sender:
         return json(await sender.getSmsBatch(deviceId, batchId));
       }
 
+      if (
+        parts[0] === "devices" &&
+        parts[2] === "media" &&
+        parts.length === 4 &&
+        method === "GET"
+      ) {
+        const deviceId = parts[1];
+        const mediaId = parts[3];
+        await requireDeviceAccess(stores.devices, req, deviceId, secret);
+        return json(await sender.getMedia(deviceId, mediaId));
+      }
+
       // --- Stats ---
       if (parts[0] === "stats" && parts.length === 1 && method === "GET") {
         requireServer(req, secret);

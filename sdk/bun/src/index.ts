@@ -39,6 +39,7 @@ export {
   getReceivedSMS,
   getSMS,
   getSmsBatch,
+  getMedia,
   type SendSMSInput,
   type SendBulkSMSInput,
   type SendSMSResult,
@@ -46,6 +47,12 @@ export {
   type UpdateSMSStatusInput,
   type MessagesOptions,
 } from "./sms";
+
+export {
+  MAX_MMS_ATTACHMENTS,
+  MAX_MMS_BYTES,
+  MAX_MMS_SUBJECT,
+} from "./mms";
 
 export {
   HttpError,
@@ -83,6 +90,9 @@ export {
 
 export type {
   Device,
+  Media,
+  MmsAttachment,
+  MmsAttachmentInput,
   Sms,
   SmsBatch,
   WebhookSubscription,
@@ -98,6 +108,8 @@ export type {
   NewDevice,
   DeviceUpdate,
   NewSms,
+  NewMedia,
+  StoredMedia,
   SmsUpdate,
   NewSmsBatch,
   SmsBatchUpdate,

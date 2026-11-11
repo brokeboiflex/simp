@@ -36,6 +36,9 @@ const SCHEMA_ORDER = [
   "device.json",
   "registered-device.json",
   "register-device-input.json",
+  "mms-attachment.json",
+  "mms-attachment-input.json",
+  "media.json",
   "sms.json",
   "sms-batch.json",
   "send-sms-input.json",
@@ -152,6 +155,9 @@ async function main() {
     style: { semi: true, singleQuote: false },
     unreachableDefinitions: false,
     additionalProperties: false,
+    // A bound above this emits a plain array instead of one tuple per length
+    // (attachments allow 20); minItems: 1 still emits [T, ...T[]].
+    maxItems: 1,
   });
 
   // Post-process: map `format: "date-time"` to `Date`. The generator

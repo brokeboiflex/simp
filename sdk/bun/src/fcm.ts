@@ -102,4 +102,10 @@ export class FcmClient {
 /** Delivery adapter shared by legacy FCM and SIMP durable commands. */
 export interface SmsTransport {
   sendEach(messages: FcmMessage[], deviceId?: string): Promise<FcmSendResponse>;
+  /**
+   * True when the transport delivers `mms.send` commands. Legacy FCM `smsData`
+   * carries no attachments (spec/fcm.md), so an MMS send to a transport
+   * without it is rejected before anything is stored.
+   */
+  supportsMms?: boolean;
 }

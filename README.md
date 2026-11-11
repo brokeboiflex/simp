@@ -50,8 +50,9 @@ bun test sdk/bun/tests server/tests cli/tests simp-mcp/tests
 
 For the PostgreSQL server, copy `server/.env.example` to `server/.env`, fill in
 your database, server secret and Firebase project/credentials, and apply
-`sdk/bun/schema.sql` to that database. Existing installations also need the new
-`simp_state` table; the schema uses `CREATE TABLE IF NOT EXISTS`.
+`sdk/bun/schema.sql` to that database. Re-apply it to upgrade an existing
+installation: it only creates missing tables and columns (`simp_state`, and
+`sms_media` plus `sms.subject`/`sms.attachments` for MMS).
 
 Existing Google Application Default Credentials work through
 `GOOGLE_APPLICATION_CREDENTIALS`; leave the Firebase email/private-key pair empty

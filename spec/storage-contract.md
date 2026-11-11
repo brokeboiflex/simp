@@ -131,7 +131,20 @@ listByDevice(deviceId, opts?) -> Paginated<Sms>
 
 listForBatch(batchId) -> [Sms]
   All messages in a batch. Order is storage-defined.
+
+// ── media ─────────────────────────────────────────────────────────
+
+saveMedia(input: NewMedia) -> MmsAttachment
+  Store one attachment's bytes. Storage assigns `id` and `createdAt`
+  and sets `size` to the byte length. Bytes are immutable.
+
+getMedia(id) -> Media | null
+  The metadata, `deviceId`, `createdAt` and bytes. Callers check
+  `deviceId` before returning it.
 ```
+
+Media can reach 5 MiB. A document store with a smaller document limit
+(Firestore allows 1 MiB) splits the bytes across several documents.
 
 ### `NewSmsBatch` (input)
 
@@ -164,6 +177,8 @@ listForBatch(batchId) -> [Sms]
   deviceId:      string
   smsBatchId?:   string | null
   message:       string | null
+  subject?:      string | null
+  attachments?:  MmsAttachment[] | null  // as returned by saveMedia
   type:          "SENT" | "RECEIVED"
   recipient?:    string | null
   sender?:       string | null
@@ -171,6 +186,17 @@ listForBatch(batchId) -> [Sms]
   metadata?:     object | null
   receivedAt?:   iso8601 | null
   requestedAt?:  iso8601 | null
+}
+```
+
+### `NewMedia` (input)
+
+```text
+{
+  deviceId:     string
+  contentType:  string                  // lowercase
+  name:         string | null
+  data:         bytes                   // at least 1 byte
 }
 ```
 

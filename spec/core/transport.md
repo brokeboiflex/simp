@@ -7,10 +7,10 @@ are relative to the configured API base URL. The reference server also mounts
 
 ## Commands
 
-An envelope has `version: 1`, UUID `id`, `deviceId`, `type`, `scope` (`sms` or
-`voice`), object `params`, `idempotencyKey` (1–128 characters), and integer Unix
+An envelope has `version: 1`, UUID `id`, `deviceId`, `type`, `scope` (`voice`
+for `voice.*` types, `sms` for `sms.*` and `mms.*`), object `params`, `idempotencyKey` (1–128 characters), and integer Unix
 millisecond `createdAt` and `expiresAt`. Commands expire after 120 seconds by
-default (maximum 300 seconds for voice, 24 hours for SMS). Reusing a key with
+default (maximum 300 seconds for voice, 24 hours for SMS and MMS). Reusing a key with
 different type/params is a 409. Each device executes a command at most once.
 The phone journals an execution claim before performing a side effect; if it
 crashes in that interval, it reports `indeterminate` instead of repeating a call

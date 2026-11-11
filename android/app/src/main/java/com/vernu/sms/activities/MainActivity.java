@@ -4,6 +4,7 @@ import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import android.content.ActivityNotFoundException;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
@@ -15,6 +16,7 @@ import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.ImageButton;
+import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.Switch;
@@ -29,12 +31,14 @@ import com.vernu.sms.AppConstants;
 import com.vernu.sms.BuildConfig;
 import com.vernu.sms.SimpUtils;
 import com.vernu.sms.R;
+import com.vernu.sms.core.SetupAlerts;
 import com.vernu.sms.dtos.RegisterDeviceInputDTO;
 import com.vernu.sms.dtos.RegisterDeviceResponseDTO;
 import com.vernu.sms.helpers.SharedPreferenceHelper;
 import com.vernu.sms.helpers.VersionTracker;
 import com.google.firebase.crashlytics.FirebaseCrashlytics;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Objects;
 import retrofit2.Call;
 import retrofit2.Callback;
@@ -52,6 +56,8 @@ public class MainActivity extends AppCompatActivity {
     private View overallStatusDot, statusServerDot, statusDeviceDot, statusGatewayDot, statusPermissionsDot;
     private RadioGroup defaultSimSlotRadioGroup;
     private ImageButton settingsButton;
+    private LinearLayout setupAlertsBox;
+    private final Runnable setupAlertsChanged = () -> runOnUiThread(this::renderSetupAlerts);
     private static final int STATUS_OK = 0;
     private static final int STATUS_WARN = 1;
     private static final int STATUS_ERR = 2;
@@ -94,6 +100,7 @@ public class MainActivity extends AppCompatActivity {
         statusDeviceDot = findViewById(R.id.statusDeviceDot);
         statusGatewayDot = findViewById(R.id.statusGatewayDot);
         statusPermissionsDot = findViewById(R.id.statusPermissionsDot);
+        setupAlertsBox = findViewById(R.id.setupAlertsBox);
         // checkUpdatesBtn = findViewById(R.id.checkUpdatesBtn);
 
         deviceIdTxt.setText(deviceId == null || deviceId.isEmpty() ? "Not registered" : deviceId);
@@ -259,9 +266,51 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
-        if (overallStatusTxt != null) {
-            refreshStatusIndicators();
+        SetupAlerts.addListener(setupAlertsChanged);
+        renderSetupAlerts();
+    }
+
+    @Override
+    protected void onPause() {
+        SetupAlerts.removeListener(setupAlertsChanged);
+        super.onPause();
+    }
+
+    /** Steps a capability needs from the user, such as starting Shizuku after a reboot. */
+    private void renderSetupAlerts() {
+        List<SetupAlerts.Alert> alerts = SetupAlerts.active();
+        setupAlertsBox.removeAllViews();
+        setupAlertsBox.setVisibility(alerts.isEmpty() ? View.GONE : View.VISIBLE);
+        int pad = Math.round(14 * getResources().getDisplayMetrics().density);
+        for (SetupAlerts.Alert alert : alerts) {
+            LinearLayout card = new LinearLayout(this);
+            card.setOrientation(LinearLayout.VERTICAL);
+            card.setPadding(pad, pad, pad, pad / 2);
+            card.setBackgroundColor(ContextCompat.getColor(this, R.color.background_secondary));
+            TextView title = new TextView(this);
+            title.setText(alert.title);
+            title.setTextSize(16);
+            title.setTypeface(title.getTypeface(), android.graphics.Typeface.BOLD);
+            title.setTextColor(ContextCompat.getColor(this, R.color.status_warn));
+            TextView text = new TextView(this);
+            text.setText(alert.text);
+            text.setTextSize(14);
+            text.setTextColor(ContextCompat.getColor(this, R.color.text_primary));
+            text.setPadding(0, pad / 3, 0, 0);
+            Button action = new com.google.android.material.button.MaterialButton(this);
+            action.setText(alert.actionLabel);
+            action.setOnClickListener(view -> {
+                try { startActivity(alert.action); }
+                catch (ActivityNotFoundException e) { Snackbar.make(view, "No app can open this step", Snackbar.LENGTH_LONG).show(); }
+            });
+            card.addView(title);
+            card.addView(text);
+            card.addView(action);
+            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
+            params.bottomMargin = pad / 2;
+            setupAlertsBox.addView(card, params);
         }
+        refreshStatusIndicators();
     }
 
     private void refreshStatusIndicators() {
@@ -281,7 +330,7 @@ public class MainActivity extends AppCompatActivity {
         if (!registered || !permissionsGranted) {
             overallStatus = STATUS_ERR;
             overallLabel = "Blocked";
-        } else if (!gatewayEnabled || !serverConfigured) {
+        } else if (!gatewayEnabled || !serverConfigured || !SetupAlerts.active().isEmpty()) {
             overallStatus = STATUS_WARN;
             overallLabel = "Attention";
         }

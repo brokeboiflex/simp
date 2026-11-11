@@ -51,14 +51,15 @@ shell history or the process list.
 | `devices capabilities <deviceId>` | `device_capabilities` | `GET /devices/:id/capabilities` |
 | `devices scopes <deviceId> --scopes …` | `set_device_scopes` | `PATCH /devices/:id/capabilities` |
 | `devices events <deviceId> [--after n]` | `device_events` | `GET /devices/:id/events` |
-| `sms send <deviceId> --recipients … --message …` | `send_sms` | `POST /devices/:id/send-sms` |
+| `sms send <deviceId> --recipients … --message … [--attach file]` | `send_sms` | `POST /devices/:id/send-sms` |
 | `sms send-bulk <deviceId> --input file.json` | `send_bulk_sms` | `POST /devices/:id/send-bulk-sms` |
-| `sms receive <deviceId> --sender … --message …` | `receive_sms` | `POST /devices/:id/receive-sms` |
+| `sms receive <deviceId> --sender … --message … [--attach file]` | `receive_sms` | `POST /devices/:id/receive-sms` |
 | `sms status <deviceId> --sms-id … --status …` | `update_sms_status` | `PATCH /devices/:id/sms-status` |
 | `sms list <deviceId> [--type sent]` | `list_messages` | `GET /devices/:id/messages` |
 | `sms received <deviceId>` | `list_received_sms` | `GET /devices/:id/get-received-sms` |
 | `sms get <deviceId> <smsId>` | `get_message` | `GET /devices/:id/sms/:smsId` |
 | `sms batch <deviceId> <batchId>` | `get_sms_batch` | `GET /devices/:id/sms-batch/:batchId` |
+| `sms media <deviceId> <mediaId> [--out file]` | `get_media` | `GET /devices/:id/media/:mediaId` |
 | `voice preflight\|configure\|dial\|answer\|hangup\|dtmf <deviceId> …` | `voice_<type>` | `POST /devices/:id/commands` |
 | `commands get <deviceId> <commandId>` | `command_result` | `GET /devices/:id/commands/:commandId` |
 | `webhooks create\|list\|get\|update` | `create_webhook`, … | `/webhooks` |
@@ -77,6 +78,18 @@ Options are the API's field names in kebab-case (`simNumber` → `--sim-number`)
   keys are the API's camelCase field names (`simNumber`, not `sim-number`).
   Unknown keys are rejected. Options given on the command line take precedence.
   Use it for SIP passwords and webhook signing secrets.
+
+`sms send` sends one MMS per recipient when it has attachments. `--attach <file>`
+(repeatable) attaches a local file, typed by its extension: jpg, jpeg, png, gif,
+webp, bmp, heic, mp4, 3gp, mp3, m4a, amr, ogg, wav, vcf, txt or pdf. For any other
+type pass `--attachments` a JSON array of `{contentType, name?, data}` with base64
+`data`; `--attach` files follow those. With attachments `--message` may be
+omitted, and `--subject` sets the MMS subject. A request carries at most 20
+attachments and 5 MiB; the phone also applies its carrier's limit. Each message's
+`attachments` list media ids; `sms media` prints one with base64 `data`, or with
+`--out <file>` writes the bytes to that new file (never overwriting one) and
+prints `path` instead of `data`. Files are read and written by the machine running
+`simp` or simp-mcp, so an MCP client can attach any file that process can read.
 
 The voice commands queue signed commands for the phone and print
 `{commandId, status}`. `--idempotency-key` is required: use a fresh key for
@@ -108,7 +121,7 @@ within 30 s fails with exit 1.
 | Exit | Meaning |
 | --- | --- |
 | 0 | Success |
-| 1 | The gateway rejected the request (`simp: HTTP 403: Device has no voice grant`) or was unreachable |
+| 1 | The gateway rejected the request (`simp: HTTP 403: Device has no voice grant`) or was unreachable, or an `--attach`/`--out` file could not be read or written |
 | 2 | Usage or configuration error (bad option, URL, `SERVER_SECRET` or `DEFAULT_SIM_NUMBER`), found before any request is sent |
 
 ## Examples
@@ -118,6 +131,8 @@ export SIMP_URL=https://gw.example/ SERVER_SECRET=…   # private values
 simp enroll --scopes sms --scopes voice
 simp devices list | jq -r '.[].id'
 simp sms send "$DEVICE_ID" --recipients +48123456789 --message "Gateway test" --sim-number 1
+simp sms send "$DEVICE_ID" --recipients +48123456789 --subject "MMS test" --attach photo.jpg
+simp sms media "$DEVICE_ID" "$MEDIA_ID" --out received.jpg
 simp devices scopes "$DEVICE_ID" --scopes sms --scopes voice
 simp voice configure "$DEVICE_ID" --idempotency-key sip-1 --input sip.json
 simp voice dial "$DEVICE_ID" --number +48123456789 --mode sip --sip-target 1000 --idempotency-key call-001

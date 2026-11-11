@@ -30,6 +30,7 @@ import type {
   ListNotificationsOptions,
   ListSmsOptions,
   NewDevice,
+  NewMedia,
   NewSms,
   NewSmsBatch,
   NewWebhookNotification,
@@ -38,6 +39,7 @@ import type {
   SmsStore,
   SmsUpdate,
   StatsTotals,
+  StoredMedia,
   Stores,
   WebhookNotificationUpdate,
   WebhookSubscriptionUpdate,
@@ -45,6 +47,7 @@ import type {
 } from "../../src/abstractions";
 import type {
   Device,
+  MmsAttachment,
   Paginated,
   Sms,
   SmsBatch,
@@ -55,6 +58,7 @@ import {
   devices as devicesTable,
   sms as smsTable,
   smsBatches as smsBatchesTable,
+  smsMedia as smsMediaTable,
   webhookNotifications as webhookNotificationsTable,
   webhookSubscriptions as webhookSubscriptionsTable,
 } from "./schema";
@@ -211,6 +215,8 @@ export function createSmsStore(db: DrizzleDb): SmsStore {
           deviceId: input.deviceId,
           smsBatchId: input.smsBatchId ?? null,
           message: input.message,
+          subject: input.subject ?? null,
+          attachments: input.attachments ?? null,
           type: input.type,
           recipient: input.recipient ?? null,
           sender: input.sender ?? null,
@@ -291,6 +297,35 @@ export function createSmsStore(db: DrizzleDb): SmsStore {
         .from(smsTable)
         .where(eq(smsTable.smsBatchId, batchId))
         .orderBy(desc(smsTable.createdAt))) as Sms[];
+    },
+
+    async saveMedia(input: NewMedia): Promise<MmsAttachment> {
+      const [row] = await db
+        .insert(smsMediaTable)
+        .values({
+          deviceId: input.deviceId,
+          contentType: input.contentType,
+          name: input.name,
+          size: input.data.byteLength,
+          data: input.data,
+        })
+        .returning({
+          id: smsMediaTable.id,
+          contentType: smsMediaTable.contentType,
+          name: smsMediaTable.name,
+          size: smsMediaTable.size,
+        });
+      if (!row) throw new Error("insert sms_media returned no row");
+      return row;
+    },
+
+    async getMedia(id: string): Promise<StoredMedia | null> {
+      const [row] = await db
+        .select()
+        .from(smsMediaTable)
+        .where(eq(smsMediaTable.id, id))
+        .limit(1);
+      return row ?? null;
     },
   };
 }

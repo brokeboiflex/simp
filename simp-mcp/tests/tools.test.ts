@@ -108,11 +108,11 @@ test("tools are exactly the CLI commands, keeping the earlier tool names", async
   ])
     expect(names).toContain(name);
   const send = tools.find((t) => t.name === "send_sms")!;
-  expect(send.inputSchema.required).toEqual([
-    "deviceId",
-    "recipients",
-    "message",
-  ]);
+  // An MMS may have no text (spec/schemas/send-sms-input.json).
+  expect(send.inputSchema.required).toEqual(["deviceId", "recipients"]);
+  expect(Object.keys(send.inputSchema.properties ?? {})).toEqual(
+    expect.arrayContaining(["message", "subject", "attachments", "attach"]),
+  );
 });
 
 test("a tool returns the same JSON the CLI prints", async () => {

@@ -14,6 +14,7 @@ import type {
 } from "./sms";
 import type {
   Device,
+  Media,
   Paginated,
   Sms,
   SmsBatch,
@@ -48,6 +49,7 @@ import {
   type UpdateDeviceInput,
 } from "./devices";
 import {
+  getMedia,
   getMessages,
   getReceivedSMS,
   getSMS,
@@ -92,6 +94,8 @@ export interface Sender {
     deviceId: string,
     batchId: string,
   ): Promise<{ batch: SmsBatch; messages: Sms[] }>;
+  /** One MMS attachment with base64 `data`; 403 if another device owns it. */
+  getMedia(deviceId: string, mediaId: string): Promise<Media>;
 
   // stats
   getStats(): Promise<{
@@ -144,6 +148,7 @@ export function createSender(config: SenderConfig): Sender {
     getSMS: (deviceId, smsId) => getSMS(stores.sms, deviceId, smsId),
     getSmsBatch: (deviceId, batchId) =>
       getSmsBatch(stores.sms, deviceId, batchId),
+    getMedia: (deviceId, mediaId) => getMedia(stores.sms, deviceId, mediaId),
 
     async getStats() {
       const totals = await stores.devices.totals();

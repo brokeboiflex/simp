@@ -5,6 +5,9 @@
  * Collection layout:
  *   - `sms_batches/{batchId}` — one document per logical batch.
  *   - `sms/{smsId}`           — one document per individual message.
+ *   - `sms_media/{mediaId}`   — MMS attachment metadata; its bytes live in
+ *     `sms_media/{mediaId}/chunks/{0..chunkCount-1}`, at most 512 KiB each,
+ *     because a document is limited to 1 MiB and media can reach 5 MiB.
  *
  * Required composite indexes (see firestore.indexes.json):
  *   - sms: (deviceId ASC, createdAt DESC)            — `listByDevice` w/o type filter
@@ -15,6 +18,8 @@
 import { type Firestore, Timestamp } from "firebase-admin/firestore";
 import type {
   ListSmsOptions,
+  MmsAttachment,
+  NewMedia,
   NewSms,
   NewSmsBatch,
   Paginated,
@@ -23,12 +28,16 @@ import type {
   SmsBatchUpdate,
   SmsStore,
   SmsUpdate,
+  StoredMedia,
 } from "@anytech/simp";
 import { randomUUID } from "node:crypto";
 import { stripUndefined, toDate } from "./conversions";
 
 const BATCHES = "sms_batches";
 const MESSAGES = "sms";
+const MEDIA = "sms_media";
+const CHUNKS = "chunks";
+const CHUNK_BYTES = 512 * 1024;
 
 function fromBatchDoc(id: string, data: Record<string, unknown>): SmsBatch {
   return {
@@ -56,6 +65,8 @@ function fromSmsDoc(id: string, data: Record<string, unknown>): Sms {
     deviceId: String(data.deviceId),
     smsBatchId: (data.smsBatchId as string | null) ?? null,
     message: (data.message as string | null) ?? null,
+    subject: (data.subject as string | null) ?? null,
+    attachments: (data.attachments as MmsAttachment[] | null) ?? null,
     type: data.type === "RECEIVED" ? "RECEIVED" : "SENT",
     sender: (data.sender as string | null) ?? null,
     recipient: (data.recipient as string | null) ?? null,
@@ -76,6 +87,7 @@ function fromSmsDoc(id: string, data: Record<string, unknown>): Sms {
 export function createSmsStore(firestore: Firestore): SmsStore {
   const batchCol = firestore.collection(BATCHES);
   const msgCol = firestore.collection(MESSAGES);
+  const mediaCol = firestore.collection(MEDIA);
 
   return {
     // ── batches ────────────────────────────────────────────────────────
@@ -124,6 +136,8 @@ export function createSmsStore(firestore: Firestore): SmsStore {
         deviceId: input.deviceId,
         smsBatchId: input.smsBatchId ?? null,
         message: input.message ?? null,
+        subject: input.subject ?? null,
+        attachments: input.attachments ?? null,
         type: input.type,
         sender: input.sender ?? null,
         recipient: input.recipient ?? null,
@@ -194,6 +208,66 @@ export function createSmsStore(firestore: Firestore): SmsStore {
         .orderBy("createdAt", "asc")
         .get();
       return snap.docs.map((d) => fromSmsDoc(d.id, d.data() ?? {}));
+    },
+
+    // ── media ──────────────────────────────────────────────────────────
+    async saveMedia(input: NewMedia): Promise<MmsAttachment> {
+      const id = randomUUID();
+      const ref = mediaCol.doc(id);
+      const bytes = Buffer.from(
+        input.data.buffer,
+        input.data.byteOffset,
+        input.data.byteLength,
+      );
+      const chunkCount = Math.ceil(bytes.length / CHUNK_BYTES);
+      // One batch, so the metadata never exists without all of its chunks.
+      const batch = firestore.batch();
+      for (let i = 0; i < chunkCount; i++) {
+        batch.set(ref.collection(CHUNKS).doc(String(i)), {
+          data: bytes.subarray(i * CHUNK_BYTES, (i + 1) * CHUNK_BYTES),
+        });
+      }
+      batch.set(ref, {
+        deviceId: input.deviceId,
+        contentType: input.contentType,
+        name: input.name,
+        size: bytes.length,
+        chunkCount,
+        createdAt: Timestamp.now(),
+      });
+      await batch.commit();
+      return {
+        id,
+        contentType: input.contentType,
+        name: input.name,
+        size: bytes.length,
+      };
+    },
+
+    async getMedia(id: string): Promise<StoredMedia | null> {
+      const ref = mediaCol.doc(id);
+      const snap = await ref.get();
+      if (!snap.exists) return null;
+      const data = snap.data() ?? {};
+      const refs = Array.from({ length: Number(data.chunkCount ?? 0) }, (_, i) =>
+        ref.collection(CHUNKS).doc(String(i)),
+      );
+      const chunks = refs.length ? await firestore.getAll(...refs) : [];
+      const parts = chunks.map((chunk) => {
+        const part = chunk.get("data");
+        if (!(part instanceof Uint8Array))
+          throw new Error(`${MEDIA}/${id} is missing chunk ${chunk.id}`);
+        return part;
+      });
+      return {
+        id,
+        deviceId: String(data.deviceId),
+        contentType: String(data.contentType),
+        name: (data.name as string | null) ?? null,
+        size: Number(data.size),
+        data: Buffer.concat(parts),
+        createdAt: toDate(data.createdAt) ?? new Date(),
+      };
     },
   };
 }

@@ -27,8 +27,12 @@ public final class CommandVerifier {
         JsonObject command = JsonParser.parseString(new String(decoded, StandardCharsets.UTF_8)).getAsJsonObject();
         if (command.get("version").getAsInt() != 1 || !deviceId.equals(command.get("deviceId").getAsString())) throw new SecurityException("Wrong command target/version");
         java.util.UUID.fromString(command.get("id").getAsString());
-        String scope = command.get("scope").getAsString();
-        if (!command.get("type").getAsString().startsWith(scope + ".")) throw new SecurityException("Wrong command scope");
+        if (!command.get("scope").getAsString().equals(scopeOf(command.get("type").getAsString()))) throw new SecurityException("Wrong command scope");
         return command;
+    }
+    /** spec/core/transport.md: voice.* needs the voice grant; sms.* and mms.* need sms. */
+    static String scopeOf(String type) {
+        if (type.startsWith("voice.")) return "voice";
+        return type.startsWith("sms.") || type.startsWith("mms.") ? "sms" : null;
     }
 }

@@ -2,12 +2,19 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://anytech.dev/schemas/receive-sms-input.json",
   "title": "ReceiveSmsInput",
-  "description": "Body of `POST /devices/:id/receive-sms`. Called by the phone when it receives an SMS.",
+  "description": "Body of `POST /devices/:id/receive-sms`. Called by the phone when it receives an SMS or MMS. `message` is required and non-empty unless `attachments` has at least one item.",
   "type": "object",
-  "required": ["sender", "message"],
+  "required": ["sender"],
   "properties": {
     "sender": { "type": "string" },
-    "message": { "type": "string" },
+    "message": { "type": "string", "description": "Text. For an MMS, its text parts joined with newlines; may be empty." },
+    "subject": { "type": ["string", "null"], "maxLength": 256, "description": "MMS subject." },
+    "attachments": {
+      "type": "array",
+      "maxItems": 20,
+      "items": { "$ref": "./mms-attachment-input.json" },
+      "description": "Non-text MMS parts. Same limits as sending: 20 items and 5 MiB decoded in total."
+    },
     "receivedAt": { "type": "string", "format": "date-time" },
     "receivedAtInMillis": {
       "type": "integer",
