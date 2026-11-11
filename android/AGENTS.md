@@ -27,7 +27,7 @@ From `android/`:
 
 ## Permissions + settings
 
-- Required runtime permissions: `android/app/src/main/java/com/vernu/sms/AppConstants.java` (`SEND_SMS`, `RECEIVE_SMS`, `READ_SMS`, `READ_PHONE_STATE`).
+- Required runtime permissions: `android/core/src/main/java/com/vernu/sms/AppConstants.java` (`SEND_SMS`, `RECEIVE_SMS`, `RECEIVE_MMS`, `READ_SMS`, `READ_PHONE_STATE`).
 - Receive SMS is gated by SharedPreferences (`SHARED_PREFS_RECEIVE_SMS_ENABLED_KEY`).
 - DeviceId + API key are stored in SharedPreferences (keys in `AppConstants`).
 

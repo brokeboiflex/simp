@@ -17,7 +17,7 @@ android {
         minSdk 24
         targetSdk 32
         manifestPlaceholders.launcherIcon = rootProject.simpBrand.icon ? "@mipmap/simp_launcher" : "@mipmap/ic_launcher"
-        manifestPlaceholders.mainTheme = rootProject.simpBrand.splash ? "@style/Simp.BrandSplash" : "@style/Theme.SMSGateway.NoActionBar"
+        manifestPlaceholders.mainTheme = rootProject.simpBrand.icon || rootProject.simpBrand.splash ? "@style/Simp.BrandSplash" : "@style/Theme.SMSGateway.NoActionBar"
         versionCode 1
         versionName "1.0.0"
 
@@ -134,21 +134,84 @@ if (firebaseConfig.exists() || file('google-services.json').exists() || file('sr
 }
 
 // Branding resources are generated from the chosen brand, never copied over source files.
+// `icon` becomes density-specific legacy and adaptive launcher icons; `splash` (or the icon)
+// becomes the launch screen: a centered logo on `splashBackground`.
 def brandRes = layout.buildDirectory.dir('generated/simpBrand/res')
+def brandFiles = ['icon', 'splash'].findAll { rootProject.simpBrand[it] }.collect { rootProject.file(rootProject.simpBrand[it]) }
 tasks.register('generateSimpBrandResources') {
     inputs.property('brand', rootProject.simpBrand)
+    inputs.files(brandFiles)
     outputs.dir(brandRes)
     doLast {
+        System.setProperty('java.awt.headless', 'true')
+        def brand = rootProject.simpBrand
         def directory = brandRes.get().asFile
         delete directory
-        if (rootProject.simpBrand.icon) {
-            copy { from rootProject.file(rootProject.simpBrand.icon); into new File(directory, 'mipmap-anydpi'); rename { 'simp_launcher.png' } }
+        if (!brand.icon && !brand.splash) return
+        def read = { String key ->
+            def image = javax.imageio.ImageIO.read(rootProject.file(brand[key]))
+            if (image == null) throw new GradleException("Brand ${key} must be a PNG image")
+            image
         }
-        if (rootProject.simpBrand.splash) {
-            copy { from rootProject.file(rootProject.simpBrand.splash); into new File(directory, 'drawable'); rename { 'simp_splash.png' } }
-            def values = new File(directory, 'values'); values.mkdirs()
-            new File(values, 'brand_splash.xml').text = '<resources><style name="Simp.BrandSplash" parent="Theme.SMSGateway.NoActionBar"><item name="android:windowBackground">@drawable/simp_splash</item></style></resources>'
+        // Halve repeatedly before the final bicubic step so large art scales down cleanly.
+        def resize = { java.awt.image.BufferedImage source, int width, int height ->
+            def image = source
+            while (image.width / 2 >= width && image.height / 2 >= height) {
+                def half = new java.awt.image.BufferedImage((int) (image.width / 2), (int) (image.height / 2), java.awt.image.BufferedImage.TYPE_INT_ARGB)
+                def g = half.createGraphics()
+                g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BILINEAR)
+                g.drawImage(image, 0, 0, half.width, half.height, null); g.dispose()
+                image = half
+            }
+            def out = new java.awt.image.BufferedImage(width, height, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+            def g = out.createGraphics()
+            g.setRenderingHint(java.awt.RenderingHints.KEY_INTERPOLATION, java.awt.RenderingHints.VALUE_INTERPOLATION_BICUBIC)
+            g.setRenderingHint(java.awt.RenderingHints.KEY_RENDERING, java.awt.RenderingHints.VALUE_RENDER_QUALITY)
+            g.drawImage(image, 0, 0, width, height, null); g.dispose()
+            out
         }
+        // `art` fitted inside a `box`-pixel square, centered on a transparent `canvas`-pixel square.
+        def place = { java.awt.image.BufferedImage art, int canvas, int box ->
+            double scale = Math.min(box / (double) art.width, box / (double) art.height)
+            int w = Math.max(1, (int) Math.round(art.width * scale)), h = Math.max(1, (int) Math.round(art.height * scale))
+            def out = new java.awt.image.BufferedImage(canvas, canvas, java.awt.image.BufferedImage.TYPE_INT_ARGB)
+            def g = out.createGraphics(); g.drawImage(resize(art, w, h), (int) ((canvas - w) / 2), (int) ((canvas - h) / 2), null); g.dispose()
+            out
+        }
+        def write = { java.awt.image.BufferedImage image, String folder, String name ->
+            def target = new File(directory, "${folder}/${name}.png"); target.parentFile.mkdirs()
+            javax.imageio.ImageIO.write(image, 'png', target)
+        }
+        def text = { String path, String content -> def target = new File(directory, path); target.parentFile.mkdirs(); target.text = content }
+        def densities = [mdpi: 1, hdpi: 1.5, xhdpi: 2, xxhdpi: 3, xxxhdpi: 4]
+        def icon = brand.icon ? read('icon') : null
+        if (icon != null && (icon.width != icon.height || icon.width < 512)) throw new GradleException('Brand icon must be a square PNG of at least 512x512 pixels')
+        // An opaque icon corner extends into the adaptive icon's margin; otherwise use white.
+        def corner = icon == null ? 0 : icon.getRGB(0, 0)
+        String iconBackground = brand.iconBackground ?: (icon != null && (corner >>> 24) == 0xFF ? String.format('#%06X', corner & 0xFFFFFF) : '#FFFFFF')
+        String splashBackground = brand.splashBackground ?: iconBackground
+        text('values/simp_brand.xml', """<resources><color name="simp_icon_background">${iconBackground}</color><color name="simp_splash_background">${splashBackground}</color></resources>""")
+        if (icon != null) {
+            densities.each { folder, factor ->
+                write(resize(icon, (int) (48 * factor), (int) (48 * factor)), "mipmap-${folder}", 'simp_launcher')
+                // Adaptive foreground: a 108dp layer; launcher masks show its middle 72dp.
+                write(place(icon, (int) (108 * factor), (int) (72 * factor)), "mipmap-${folder}", 'simp_launcher_foreground')
+            }
+            text('mipmap-anydpi-v26/simp_launcher.xml', '<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android"><background android:drawable="@color/simp_icon_background" /><foreground android:drawable="@mipmap/simp_launcher_foreground" /></adaptive-icon>')
+        }
+        def logo = brand.splash ? read('splash') : icon
+        // Before Android 12 the window background is the launch screen: a 144dp logo on the color.
+        write(place(logo, 576, 576), 'drawable-xxxhdpi', 'simp_splash_logo')
+        text('drawable/simp_splash.xml', '<layer-list xmlns:android="http://schemas.android.com/apk/res/android"><item android:drawable="@color/simp_splash_background" /><item><bitmap android:gravity="center" android:src="@drawable/simp_splash_logo" /></item></layer-list>')
+        text('values/simp_brand_splash.xml', '<resources><style name="Simp.BrandSplash" parent="Theme.SMSGateway.NoActionBar"><item name="android:windowBackground">@drawable/simp_splash</item></style></resources>')
+        // Android 12+ draws its own splash: the color plus the launcher icon, or the splash
+        // image fitted inside the 2/3-diameter circle the system leaves unmasked.
+        def splashIcon = ''
+        if (brand.splash) {
+            write(place(logo, 432, (int) (432 * 2 / 3 / Math.sqrt(2))), 'drawable-xxxhdpi', 'simp_splash_icon')
+            splashIcon = '<item name="android:windowSplashScreenAnimatedIcon">@drawable/simp_splash_icon</item>'
+        }
+        text('values-v31/simp_brand_splash.xml', """<resources><style name="Simp.BrandSplash" parent="Theme.SMSGateway.NoActionBar"><item name="android:windowBackground">@color/simp_splash_background</item><item name="android:windowSplashScreenBackground">@color/simp_splash_background</item>${splashIcon}</style></resources>""")
     }
 }
 android.sourceSets.main.res.srcDir(brandRes)

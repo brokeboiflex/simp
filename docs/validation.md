@@ -385,6 +385,22 @@ Second session, same setup. The carrier's MMS limit is 307,200 bytes:
 | Carrier rejection | MMS to `+4812`: Android reported success, but the MMS center's `m-send-conf` carried status 0xE5. SIMP reported `failed` with `mms-response-229` |
 | Inbound from another phone | The user's consenting test phone (another number) sent a photo with no text. Google Messages downloaded it; SIMP forwarded it 14 s after it arrived as `RECEIVED` with an empty message and one `image/jpeg` attachment, `IMG_4127.jpg`, 242,733 bytes. Its SHA-256 matches the part stored in Android's MMS store |
 
+### Brand icons and launch screen, 2026-11-11
+
+Built on this Mac (JDK 17) and installed on the same phone (HyperOS, Android 14):
+
+| Brand | Result |
+| --- | --- |
+| `simp` with the new default icon | Five launcher densities, an adaptive icon and the launch screen were generated; the icon background came from the art's corner (#D9571F). The app drawer shows the SIMP card in the launcher's shape. A recorded cold start from the launcher shows the orange launch screen with the logo, then the app |
+| Temporary brand: transparent icon, wide splash logo, `splashBackground` #102030 | The launcher put the icon on white; the launch screen was dark blue with the green logo; the app name changed. Removed afterwards |
+| Temporary brand without artwork | Built with the original launcher icon and no generated resources |
+| `make-apk.sh --brand simp --features sms` | The APK has the adaptive icon, SMS and MMS permissions, and no call permissions |
+| Invalid artwork | The validator rejected a non-square icon, a JPEG named as an icon, an invalid color and a missing splash file |
+
+The first launch right after an install showed HyperOS's own splash (system
+background color, launcher icon) instead of the brand color; later cold starts
+used the brand launch screen.
+
 ## Flexisip deployment and interoperability
 
 - The selected SIP service is Flexisip 2.6.2, installed as the isolated

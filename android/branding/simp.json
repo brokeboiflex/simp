@@ -3,5 +3,6 @@
   "applicationId": "com.vernu.sms",
   "defaultServerUrl": "http://10.0.2.2:3000/api/v1/sender/",
   "primaryColor": "#D9571F",
-  "googleServices": "app/google-services.json"
+  "googleServices": "app/google-services.json",
+  "icon": "branding/simp-icon.png"
 }

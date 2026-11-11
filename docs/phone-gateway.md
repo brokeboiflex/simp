@@ -68,7 +68,20 @@ implementation.
 
 Create a brand JSON under `android/branding/` based on `simp.json`. Fields are
 `appName`, `applicationId`, `defaultServerUrl`, `primaryColor`, `googleServices`,
-and optional PNG `icon` / `splash` paths relative to `android/`. Keep brand JSON free of secrets; a Firebase path may point outside the repository.
+and optional artwork, with paths relative to `android/`:
+
+| Field | Use |
+| --- | --- |
+| `icon` | Square PNG, at least 512x512. The build makes launcher icons for every density and an adaptive icon for Android 8+, with the art inside the 72dp safe area |
+| `iconBackground` | `#RRGGBB` behind the adaptive icon. Defaults to the icon's top-left pixel when opaque, otherwise white, so full-bleed art extends to the edge |
+| `splash` | PNG logo for the launch screen, at least 256 pixels on its shorter side. Defaults to `icon` |
+| `splashBackground` | `#RRGGBB` launch-screen color. Defaults to `iconBackground` |
+
+The launch screen is the logo centered on that color: the window background before
+Android 12, and the system splash screen from Android 12 (the launcher icon, or
+`splash` when set). Some vendor builds draw the first launch after an install with
+their own colors. Without `icon` or `splash` the app keeps its built-in icon.
+`branding/simp-icon.swift` redraws the default icon. Keep brand JSON free of secrets; a Firebase path may point outside the repository.
 Firebase files at `app/google-services.json` and flavor-specific locations are
 gitignored. `googleServices` must point to a Firebase Android configuration with
 a client for the chosen package; debug appends `.dev` to the brand application ID.
