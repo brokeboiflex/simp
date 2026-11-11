@@ -1,44 +1,54 @@
 <resources xmlns:tools="http://schemas.android.com/tools">
-    <style name="Theme.SMSGateway" parent="Theme.MaterialComponents.DayNight.DarkActionBar">
-        <item name="fontFamily">@font/work_sans</item>
-        <item name="android:fontFamily">@font/work_sans</item>
-        <item name="colorPrimary">@color/accent</item>
-        <item name="colorPrimaryVariant">@color/accent</item>
-        <item name="colorOnPrimary">@color/white</item>
-        <item name="colorSecondary">@color/accent</item>
-        <item name="colorSecondaryVariant">@color/accent</item>
-        <item name="colorOnSecondary">@color/white</item>
-        <item name="android:windowBackground">@color/background_primary</item>
-        <item name="android:colorBackground">@color/background_primary</item>
-        <item name="android:textColorPrimary">@color/text_primary</item>
-        <item name="android:textColorSecondary">@color/text_secondary</item>
-        <item name="android:editTextColor">@color/text_primary</item>
-        <item name="android:textColorHint">@color/text_secondary</item>
-        <item name="android:statusBarColor" tools:targetApi="l">@color/background_primary</item>
-        <item name="android:navigationBarColor" tools:targetApi="l">@color/background_primary</item>
+    <!-- shadcn preset b6Fl7pF4K: maia style, stone colors, DM Sans, Tabler icons, 0.875rem radius.
+         Colors switch with values-night/colors.xml, so one theme serves light and dark. -->
+    <style name="Base.Theme.SMSGateway" parent="Theme.MaterialComponents.DayNight.DarkActionBar">
+        <item name="fontFamily">@font/dm_sans</item>
+        <item name="android:fontFamily">@font/dm_sans</item>
+        <item name="colorPrimary">@color/primary</item>
+        <item name="colorPrimaryVariant">@color/primary</item>
+        <item name="colorOnPrimary">@color/primary_foreground</item>
+        <item name="colorSecondary">@color/primary</item>
+        <item name="colorSecondaryVariant">@color/primary</item>
+        <item name="colorOnSecondary">@color/primary_foreground</item>
+        <item name="colorSurface">@color/card</item>
+        <item name="colorOnSurface">@color/foreground</item>
+        <item name="colorError">@color/destructive</item>
+        <item name="colorAccent">@color/primary</item>
+        <item name="colorControlActivated">@color/primary</item>
+        <item name="colorControlNormal">@color/muted_foreground</item>
+        <item name="colorControlHighlight">@color/ripple</item>
+        <item name="android:windowBackground">@color/background</item>
+        <item name="android:colorBackground">@color/background</item>
+        <item name="android:textColorPrimary">@color/foreground</item>
+        <item name="android:textColorSecondary">@color/muted_foreground</item>
+        <item name="android:editTextColor">@color/foreground</item>
+        <item name="android:textColorHint">@color/muted_foreground</item>
+        <item name="android:textColorHighlight">@color/ring_halo</item>
+        <item name="android:statusBarColor">@color/background</item>
+        <item name="android:navigationBarColor">@color/background</item>
+        <item name="android:windowLightStatusBar">@bool/light_system_bars</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="o_mr1">@bool/light_system_bars</item>
+        <item name="homeAsUpIndicator">@drawable/ic_tabler_arrow_left</item>
+        <item name="materialButtonStyle">@style/Widget.Simp.Button</item>
+        <item name="materialButtonOutlinedStyle">@style/Widget.Simp.Button.Outline</item>
+        <item name="materialCardViewStyle">@style/Widget.Simp.Card</item>
+        <item name="editTextStyle">@style/Widget.Simp.Input</item>
+        <item name="android:editTextStyle">@style/Widget.Simp.Input</item>
+        <item name="android:buttonStyle">@style/Widget.Simp.FrameworkButton</item>
+        <item name="android:switchStyle">@style/Widget.Simp.FrameworkSwitch</item>
+        <item name="snackbarStyle">@style/Widget.Simp.Snackbar</item>
+        <item name="snackbarTextViewStyle">@style/Widget.Simp.Snackbar.Text</item>
     </style>
 
-    <style name="Theme.SMSGateway.NoActionBar" parent="Theme.MaterialComponents.DayNight.NoActionBar">
-        <item name="fontFamily">@font/work_sans</item>
-        <item name="android:fontFamily">@font/work_sans</item>
-        <item name="colorPrimary">@color/accent</item>
-        <item name="colorPrimaryVariant">@color/accent</item>
-        <item name="colorOnPrimary">@color/white</item>
-        <item name="colorSecondary">@color/accent</item>
-        <item name="colorSecondaryVariant">@color/accent</item>
-        <item name="colorOnSecondary">@color/white</item>
-        <item name="android:windowBackground">@color/background_primary</item>
-        <item name="android:colorBackground">@color/background_primary</item>
-        <item name="android:textColorPrimary">@color/text_primary</item>
-        <item name="android:textColorSecondary">@color/text_secondary</item>
-        <item name="android:editTextColor">@color/text_primary</item>
-        <item name="android:textColorHint">@color/text_secondary</item>
-        <item name="android:statusBarColor" tools:targetApi="l">@color/background_primary</item>
-        <item name="android:navigationBarColor" tools:targetApi="l">@color/background_primary</item>
+    <style name="Theme.SMSGateway" parent="Base.Theme.SMSGateway" />
+
+    <style name="Theme.SMSGateway.NoActionBar">
+        <item name="windowActionBar">false</item>
+        <item name="windowNoTitle">true</item>
     </style>
 
     <style name="Theme.SMSGateway.DesignLight" parent="Theme.Design.Light">
-        <item name="fontFamily">@font/work_sans</item>
-        <item name="android:fontFamily">@font/work_sans</item>
+        <item name="fontFamily">@font/dm_sans</item>
+        <item name="android:fontFamily">@font/dm_sans</item>
     </style>
 </resources>

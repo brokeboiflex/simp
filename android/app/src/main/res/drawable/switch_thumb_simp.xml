@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SwitchCompat stretches the thumb to the track height; the first layer sets its 18dp cell,
+     the second draws the 16dp knob centered in it. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:width="18dp" android:height="19dp">
+        <shape android:shape="rectangle">
+            <solid android:color="@android:color/transparent" />
+        </shape>
+    </item>
+    <item android:width="16dp" android:height="16dp" android:gravity="center">
+        <shape android:shape="oval">
+            <solid android:color="@color/switch_thumb" />
+        </shape>
+    </item>
+</layer-list>

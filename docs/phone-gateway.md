@@ -68,7 +68,9 @@ implementation.
 
 Create a brand JSON under `android/branding/` based on `simp.json`. Fields are
 `appName`, `applicationId`, `defaultServerUrl`, `primaryColor`, `googleServices`,
-and optional artwork, with paths relative to `android/`:
+and optional artwork, with paths relative to `android/`. `primaryColor` fills the
+logo tile in the app header; the rest of the UI follows the shadcn preset
+`b6Fl7pF4K` (stone palette, DM Sans, Tabler icons).
 
 | Field | Use |
 | --- | --- |

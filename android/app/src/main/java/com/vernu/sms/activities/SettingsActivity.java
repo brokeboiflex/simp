@@ -3,6 +3,7 @@ package com.vernu.sms.activities;
 import android.os.Bundle;
 import android.view.MenuItem;
 import android.widget.Button;
+import android.widget.EditText;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -10,7 +11,6 @@ import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.widget.Toolbar;
 
 import com.google.android.material.snackbar.Snackbar;
-import com.google.android.material.textfield.TextInputEditText;
 import com.vernu.sms.ApiManager;
 import com.vernu.sms.AppConstants;
 import com.vernu.sms.R;
@@ -18,7 +18,7 @@ import com.vernu.sms.helpers.SharedPreferenceHelper;
 
 public class SettingsActivity extends AppCompatActivity {
 
-    private TextInputEditText apiBaseUrlEditText;
+    private EditText apiBaseUrlEditText;
     private TextView currentApiBaseUrlTxt;
 
     @Override

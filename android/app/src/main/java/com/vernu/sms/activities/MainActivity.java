@@ -2,6 +2,7 @@ package com.vernu.sms.activities;
 
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.widget.SwitchCompat;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import android.content.ActivityNotFoundException;
@@ -19,7 +20,6 @@ import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
-import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 import com.google.android.material.snackbar.Snackbar;
@@ -47,7 +47,7 @@ import retrofit2.Response;
 public class MainActivity extends AppCompatActivity {
 
     private Context mContext;
-    private Switch gatewaySwitch, receiveSMSSwitch, stickyNotificationSwitch;
+    private SwitchCompat gatewaySwitch, receiveSMSSwitch, stickyNotificationSwitch;
     private EditText apiKeyEditText, fcmTokenEditText, deviceIdEditText;
     private Button registerDeviceBtn, grantSMSPermissionBtn, scanQRBtn, checkUpdatesBtn;
     private ImageButton copyDeviceIdImgBtn;
@@ -281,34 +281,17 @@ public class MainActivity extends AppCompatActivity {
         List<SetupAlerts.Alert> alerts = SetupAlerts.active();
         setupAlertsBox.removeAllViews();
         setupAlertsBox.setVisibility(alerts.isEmpty() ? View.GONE : View.VISIBLE);
-        int pad = Math.round(14 * getResources().getDisplayMetrics().density);
         for (SetupAlerts.Alert alert : alerts) {
-            LinearLayout card = new LinearLayout(this);
-            card.setOrientation(LinearLayout.VERTICAL);
-            card.setPadding(pad, pad, pad, pad / 2);
-            card.setBackgroundColor(ContextCompat.getColor(this, R.color.background_secondary));
-            TextView title = new TextView(this);
-            title.setText(alert.title);
-            title.setTextSize(16);
-            title.setTypeface(title.getTypeface(), android.graphics.Typeface.BOLD);
-            title.setTextColor(ContextCompat.getColor(this, R.color.status_warn));
-            TextView text = new TextView(this);
-            text.setText(alert.text);
-            text.setTextSize(14);
-            text.setTextColor(ContextCompat.getColor(this, R.color.text_primary));
-            text.setPadding(0, pad / 3, 0, 0);
-            Button action = new com.google.android.material.button.MaterialButton(this);
+            View card = getLayoutInflater().inflate(R.layout.view_setup_alert, setupAlertsBox, false);
+            ((TextView) card.findViewById(R.id.alertTitle)).setText(alert.title);
+            ((TextView) card.findViewById(R.id.alertText)).setText(alert.text);
+            Button action = card.findViewById(R.id.alertAction);
             action.setText(alert.actionLabel);
             action.setOnClickListener(view -> {
                 try { startActivity(alert.action); }
                 catch (ActivityNotFoundException e) { Snackbar.make(view, "No app can open this step", Snackbar.LENGTH_LONG).show(); }
             });
-            card.addView(title);
-            card.addView(text);
-            card.addView(action);
-            LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT);
-            params.bottomMargin = pad / 2;
-            setupAlertsBox.addView(card, params);
+            setupAlertsBox.addView(card);
         }
         refreshStatusIndicators();
     }
@@ -337,14 +320,15 @@ public class MainActivity extends AppCompatActivity {
         setStatus(overallStatusDot, overallStatusTxt, overallLabel, overallStatus);
     }
 
+    /** The dot carries the status color; only errors also color the text, as text-destructive. */
     private void setStatus(View dot, TextView label, String text, int status) {
-        int colorRes = R.color.status_err;
+        int colorRes = R.color.destructive;
         int dotRes = R.drawable.status_dot_err;
         if (status == STATUS_OK) {
-            colorRes = R.color.status_ok;
+            colorRes = R.color.foreground;
             dotRes = R.drawable.status_dot_ok;
         } else if (status == STATUS_WARN) {
-            colorRes = R.color.status_warn;
+            colorRes = R.color.foreground;
             dotRes = R.drawable.status_dot_warn;
         }
         dot.setBackgroundResource(dotRes);
@@ -355,7 +339,7 @@ public class MainActivity extends AppCompatActivity {
     private void renderPermissionMessage(boolean granted) {
         smsPermissionsRequiredTxt.setVisibility(View.VISIBLE);
         smsPermissionsRequiredTxt.setText(granted ? "All required SMS permissions granted" : "Missing required SMS permissions");
-        smsPermissionsRequiredTxt.setTextColor(ContextCompat.getColor(this, granted ? R.color.status_ok : R.color.status_err));
+        smsPermissionsRequiredTxt.setTextColor(ContextCompat.getColor(this, granted ? R.color.muted_foreground : R.color.destructive));
     }
 
     private boolean hasRequiredPermissions() {
@@ -376,12 +360,8 @@ public class MainActivity extends AppCompatActivity {
         try {
             defaultSimSlotRadioGroup.removeAllViews();
 
-            // Set radio group styling for dark mode compatibility
-            defaultSimSlotRadioGroup.setBackgroundColor(getResources().getColor(R.color.background_secondary));
-            defaultSimSlotRadioGroup.setPadding(16, 8, 16, 8);
-
             // Create the default radio button with proper styling
-            RadioButton defaultSimSlotRadioBtn = new RadioButton(mContext);
+            RadioButton defaultSimSlotRadioBtn = new RadioButton(this);
             defaultSimSlotRadioBtn.setText("Phone default");
             defaultSimSlotRadioBtn.setId((int)123456);
             applyRadioButtonStyle(defaultSimSlotRadioBtn);
@@ -390,7 +370,7 @@ public class MainActivity extends AppCompatActivity {
             // Create radio buttons for each SIM with proper styling
             SimpUtils.getAvailableSimSlots(mContext).forEach(subscriptionInfo -> {
                 String simInfo = "SIM " + (subscriptionInfo.getSimSlotIndex() + 1) + " (" + subscriptionInfo.getDisplayName() + ")";
-                RadioButton radioButton = new RadioButton(mContext);
+                RadioButton radioButton = new RadioButton(this);
                 radioButton.setText(simInfo);
                 radioButton.setId(subscriptionInfo.getSubscriptionId());
                 applyRadioButtonStyle(radioButton);
@@ -424,40 +404,13 @@ public class MainActivity extends AppCompatActivity {
         }
     }
 
-    /**
-     * Apply the custom radio button style to a programmatically created radio button
-     */
+    /** RadioGroupItem with its label: a size-4 circle, gap-3, text-sm. */
     private void applyRadioButtonStyle(RadioButton radioButton) {
-        // Set text color using the color state list for proper dark/light mode handling
-        setRadioButtonTextColor(radioButton);
-
-        // Set button tint for the radio circle
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                radioButton.setButtonTintList(getResources().getColorStateList(R.color.radio_button_tint, getTheme()));
-            } else {
-                radioButton.setButtonTintList(getResources().getColorStateList(R.color.radio_button_tint));
-            }
-        }
-
-        // Add proper padding for better touch experience
-        radioButton.setPadding(
-            radioButton.getPaddingLeft() + 8,
-            radioButton.getPaddingTop() + 12,
-            radioButton.getPaddingRight(),
-            radioButton.getPaddingBottom() + 12
-        );
-    }
-
-    /**
-     * Helper method to set radio button text color in a backward-compatible way
-     */
-    private void setRadioButtonTextColor(RadioButton radioButton) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            radioButton.setTextColor(getResources().getColorStateList(R.color.radio_button_text_color, getTheme()));
-        } else {
-            radioButton.setTextColor(getResources().getColorStateList(R.color.radio_button_text_color));
-        }
+        float density = getResources().getDisplayMetrics().density;
+        radioButton.setButtonDrawable(R.drawable.radio_simp);
+        radioButton.setTextColor(ContextCompat.getColorStateList(this, R.color.radio_button_text_color));
+        radioButton.setTextSize(14);
+        radioButton.setPadding(Math.round(12 * density), Math.round(10 * density), 0, Math.round(10 * density));
     }
 
     @Override

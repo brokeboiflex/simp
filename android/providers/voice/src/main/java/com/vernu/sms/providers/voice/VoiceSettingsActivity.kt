@@ -28,9 +28,9 @@ class VoiceSettingsActivity : Activity() {
         super.onCreate(savedInstanceState); title = "Voice gateway"
         engine = VoiceEngine.get(this)
         engine.start(GatewayRuntime.get(this))
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 24, 32, 32) }
+        val box = stack(this)
         setContentView(ScrollView(this).apply { addView(box) })
-        fun text(value: String) { box.addView(TextView(this).apply { text = value; textSize = 16f; setPadding(0, 12, 0, 12) }) }
+        fun text(value: String) { box.addView(TextView(this).apply { text = value; textSize = 14f }) }
         fun button(label: String, action: () -> Unit) { box.addView(Button(this).apply { text = label; setOnClickListener { try { action() } catch (e: Exception) { Toast.makeText(this@VoiceSettingsActivity, e.message, Toast.LENGTH_LONG).show() } } }) }
         text("Voice bridges real SIM calls to your PBX or raw audio client. Use a dedicated phone. Android 11+, working telephony RX/TX routes and Shizuku v13+ are required. A real call must confirm two-way audio.")
         box.addView(Switch(this).apply { text = "Enable voice gateway"; isChecked = engine.enabled(); setOnCheckedChangeListener { _, checked -> engine.setEnabled(checked); GatewayRuntime.get(this@VoiceSettingsActivity).connect() } })
@@ -50,7 +50,9 @@ class VoiceSettingsActivity : Activity() {
         for ((key, hint) in linkedMapOf("host" to "PBX hostname (TLS certificate must match)", "port" to "TLS port (5061)", "username" to "SIP username", "password" to "SIP password", "inboundNumber" to "PBX destination for incoming SIM calls", "simNumber" to "SIM slot (1-based, optional)")) {
             val field = EditText(this).apply {
                 this.hint = hint; setSingleLine(true)
+                val face = typeface // password input types switch to monospace
                 inputType = when (key) { "password" -> android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD; "port", "simNumber" -> android.text.InputType.TYPE_CLASS_NUMBER; else -> android.text.InputType.TYPE_CLASS_TEXT }
+                typeface = face
                 if (config.has(key)) setText(config.get(key).asString)
             }; fields[key] = field; box.addView(field)
         }
@@ -64,7 +66,7 @@ class VoiceSettingsActivity : Activity() {
             engine.saveConfiguration(value)
             Toast.makeText(this, "Saved. TLS and SRTP are required on the PBX.", Toast.LENGTH_LONG).show()
         }
-        health = TextView(this).apply { textSize = 16f; setPadding(0, 24, 0, 12) }; box.addView(health)
+        health = TextView(this).apply { textSize = 14f }; box.addView(health)
         button("Open system phone-app settings") { startActivity(Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) }
         text("SIP audio uses G.722 or G.711 and encrypted SRTP. Put the PBX on a reachable LAN/VPN, or configure its NAT and symmetric RTP. Raw audio uses the server's WSS connection. Emergency numbers are never routed remotely.")
     }

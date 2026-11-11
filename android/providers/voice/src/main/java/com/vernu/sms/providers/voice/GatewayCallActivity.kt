@@ -15,7 +15,7 @@ class GatewayCallActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState); engine = VoiceEngine.get(this)
         if (Build.VERSION.SDK_INT >= 27) { setShowWhenLocked(true); setTurnScreenOn(true) }
-        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(32, 32, 32, 32) }
+        val box = stack(this)
         setContentView(box)
         label = TextView(this).apply { textSize = 24f }; box.addView(label)
         box.addView(Button(this).apply { text = "Answer"; setOnClickListener { engine.localAnswer() } })
