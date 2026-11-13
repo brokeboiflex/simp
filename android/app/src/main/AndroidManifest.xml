@@ -10,6 +10,8 @@
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Setup asks once to exempt the gateway from battery optimization. -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <application
         android:name=".SMSGatewayApplication"
         android:allowBackup="false"
@@ -64,9 +66,10 @@
             android:parentActivityName=".activities.MainActivity"
             android:theme="@style/Theme.SMSGateway.NoActionBar" />
         <activity
-            android:name="com.journeyapps.barcodescanner.CaptureActivity"
+            android:name=".activities.ScanQrActivity"
+            android:exported="false"
             android:screenOrientation="portrait"
-            tools:replace="screenOrientation" />
+            android:theme="@style/Theme.SMSGateway.Scanner" />
     </application>
 
 </manifest>

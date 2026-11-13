@@ -14,7 +14,7 @@ internal class ShizukuGuide(private val context: Context) {
         private const val KEY = "voice.shizuku"
         // Shizuku 13.6+ can start itself after boot on trusted Wi-Fi; give it that long before alerting.
         private const val GRACE_MS = 60_000L
-        private val DOWNLOAD = Uri.parse("https://shizuku.rikka.app/download/")
+        val DOWNLOAD: Uri = Uri.parse("https://shizuku.rikka.app/download/")
         fun installed(context: Context) = context.packageManager.getLaunchIntentForPackage(PACKAGE) != null
         fun openIntent(context: Context): Intent = context.packageManager.getLaunchIntentForPackage(PACKAGE) ?: Intent(Intent.ACTION_VIEW, DOWNLOAD)
     }
@@ -28,17 +28,17 @@ internal class ShizukuGuide(private val context: Context) {
     }
 
     private fun alert(issue: Issue): SetupAlerts.Alert = when (issue) {
-        Issue.STOPPED -> SetupAlerts.Alert(KEY, "Voice is off: start Shizuku",
-            "Shizuku stops on every reboot. Connect to Wi-Fi, open Shizuku and tap Start under wireless debugging. Voice resumes by itself once Shizuku runs.",
+        Issue.STOPPED -> SetupAlerts.Alert(KEY, "Start Shizuku for voice calls",
+            "Shizuku stopped when the phone restarted. Connect to Wi-Fi, open Shizuku and tap Start.",
             "Open Shizuku", openIntent(context))
-        Issue.MISSING -> SetupAlerts.Alert(KEY, "Voice needs Shizuku",
-            "Install Shizuku 13.5.4 or newer and start it, then open voice setup in SIMP and allow SIMP in Shizuku.",
+        Issue.MISSING -> SetupAlerts.Alert(KEY, "Voice calls need Shizuku",
+            "Install Shizuku, then finish voice setup.",
             "Get Shizuku", Intent(Intent.ACTION_VIEW, DOWNLOAD))
         Issue.OUTDATED -> SetupAlerts.Alert(KEY, "Update Shizuku",
-            "Voice needs Shizuku 13 or newer. Install the update, start Shizuku again, then allow SIMP in it.",
+            "Voice calls need Shizuku 13 or newer.",
             "Get Shizuku", Intent(Intent.ACTION_VIEW, DOWNLOAD))
         Issue.UNAUTHORIZED -> SetupAlerts.Alert(KEY, "Allow SIMP in Shizuku",
-            "Shizuku is running but has not allowed SIMP yet. Open voice setup and tap Start and allow Shizuku.",
+            "Open voice setup and tap Allow.",
             "Open voice setup", Intent(context, VoiceSettingsActivity::class.java))
         Issue.BROKER -> SetupAlerts.Alert(KEY, "Voice audio service did not start",
             "Stop Shizuku and start it again. If this repeats on a MediaTek phone, install Shizuku 13.5.4: version 13.6.0 crashes there.",

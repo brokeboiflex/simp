@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Done checklist step: bg-primary circle with a primary-foreground Tabler check. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="oval">
+            <size android:width="24dp" android:height="24dp" />
+            <solid android:color="@color/primary" />
+        </shape>
+    </item>
+    <item android:drawable="@drawable/ic_tabler_check" android:gravity="center" android:width="14dp" android:height="14dp" />
+</layer-list>

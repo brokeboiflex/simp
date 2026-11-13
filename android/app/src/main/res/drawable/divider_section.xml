@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Separator with 24dp above and below, for LinearLayout showDividers="middle". -->
+<inset xmlns:android="http://schemas.android.com/apk/res/android"
+    android:insetTop="24dp"
+    android:insetBottom="24dp">
+    <shape android:shape="rectangle">
+        <size android:height="1dp" />
+        <solid android:color="@color/border" />
+    </shape>
+</inset>

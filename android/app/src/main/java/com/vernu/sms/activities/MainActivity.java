@@ -1,29 +1,33 @@
 package com.vernu.sms.activities;
 
+import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.appcompat.app.AppCompatActivity;
 import androidx.appcompat.widget.SwitchCompat;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 import android.content.ActivityNotFoundException;
-import android.content.ClipData;
-import android.content.ClipboardManager;
 import android.content.Context;
 import android.content.Intent;
+import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.PowerManager;
+import android.provider.Settings;
 import android.util.Log;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
-import android.widget.ImageButton;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
 import android.widget.RadioGroup;
 import android.widget.TextView;
-import android.widget.Toast;
+import com.google.android.material.button.MaterialButton;
 import com.google.android.material.snackbar.Snackbar;
 import com.google.firebase.messaging.FirebaseMessaging;
+import com.google.gson.JsonParser;
 import com.google.zxing.integration.android.IntentIntegrator;
 import com.google.zxing.integration.android.IntentResult;
 import com.vernu.sms.ApiManager;
@@ -31,12 +35,16 @@ import com.vernu.sms.AppConstants;
 import com.vernu.sms.BuildConfig;
 import com.vernu.sms.SimpUtils;
 import com.vernu.sms.R;
+import com.vernu.sms.core.GatewayRuntime;
 import com.vernu.sms.core.SetupAlerts;
+import com.vernu.sms.core.SetupLink;
+import com.vernu.sms.core.SetupStep;
 import com.vernu.sms.dtos.RegisterDeviceInputDTO;
 import com.vernu.sms.dtos.RegisterDeviceResponseDTO;
 import com.vernu.sms.helpers.SharedPreferenceHelper;
 import com.vernu.sms.helpers.VersionTracker;
 import com.google.firebase.crashlytics.FirebaseCrashlytics;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Objects;
@@ -44,73 +52,55 @@ import retrofit2.Call;
 import retrofit2.Callback;
 import retrofit2.Response;
 
+/** Guides a new phone through setup (scan, allow, run in background), then shows its status and switches. */
 public class MainActivity extends AppCompatActivity {
 
-    private Context mContext;
-    private SwitchCompat gatewaySwitch, receiveSMSSwitch, stickyNotificationSwitch;
-    private EditText apiKeyEditText, fcmTokenEditText, deviceIdEditText;
-    private Button registerDeviceBtn, grantSMSPermissionBtn, scanQRBtn, checkUpdatesBtn;
-    private ImageButton copyDeviceIdImgBtn;
-    private TextView deviceBrandAndModelTxt, deviceIdTxt, appVersionNameTxt, appVersionCodeTxt, smsPermissionsRequiredTxt;
-    private TextView overallStatusTxt, statusServerValueTxt, statusDeviceValueTxt, statusGatewayValueTxt, statusPermissionsValueTxt;
-    private View overallStatusDot, statusServerDot, statusDeviceDot, statusGatewayDot, statusPermissionsDot;
-    private RadioGroup defaultSimSlotRadioGroup;
-    private ImageButton settingsButton;
-    private LinearLayout setupAlertsBox;
-    private final Runnable setupAlertsChanged = () -> runOnUiThread(this::renderSetupAlerts);
-    private static final int STATUS_OK = 0;
-    private static final int STATUS_WARN = 1;
-    private static final int STATUS_ERR = 2;
+    /** Set by Settings to scan a new setup code. */
+    public static final String EXTRA_SCAN = "com.vernu.sms.extra.SCAN";
+    private static final String PREF_BACKGROUND_SKIPPED = "BACKGROUND_STEP_SKIPPED";
     private static final int SCAN_QR_REQUEST_CODE = 49374;
     private static final int PERMISSION_REQUEST_CODE = 0;
-    private String deviceId = null;
+    private static final int BACKGROUND_REQUEST_CODE = 1;
     private static final String TAG = "MainActivity";
+
+    private Context mContext;
+    private SwitchCompat gatewaySwitch, receiveSMSSwitch;
+    private TextView setupProgressTxt, statusTitleTxt, statusServerTxt;
+    private View setupSection, readySection, simSection, statusDot;
+    private View connectStep, accessStep, backgroundStep, manualSetupForm;
+    private Button enterCodeButton, connectButton;
+    private EditText serverUrlEditText, setupCodeEditText;
+    private LinearLayout setupAlertsBox;
+    private RadioGroup defaultSimSlotRadioGroup;
+    private final List<View> providerEntries = new ArrayList<>();
+    /** Set while switches are moved to match saved state, so their listeners don't call the server. */
+    private boolean syncingSwitches;
+    private boolean connecting, permissionsBlocked;
+    private final Handler main = new Handler(Looper.getMainLooper());
+    private final Runnable statusRefresh = new Runnable() {
+        @Override public void run() { renderStatus(); main.postDelayed(this, 2000); }
+    };
+    private final Runnable setupAlertsChanged = () -> runOnUiThread(this::renderSetupAlerts);
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
 
         mContext = getApplicationContext();
-        deviceId = SharedPreferenceHelper.getSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_DEVICE_ID_KEY, "");
         setContentView(R.layout.activity_main);
         gatewaySwitch = findViewById(R.id.gatewaySwitch);
         receiveSMSSwitch = findViewById(R.id.receiveSMSSwitch);
-        stickyNotificationSwitch = findViewById(R.id.stickyNotificationSwitch);
-        apiKeyEditText = findViewById(R.id.apiKeyEditText);
-        fcmTokenEditText = findViewById(R.id.fcmTokenEditText);
-        deviceIdEditText = findViewById(R.id.deviceIdEditText);
-        registerDeviceBtn = findViewById(R.id.registerDeviceBtn);
-        grantSMSPermissionBtn = findViewById(R.id.grantSMSPermissionBtn);
-        scanQRBtn = findViewById(R.id.scanQRButton);
-        smsPermissionsRequiredTxt = findViewById(R.id.smsPermissionsRequiredTxt);
-        deviceBrandAndModelTxt = findViewById(R.id.deviceBrandAndModelTxt);
-        deviceIdTxt = findViewById(R.id.deviceIdTxt);
-        copyDeviceIdImgBtn = findViewById(R.id.copyDeviceIdImgBtn);
-        defaultSimSlotRadioGroup = findViewById(R.id.defaultSimSlotRadioGroup);
-        appVersionNameTxt = findViewById(R.id.appVersionNameTxt);
-        appVersionCodeTxt = findViewById(R.id.appVersionCodeTxt);
-        settingsButton = findViewById(R.id.settingsButton);
-        overallStatusTxt = findViewById(R.id.overallStatusTxt);
-        statusServerValueTxt = findViewById(R.id.statusServerValueTxt);
-        statusDeviceValueTxt = findViewById(R.id.statusDeviceValueTxt);
-        statusGatewayValueTxt = findViewById(R.id.statusGatewayValueTxt);
-        statusPermissionsValueTxt = findViewById(R.id.statusPermissionsValueTxt);
-        overallStatusDot = findViewById(R.id.overallStatusDot);
-        statusServerDot = findViewById(R.id.statusServerDot);
-        statusDeviceDot = findViewById(R.id.statusDeviceDot);
-        statusGatewayDot = findViewById(R.id.statusGatewayDot);
-        statusPermissionsDot = findViewById(R.id.statusPermissionsDot);
+        setupProgressTxt = findViewById(R.id.setupProgressTxt);
+        statusTitleTxt = findViewById(R.id.statusTitleTxt);
+        statusServerTxt = findViewById(R.id.statusServerTxt);
+        statusDot = findViewById(R.id.statusDot);
+        setupSection = findViewById(R.id.setupSection);
+        readySection = findViewById(R.id.readySection);
+        simSection = findViewById(R.id.simSection);
         setupAlertsBox = findViewById(R.id.setupAlertsBox);
-        // checkUpdatesBtn = findViewById(R.id.checkUpdatesBtn);
-
-        deviceIdTxt.setText(deviceId == null || deviceId.isEmpty() ? "Not registered" : deviceId);
-        deviceIdEditText.setText(deviceId);
-        deviceBrandAndModelTxt.setText(Build.BRAND + " " + Build.MODEL);
-
-        // Set app version information
-        String versionName = BuildConfig.VERSION_NAME;
-        appVersionNameTxt.setText(versionName);
-        appVersionCodeTxt.setText(String.valueOf(BuildConfig.VERSION_CODE));
+        defaultSimSlotRadioGroup = findViewById(R.id.defaultSimSlotRadioGroup);
+        ((TextView) findViewById(R.id.deviceBrandAndModelTxt)).setText(Build.BRAND + " " + Build.MODEL);
+        findViewById(R.id.settingsButton).setOnClickListener(view -> startActivity(new Intent(this, SettingsActivity.class)));
 
         // Check for app version changes and report if needed
         if (VersionTracker.hasVersionChanged(mContext)) {
@@ -120,147 +110,36 @@ public class MainActivity extends AppCompatActivity {
 
         // Initialize Crashlytics with user information
         if (!com.google.firebase.FirebaseApp.getApps(this).isEmpty()) {
-        FirebaseCrashlytics crashlytics = FirebaseCrashlytics.getInstance();
-        crashlytics.setCustomKey("device_id", deviceId != null ? deviceId : "not_registered");
-        crashlytics.setCustomKey("device_model", Build.MODEL);
-        crashlytics.setCustomKey("app_version", versionName);
-        crashlytics.setCustomKey("app_version_code", BuildConfig.VERSION_CODE);
+            String deviceId = pref(AppConstants.SHARED_PREFS_DEVICE_ID_KEY);
+            FirebaseCrashlytics crashlytics = FirebaseCrashlytics.getInstance();
+            crashlytics.setCustomKey("device_id", deviceId.isEmpty() ? "not_registered" : deviceId);
+            crashlytics.setCustomKey("device_model", Build.MODEL);
+            crashlytics.setCustomKey("app_version", BuildConfig.VERSION_NAME);
+            crashlytics.setCustomKey("app_version_code", BuildConfig.VERSION_CODE);
         }
 
         // Start sticky notification service if enabled
-                boolean gatewayEnabled = SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_GATEWAY_ENABLED_KEY, false);
-                boolean stickyNotificationEnabled = SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_STICKY_NOTIFICATION_ENABLED_KEY, true);
-        if (gatewayEnabled && stickyNotificationEnabled) {
+        if (gatewayEnabled() && stickyNotificationEnabled()) {
             SimpUtils.startStickyNotificationService(mContext);
             Log.d(TAG, "Starting sticky notification service on app start");
         }
 
-        refreshRegisterButtonLabel();
+        buildSetupSteps();
+        bindSwitches();
+        // Capability providers (voice) add their entry at the end of the main content.
+        LinearLayout content = findViewById(R.id.mainContent);
+        int before = content.getChildCount();
+        GatewayRuntime.get(this).attachSettings(this);
+        for (int i = before; i < content.getChildCount(); i++) providerEntries.add(content.getChildAt(i));
 
-        String[] missingPermissions = Arrays.stream(AppConstants.requiredPermissions).filter(permission -> !SimpUtils.isPermissionGranted(mContext, permission)).toArray(String[]::new);
-        if (missingPermissions.length == 0) {
-            renderPermissionMessage(true);
-            grantSMSPermissionBtn.setEnabled(false);
-            grantSMSPermissionBtn.setText("Permissions granted");
-            renderAvailableSimOptions();
-        } else {
-            renderPermissionMessage(false);
-            Snackbar.make(grantSMSPermissionBtn, "Please Grant Required Permissions to continue: " + Arrays.toString(missingPermissions), Snackbar.LENGTH_SHORT).show();
-            grantSMSPermissionBtn.setEnabled(true);
-            grantSMSPermissionBtn.setOnClickListener(this::handleRequestPermissions);
-        }
+        render();
+        if (savedInstanceState == null) handleScanRequest(getIntent());
+    }
 
-//        SimpUtils.startStickyNotificationService(mContext);
-
-        copyDeviceIdImgBtn.setOnClickListener(view -> {
-            ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-            ClipData clip = ClipData.newPlainText("Device ID", deviceId);
-            clipboard.setPrimaryClip(clip);
-            Snackbar.make(view, "Copied", Snackbar.LENGTH_LONG).show();
-        });
-
-        settingsButton.setOnClickListener(view -> {
-            startActivity(new Intent(MainActivity.this, SettingsActivity.class));
-        });
-
-        apiKeyEditText.setText(SharedPreferenceHelper.getSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_API_KEY_KEY, ""));
-        gatewaySwitch.setChecked(SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_GATEWAY_ENABLED_KEY, false));
-        gatewaySwitch.setOnCheckedChangeListener((compoundButton, isCheked) -> {
-            View view = compoundButton.getRootView();
-            compoundButton.setEnabled(false);
-            String key = apiKeyEditText.getText().toString();
-
-            RegisterDeviceInputDTO registerDeviceInput = new RegisterDeviceInputDTO();
-            registerDeviceInput.setEnabled(isCheked);
-            registerDeviceInput.setSimCardCount(SimpUtils.getSimCardCount(mContext));
-            registerDeviceInput.setAppVersionCode(BuildConfig.VERSION_CODE);
-            registerDeviceInput.setAppVersionName(BuildConfig.VERSION_NAME);
-
-            Call<RegisterDeviceResponseDTO> apiCall = ApiManager.getApiService(mContext).updateDevice(deviceId, key, registerDeviceInput);
-            apiCall.enqueue(new Callback<RegisterDeviceResponseDTO>() {
-                @Override
-                public void onResponse(Call<RegisterDeviceResponseDTO> call, Response<RegisterDeviceResponseDTO> response) {
-                    Log.d(TAG, response.toString());
-                    if (!response.isSuccessful()) {
-                        Snackbar.make(view, response.message().isEmpty() ? "An error occurred :( "+ response.code() : response.message(), Snackbar.LENGTH_LONG).show();
-                        compoundButton.setEnabled(true);
-                        return;
-                    }
-                    Snackbar.make(view, "Gateway " + (isCheked ? "enabled" : "disabled"), Snackbar.LENGTH_LONG).show();
-                    SharedPreferenceHelper.setSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_GATEWAY_ENABLED_KEY, isCheked);
-                    boolean enabled = Boolean.TRUE.equals(Objects.requireNonNull(response.body()).data.get("enabled"));
-                    compoundButton.setChecked(enabled);
-                    if (enabled) {
-                                            // Check if sticky notification is enabled
-                                            if (SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_STICKY_NOTIFICATION_ENABLED_KEY, true)) {
-                                                SimpUtils.startStickyNotificationService(mContext);
-                                            }
-                    } else {
-                        SimpUtils.stopStickyNotificationService(mContext);
-                    }
-                    compoundButton.setEnabled(true);
-                    refreshStatusIndicators();
-                }
-                @Override
-                public void onFailure(Call<RegisterDeviceResponseDTO> call, Throwable t) {
-                    Snackbar.make(view, "An error occurred :(", Snackbar.LENGTH_LONG).show();
-                    Log.e(TAG, "API_ERROR "+ t.getMessage());
-                    Log.e(TAG, "API_ERROR "+ t.getLocalizedMessage());
-                    SimpUtils.logException(t, "Error updating device");
-                    compoundButton.setEnabled(true);
-                }
-            });
-        });
-
-        receiveSMSSwitch.setVisibility(com.vernu.sms.core.BuildConfig.SMS_ENABLED ? View.VISIBLE : View.GONE);
-        receiveSMSSwitch.setChecked(SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_RECEIVE_SMS_ENABLED_KEY, true));
-        receiveSMSSwitch.setOnCheckedChangeListener((compoundButton, isCheked) -> {
-            View view = compoundButton.getRootView();
-            SharedPreferenceHelper.setSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_RECEIVE_SMS_ENABLED_KEY, isCheked);
-            compoundButton.setChecked(isCheked);
-            Snackbar.make(view, "Receive SMS " + (isCheked ? "enabled" : "disabled"), Snackbar.LENGTH_LONG).show();
-        });
-
-        // Setup sticky notification switch
-                stickyNotificationSwitch.setChecked(SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_STICKY_NOTIFICATION_ENABLED_KEY, true));
-        stickyNotificationSwitch.setOnCheckedChangeListener((compoundButton, isChecked) -> {
-            View view = compoundButton.getRootView();
-            SharedPreferenceHelper.setSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_STICKY_NOTIFICATION_ENABLED_KEY, isChecked);
-
-            if (isChecked) {
-                SimpUtils.startStickyNotificationService(mContext);
-                Snackbar.make(view, "Background service enabled - app will be more reliable", Snackbar.LENGTH_LONG).show();
-            } else {
-                SimpUtils.stopStickyNotificationService(mContext);
-                Snackbar.make(view, "Background service disabled - app may be killed when in background", Snackbar.LENGTH_LONG).show();
-            }
-        });
-
-        // TODO: check gateway status/api key/device validity and update UI accordingly
-        registerDeviceBtn.setOnClickListener(view -> {
-            String _deviceId = SharedPreferenceHelper.getSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_DEVICE_ID_KEY, "");
-            if (_deviceId == null || _deviceId.isEmpty()) {
-                handleRegisterDevice();
-            } else {
-                handleUpdateDevice();
-            }
-        });
-        scanQRBtn.setOnClickListener(view -> {
-            IntentIntegrator intentIntegrator = new IntentIntegrator(MainActivity.this);
-            // intentIntegrator.setPrompt("Go to textbee.dev/dashboard and click Register Device to generate QR Code");
-            intentIntegrator.setRequestCode(SCAN_QR_REQUEST_CODE);
-            intentIntegrator.initiateScan();
-        });
-
-        refreshStatusIndicators();
-
-        // checkUpdatesBtn.setOnClickListener(view -> {
-        //     String versionInfo = BuildConfig.VERSION_NAME + "(" + BuildConfig.VERSION_CODE + ")";
-        //     String encodedVersionInfo = android.net.Uri.encode(versionInfo);
-        //     String downloadUrl = "https://textbee.dev/download?currentVersion=" + encodedVersionInfo;
-        //     Intent browserIntent = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(downloadUrl));
-        //     startActivity(browserIntent);
-        // });
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        handleScanRequest(intent);
     }
 
     @Override
@@ -268,12 +147,122 @@ public class MainActivity extends AppCompatActivity {
         super.onResume();
         SetupAlerts.addListener(setupAlertsChanged);
         renderSetupAlerts();
+        render();
+        main.post(statusRefresh);
     }
 
     @Override
     protected void onPause() {
+        main.removeCallbacks(statusRefresh);
         SetupAlerts.removeListener(setupAlertsChanged);
         super.onPause();
+    }
+
+    private void handleScanRequest(Intent intent) {
+        if (intent != null && intent.getBooleanExtra(EXTRA_SCAN, false)) {
+            intent.removeExtra(EXTRA_SCAN);
+            startScan();
+        }
+    }
+
+    // Setup checklist
+
+    private void buildSetupSteps() {
+        LinearLayout steps = findViewById(R.id.setupSteps);
+        connectStep = SetupStep.add(steps);
+        accessStep = SetupStep.add(steps);
+        backgroundStep = SetupStep.add(steps);
+
+        Button scan = SetupStep.action(connectStep);
+        if (scan instanceof MaterialButton) ((MaterialButton) scan).setIconResource(R.drawable.ic_tabler_qrcode);
+        enterCodeButton = addSecondaryButton(connectStep, "Enter code", view -> openManualSetup());
+        View manual = getLayoutInflater().inflate(R.layout.view_manual_setup, SetupStep.actions(connectStep), false);
+        manual.setVisibility(View.GONE);
+        SetupStep.actions(connectStep).addView(manual);
+        manualSetupForm = manual;
+        serverUrlEditText = manual.findViewById(R.id.serverUrlEditText);
+        setupCodeEditText = manual.findViewById(R.id.setupCodeEditText);
+        connectButton = manual.findViewById(R.id.connectButton);
+        connectButton.setOnClickListener(view -> connect(setupCodeEditText.getText().toString(), serverUrlEditText.getText().toString()));
+
+        addSecondaryButton(backgroundStep, "Skip", view -> {
+            SharedPreferenceHelper.setSharedPreferenceBoolean(mContext, PREF_BACKGROUND_SKIPPED, true);
+            render();
+        });
+    }
+
+    private Button addSecondaryButton(View step, String text, View.OnClickListener onClick) {
+        Button button = (Button) getLayoutInflater().inflate(R.layout.view_step_secondary, SetupStep.actions(step), false);
+        button.setText(text);
+        button.setOnClickListener(onClick);
+        SetupStep.actions(step).addView(button);
+        return button;
+    }
+
+    private void openManualSetup() {
+        enterCodeButton.setVisibility(View.GONE);
+        manualSetupForm.setVisibility(View.VISIBLE);
+        serverUrlEditText.setText(ApiManager.resolveBaseUrl(mContext));
+        setupCodeEditText.requestFocus();
+    }
+
+    private void render() {
+        boolean[] done = {isDeviceRegistered(), hasRequiredPermissions(), runsInBackground()};
+        int current = 0;
+        while (current < done.length && done[current]) current++;
+        boolean ready = current == done.length;
+
+        setupSection.setVisibility(ready ? View.GONE : View.VISIBLE);
+        readySection.setVisibility(ready ? View.VISIBLE : View.GONE);
+        for (View entry : providerEntries) entry.setVisibility(ready ? View.VISIBLE : View.GONE);
+
+        int count = 0;
+        for (boolean step : done) if (step) count++;
+        setupProgressTxt.setText(count + " of " + done.length + " done");
+        SetupStep.bind(connectStep, 1, "Connect to your server", null, state(done, 0, current),
+                connecting ? "Connecting…" : "Scan QR code", view -> startScan());
+        SetupStep.action(connectStep).setEnabled(!connecting);
+        connectButton.setEnabled(!connecting);
+        SetupStep.bind(accessStep, 2, com.vernu.sms.core.BuildConfig.SMS_ENABLED ? "Allow SMS access" : "Allow phone access", null,
+                state(done, 1, current), permissionsBlocked ? "Open app settings" : "Allow", view -> requestAccess());
+        SetupStep.bind(backgroundStep, 3, "Keep running in the background", null, state(done, 2, current),
+                "Allow", view -> requestBackground());
+
+        if (ready) renderReady();
+        renderStatus();
+    }
+
+    private static SetupStep.State state(boolean[] done, int step, int current) {
+        if (done[step]) return SetupStep.State.DONE;
+        return step == current ? SetupStep.State.CURRENT : SetupStep.State.LATER;
+    }
+
+    private void renderReady() {
+        syncingSwitches = true;
+        gatewaySwitch.setChecked(gatewayEnabled());
+        receiveSMSSwitch.setChecked(SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_RECEIVE_SMS_ENABLED_KEY, true));
+        syncingSwitches = false;
+        findViewById(R.id.receiveSmsRow).setVisibility(com.vernu.sms.core.BuildConfig.SMS_ENABLED ? View.VISIBLE : View.GONE);
+        renderAvailableSimOptions();
+    }
+
+    /** The ready card: a dot and one word for the gateway, and the server it talks to. */
+    private void renderStatus() {
+        statusServerTxt.setText(serverLabel(ApiManager.resolveBaseUrl(mContext)));
+        int dot = R.drawable.status_dot_warn;
+        String title;
+        if (!gatewayEnabled()) title = "Paused";
+        else if (!SetupAlerts.active().isEmpty()) title = "Needs attention";
+        else if (GatewayRuntime.get(mContext).hasControlConnection()) { title = "Online"; dot = R.drawable.status_dot_ok; }
+        else title = "Connecting…";
+        statusDot.setBackgroundResource(dot);
+        statusTitleTxt.setText(title);
+    }
+
+    private static String serverLabel(String url) {
+        Uri uri = Uri.parse(url);
+        if (uri.getHost() == null) return url;
+        return uri.getPort() == -1 ? uri.getHost() : uri.getHost() + ":" + uri.getPort();
     }
 
     /** Steps a capability needs from the user, such as starting Shizuku after a reboot. */
@@ -293,114 +282,268 @@ public class MainActivity extends AppCompatActivity {
             });
             setupAlertsBox.addView(card);
         }
-        refreshStatusIndicators();
+        renderStatus();
     }
 
-    private void refreshStatusIndicators() {
-        String savedServer = SharedPreferenceHelper.getSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_API_BASE_URL_KEY, "");
-        boolean serverConfigured = savedServer != null && !savedServer.trim().isEmpty();
-        boolean registered = isDeviceRegistered();
-        boolean gatewayEnabled = SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_GATEWAY_ENABLED_KEY, false);
-        boolean permissionsGranted = hasRequiredPermissions();
+    // Step 1: connect
 
-        setStatus(statusServerDot, statusServerValueTxt, serverConfigured ? "Configured" : "Default", serverConfigured ? STATUS_OK : STATUS_WARN);
-        setStatus(statusDeviceDot, statusDeviceValueTxt, registered ? "Registered" : "Missing", registered ? STATUS_OK : STATUS_ERR);
-        setStatus(statusGatewayDot, statusGatewayValueTxt, gatewayEnabled ? "On" : "Off", gatewayEnabled ? STATUS_OK : STATUS_WARN);
-        setStatus(statusPermissionsDot, statusPermissionsValueTxt, permissionsGranted ? "Granted" : "Missing", permissionsGranted ? STATUS_OK : STATUS_ERR);
+    private void startScan() {
+        IntentIntegrator intentIntegrator = new IntentIntegrator(MainActivity.this);
+        intentIntegrator.setCaptureActivity(ScanQrActivity.class);
+        intentIntegrator.setRequestCode(SCAN_QR_REQUEST_CODE);
+        intentIntegrator.setBeepEnabled(false);
+        intentIntegrator.initiateScan();
+    }
 
-        int overallStatus = STATUS_OK;
-        String overallLabel = "Ready";
-        if (!registered || !permissionsGranted) {
-            overallStatus = STATUS_ERR;
-            overallLabel = "Blocked";
-        } else if (!gatewayEnabled || !serverConfigured || !SetupAlerts.active().isEmpty()) {
-            overallStatus = STATUS_WARN;
-            overallLabel = "Attention";
+    /** Registers with an enrollment token, or attaches an existing device, from a setup code. typedServer may be null. */
+    private void connect(String code, @Nullable String typedServer) {
+        View anchor = findViewById(R.id.mainContent);
+        SetupLink link;
+        try { link = SetupLink.parse(code); }
+        catch (IllegalArgumentException e) { Snackbar.make(anchor, e.getMessage(), Snackbar.LENGTH_LONG).show(); return; }
+        String typed = typedServer == null ? "" : typedServer.trim();
+        // An untouched server field keeps following the brand default.
+        String server = link.url != null ? link.url : typed.isEmpty() || typed.equals(ApiManager.resolveBaseUrl(mContext)) ? null : typed;
+        if (server != null && !server.matches("(?i)https?://.+")) {
+            Snackbar.make(anchor, "The server address must start with http:// or https://", Snackbar.LENGTH_LONG).show();
+            return;
         }
-        setStatus(overallStatusDot, overallStatusTxt, overallLabel, overallStatus);
-    }
+        if (!firebaseConfigured()) return;
 
-    /** The dot carries the status color; only errors also color the text, as text-destructive. */
-    private void setStatus(View dot, TextView label, String text, int status) {
-        int colorRes = R.color.destructive;
-        int dotRes = R.drawable.status_dot_err;
-        if (status == STATUS_OK) {
-            colorRes = R.color.foreground;
-            dotRes = R.drawable.status_dot_ok;
-        } else if (status == STATUS_WARN) {
-            colorRes = R.color.foreground;
-            dotRes = R.drawable.status_dot_warn;
+        // Keep the previous server until the new one accepts this phone.
+        String previousServer = pref(AppConstants.SHARED_PREFS_API_BASE_URL_KEY);
+        if (server != null) {
+            SharedPreferenceHelper.setSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_API_BASE_URL_KEY, server);
+            ApiManager.invalidateCache();
         }
-        dot.setBackgroundResource(dotRes);
-        label.setText(text);
-        label.setTextColor(ContextCompat.getColor(this, colorRes));
+        Runnable fail = () -> {
+            if (server != null) {
+                SharedPreferenceHelper.setSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_API_BASE_URL_KEY, previousServer);
+                ApiManager.invalidateCache();
+            }
+            setConnecting(false);
+        };
+        setConnecting(true);
+
+        FirebaseMessaging.getInstance().getToken().addOnCompleteListener(task -> {
+            if (!task.isSuccessful()) {
+                Snackbar.make(anchor, "Could not get a push token. Check the internet connection.", Snackbar.LENGTH_LONG).show();
+                fail.run();
+                return;
+            }
+            RegisterDeviceInputDTO input = deviceInput(task.getResult());
+            Call<RegisterDeviceResponseDTO> call = link.token != null
+                    ? ApiManager.getApiService(mContext).registerDevice(link.token, input)
+                    : ApiManager.getApiService(mContext).updateDevice(link.deviceId, link.apiKey, input);
+            call.enqueue(new Callback<RegisterDeviceResponseDTO>() {
+                @Override
+                public void onResponse(@NonNull Call<RegisterDeviceResponseDTO> call, @NonNull Response<RegisterDeviceResponseDTO> response) {
+                    Object id = response.body() == null || response.body().data == null ? null : response.body().data.get("id");
+                    Object key = link.token == null ? link.apiKey : id == null ? null : response.body().data.get("apiKey");
+                    if (!response.isSuccessful() || id == null || key == null) {
+                        Snackbar.make(anchor, failureMessage(response), Snackbar.LENGTH_LONG).show();
+                        fail.run();
+                        return;
+                    }
+                    SharedPreferenceHelper.setSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_DEVICE_ID_KEY, id.toString());
+                    SharedPreferenceHelper.setSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_API_KEY_KEY, key.toString());
+                    SharedPreferenceHelper.setSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_GATEWAY_ENABLED_KEY, true);
+                    VersionTracker.updateStoredVersion(mContext);
+                    if (stickyNotificationEnabled()) SimpUtils.startStickyNotificationService(mContext);
+                    GatewayRuntime.get(mContext).connect();
+                    setupCodeEditText.setText("");
+                    setConnecting(false);
+                    Snackbar.make(anchor, "Connected", Snackbar.LENGTH_SHORT).show();
+                    continueSetup();
+                }
+
+                @Override
+                public void onFailure(@NonNull Call<RegisterDeviceResponseDTO> call, @NonNull Throwable t) {
+                    Log.e(TAG, "API_ERROR " + t.getMessage());
+                    SimpUtils.logException(t, "Error connecting device");
+                    Snackbar.make(anchor, "Could not reach the server", Snackbar.LENGTH_LONG).show();
+                    fail.run();
+                }
+            });
+        });
     }
 
-    private void renderPermissionMessage(boolean granted) {
-        smsPermissionsRequiredTxt.setVisibility(View.VISIBLE);
-        smsPermissionsRequiredTxt.setText(granted ? "All required SMS permissions granted" : "Missing required SMS permissions");
-        smsPermissionsRequiredTxt.setTextColor(ContextCompat.getColor(this, granted ? R.color.muted_foreground : R.color.destructive));
+    private void setConnecting(boolean value) {
+        connecting = value;
+        render();
+    }
+
+    private String failureMessage(Response<RegisterDeviceResponseDTO> response) {
+        if (response.code() == 401 || response.code() == 403) return "This setup code was used or has expired. Ask for a new one.";
+        try {
+            if (response.errorBody() != null) {
+                String error = JsonParser.parseString(response.errorBody().string()).getAsJsonObject().get("error").getAsString();
+                if (!error.isEmpty()) return error;
+            }
+        } catch (Exception ignored) { /* Not the API's error shape */ }
+        return response.isSuccessful() ? "The server did not return a device" : "Server error " + response.code();
+    }
+
+    private RegisterDeviceInputDTO deviceInput(String fcmToken) {
+        RegisterDeviceInputDTO input = new RegisterDeviceInputDTO();
+        input.setEnabled(true);
+        input.setFcmToken(fcmToken);
+        input.setSimCardCount(SimpUtils.getSimCardCount(mContext));
+        input.setBrand(Build.BRAND);
+        input.setManufacturer(Build.MANUFACTURER);
+        input.setModel(Build.MODEL);
+        input.setBuildId(Build.ID);
+        input.setOs(Build.VERSION.BASE_OS);
+        input.setAppVersionCode(BuildConfig.VERSION_CODE);
+        input.setAppVersionName(BuildConfig.VERSION_NAME);
+        return input;
+    }
+
+    private boolean firebaseConfigured() {
+        if (!com.google.firebase.FirebaseApp.getApps(this).isEmpty()) return true;
+        Snackbar.make(findViewById(R.id.mainContent), "Build with your Firebase google-services.json before connecting", Snackbar.LENGTH_LONG).show();
+        return false;
+    }
+
+    /** After connecting, open the next open step's system prompt so the user only has to answer it. */
+    private void continueSetup() {
+        if (!hasRequiredPermissions()) { if (!permissionsBlocked) requestAccess(); }
+        else if (!runsInBackground()) requestBackground();
+    }
+
+    // Step 2: permissions
+
+    private void requestAccess() {
+        if (permissionsBlocked) {
+            startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
+            return;
+        }
+        String[] missing = Arrays.stream(AppConstants.requiredPermissions).filter(permission -> !SimpUtils.isPermissionGranted(mContext, permission)).toArray(String[]::new);
+        if (missing.length > 0) ActivityCompat.requestPermissions(this, missing, PERMISSION_REQUEST_CODE);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, @NonNull String[] permissions, @NonNull int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode != PERMISSION_REQUEST_CODE) return;
+        // Denied without a rationale means "don't ask again": only system settings can grant it now.
+        permissionsBlocked = Arrays.stream(permissions).anyMatch(permission ->
+                !SimpUtils.isPermissionGranted(mContext, permission) && !ActivityCompat.shouldShowRequestPermissionRationale(this, permission));
+        render();
+        if (hasRequiredPermissions() && isDeviceRegistered() && !runsInBackground()) requestBackground();
     }
 
     private boolean hasRequiredPermissions() {
         return Arrays.stream(AppConstants.requiredPermissions).allMatch(permission -> SimpUtils.isPermissionGranted(mContext, permission));
     }
 
-    private boolean isDeviceRegistered() {
-        String savedDeviceId = SharedPreferenceHelper.getSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_DEVICE_ID_KEY, "");
-        String savedApiKey = SharedPreferenceHelper.getSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_API_KEY_KEY, "");
-        return savedDeviceId != null && !savedDeviceId.isEmpty() && savedApiKey != null && !savedApiKey.isEmpty();
+    // Step 3: battery
+
+    private boolean runsInBackground() {
+        PowerManager power = (PowerManager) getSystemService(Context.POWER_SERVICE);
+        return SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, PREF_BACKGROUND_SKIPPED, false)
+                || power == null || power.isIgnoringBatteryOptimizations(getPackageName());
     }
 
-    private void refreshRegisterButtonLabel() {
-        registerDeviceBtn.setText(isDeviceRegistered() ? "Update" : "Connect");
+    private void requestBackground() {
+        Intent request = new Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:" + getPackageName()));
+        try { startActivityForResult(request, BACKGROUND_REQUEST_CODE); }
+        catch (ActivityNotFoundException e) {
+            try { startActivity(new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)); }
+            catch (ActivityNotFoundException ignored) { Snackbar.make(findViewById(R.id.mainContent), "Allow SIMP in the phone's battery settings", Snackbar.LENGTH_LONG).show(); }
+        }
     }
 
+    // Ready: switches and SIM
+
+    private void bindSwitches() {
+        gatewaySwitch.setOnCheckedChangeListener((compoundButton, isChecked) -> {
+            if (syncingSwitches) return;
+            View view = compoundButton.getRootView();
+            compoundButton.setEnabled(false);
+
+            RegisterDeviceInputDTO registerDeviceInput = new RegisterDeviceInputDTO();
+            registerDeviceInput.setEnabled(isChecked);
+            registerDeviceInput.setSimCardCount(SimpUtils.getSimCardCount(mContext));
+            registerDeviceInput.setAppVersionCode(BuildConfig.VERSION_CODE);
+            registerDeviceInput.setAppVersionName(BuildConfig.VERSION_NAME);
+
+            String deviceId = pref(AppConstants.SHARED_PREFS_DEVICE_ID_KEY), apiKey = pref(AppConstants.SHARED_PREFS_API_KEY_KEY);
+            Call<RegisterDeviceResponseDTO> apiCall = ApiManager.getApiService(mContext).updateDevice(deviceId, apiKey, registerDeviceInput);
+            apiCall.enqueue(new Callback<RegisterDeviceResponseDTO>() {
+                @Override
+                public void onResponse(@NonNull Call<RegisterDeviceResponseDTO> call, @NonNull Response<RegisterDeviceResponseDTO> response) {
+                    compoundButton.setEnabled(true);
+                    if (!response.isSuccessful()) {
+                        Snackbar.make(view, "Server error " + response.code(), Snackbar.LENGTH_LONG).show();
+                        renderReady();
+                        return;
+                    }
+                    boolean enabled = Boolean.TRUE.equals(Objects.requireNonNull(response.body()).data.get("enabled"));
+                    SharedPreferenceHelper.setSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_GATEWAY_ENABLED_KEY, enabled);
+                    if (enabled) {
+                        if (stickyNotificationEnabled()) SimpUtils.startStickyNotificationService(mContext);
+                        GatewayRuntime.get(mContext).connect();
+                    } else {
+                        SimpUtils.stopStickyNotificationService(mContext);
+                    }
+                    renderReady();
+                    renderStatus();
+                }
+
+                @Override
+                public void onFailure(@NonNull Call<RegisterDeviceResponseDTO> call, @NonNull Throwable t) {
+                    Log.e(TAG, "API_ERROR " + t.getMessage());
+                    SimpUtils.logException(t, "Error updating device");
+                    Snackbar.make(view, "Could not reach the server", Snackbar.LENGTH_LONG).show();
+                    compoundButton.setEnabled(true);
+                    renderReady();
+                }
+            });
+        });
+
+        receiveSMSSwitch.setOnCheckedChangeListener((compoundButton, isChecked) -> {
+            if (syncingSwitches) return;
+            SharedPreferenceHelper.setSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_RECEIVE_SMS_ENABLED_KEY, isChecked);
+        });
+    }
+
+    /** The SIM choice appears only on phones with more than one active SIM. */
     private void renderAvailableSimOptions() {
         try {
+            List<android.telephony.SubscriptionInfo> sims = hasRequiredPermissions() ? SimpUtils.getAvailableSimSlots(mContext) : new ArrayList<>();
+            simSection.setVisibility(sims.size() > 1 ? View.VISIBLE : View.GONE);
+            if (sims.size() <= 1) return;
+            defaultSimSlotRadioGroup.setOnCheckedChangeListener(null);
             defaultSimSlotRadioGroup.removeAllViews();
 
-            // Create the default radio button with proper styling
             RadioButton defaultSimSlotRadioBtn = new RadioButton(this);
             defaultSimSlotRadioBtn.setText("Phone default");
-            defaultSimSlotRadioBtn.setId((int)123456);
+            defaultSimSlotRadioBtn.setId(View.generateViewId());
             applyRadioButtonStyle(defaultSimSlotRadioBtn);
             defaultSimSlotRadioGroup.addView(defaultSimSlotRadioBtn);
 
-            // Create radio buttons for each SIM with proper styling
-            SimpUtils.getAvailableSimSlots(mContext).forEach(subscriptionInfo -> {
-                String simInfo = "SIM " + (subscriptionInfo.getSimSlotIndex() + 1) + " (" + subscriptionInfo.getDisplayName() + ")";
+            for (android.telephony.SubscriptionInfo subscriptionInfo : sims) {
                 RadioButton radioButton = new RadioButton(this);
-                radioButton.setText(simInfo);
+                radioButton.setText("SIM " + (subscriptionInfo.getSimSlotIndex() + 1) + " (" + subscriptionInfo.getDisplayName() + ")");
                 radioButton.setId(subscriptionInfo.getSubscriptionId());
                 applyRadioButtonStyle(radioButton);
                 defaultSimSlotRadioGroup.addView(radioButton);
-            });
-
-            // Check the preferred SIM based on saved preferences
-            int preferredSim = SharedPreferenceHelper.getSharedPreferenceInt(mContext, AppConstants.SHARED_PREFS_PREFERRED_SIM_KEY, -1);
-            if (preferredSim == -1) {
-                defaultSimSlotRadioGroup.check(defaultSimSlotRadioBtn.getId());
-            } else {
-                defaultSimSlotRadioGroup.check(preferredSim);
             }
 
-            // Set the listener for SIM selection changes
-            defaultSimSlotRadioGroup.setOnCheckedChangeListener((radioGroup, i) -> {
-                RadioButton radioButton = findViewById(i);
-                if (radioButton == null) {
-                    return;
-                }
-                radioButton.setChecked(true);
-                if(radioButton.getId() == defaultSimSlotRadioBtn.getId()) {
+            int preferredSim = SharedPreferenceHelper.getSharedPreferenceInt(mContext, AppConstants.SHARED_PREFS_PREFERRED_SIM_KEY, -1);
+            defaultSimSlotRadioGroup.check(preferredSim == -1 ? defaultSimSlotRadioBtn.getId() : preferredSim);
+
+            defaultSimSlotRadioGroup.setOnCheckedChangeListener((radioGroup, checkedId) -> {
+                if (checkedId == defaultSimSlotRadioBtn.getId()) {
                     SharedPreferenceHelper.clearSharedPreference(mContext, AppConstants.SHARED_PREFS_PREFERRED_SIM_KEY);
-                } else {
-                    SharedPreferenceHelper.setSharedPreferenceInt(mContext, AppConstants.SHARED_PREFS_PREFERRED_SIM_KEY, radioButton.getId());
+                } else if (checkedId != View.NO_ID) {
+                    SharedPreferenceHelper.setSharedPreferenceInt(mContext, AppConstants.SHARED_PREFS_PREFERRED_SIM_KEY, checkedId);
                 }
             });
         } catch (Exception e) {
-            Snackbar.make(defaultSimSlotRadioGroup.getRootView(), "Error: " + e.getMessage(), Snackbar.LENGTH_LONG).show();
-            Log.e(TAG, "SIM_SLOT_ERROR "+ e.getMessage());
+            simSection.setVisibility(View.GONE);
+            Log.e(TAG, "SIM_SLOT_ERROR " + e.getMessage());
         }
     }
 
@@ -413,247 +556,23 @@ public class MainActivity extends AppCompatActivity {
         radioButton.setPadding(Math.round(12 * density), Math.round(10 * density), 0, Math.round(10 * density));
     }
 
-    @Override
-    public void onRequestPermissionsResult(int requestCode, String permissions[], int[] grantResults) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+    // Saved state
 
-        if (requestCode != PERMISSION_REQUEST_CODE) {
-            return;
-        }
-        boolean allPermissionsGranted = Arrays.stream(permissions).allMatch(permission -> SimpUtils.isPermissionGranted(mContext, permission));
-        if (allPermissionsGranted) {
-            Snackbar.make(findViewById(R.id.grantSMSPermissionBtn), "All Permissions Granted", Snackbar.LENGTH_SHORT).show();
-            renderPermissionMessage(true);
-            grantSMSPermissionBtn.setEnabled(false);
-            grantSMSPermissionBtn.setText("Permissions granted");
-            renderAvailableSimOptions();
-        } else {
-            renderPermissionMessage(false);
-            Snackbar.make(findViewById(R.id.grantSMSPermissionBtn), "Please Grant Required Permissions to continue", Snackbar.LENGTH_SHORT).show();
-        }
-        refreshStatusIndicators();
+    private String pref(String key) {
+        String value = SharedPreferenceHelper.getSharedPreferenceString(mContext, key, "");
+        return value == null ? "" : value;
     }
 
-    private boolean firebaseConfigured() {
-        if (!com.google.firebase.FirebaseApp.getApps(this).isEmpty()) return true;
-        Snackbar.make(findViewById(R.id.registerDeviceBtn), "Build with your Firebase google-services.json before registering", Snackbar.LENGTH_LONG).show();
-        return false;
+    private boolean gatewayEnabled() {
+        return SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_GATEWAY_ENABLED_KEY, false);
     }
 
-    private void handleRegisterDevice() {
-        if (!firebaseConfigured()) return;
-        String newKey = apiKeyEditText.getText().toString();
-        String deviceIdInput = deviceIdEditText.getText().toString();
-
-        registerDeviceBtn.setEnabled(false);
-        registerDeviceBtn.setText("Saving...");
-        View view = findViewById(R.id.registerDeviceBtn);
-
-        FirebaseMessaging.getInstance().getToken()
-                .addOnCompleteListener(task -> {
-                    if (!task.isSuccessful()) {
-                        Snackbar.make(view, "Failed to obtain FCM Token :(", Snackbar.LENGTH_LONG).show();
-                        registerDeviceBtn.setEnabled(true);
-                        refreshRegisterButtonLabel();
-                        return;
-                    }
-                    String token = task.getResult();
-                    fcmTokenEditText.setText(token);
-
-                    RegisterDeviceInputDTO registerDeviceInput = new RegisterDeviceInputDTO();
-                    registerDeviceInput.setEnabled(true);
-                    registerDeviceInput.setFcmToken(token);
-                    registerDeviceInput.setSimCardCount(SimpUtils.getSimCardCount(mContext));
-                    registerDeviceInput.setBrand(Build.BRAND);
-                    registerDeviceInput.setManufacturer(Build.MANUFACTURER);
-                    registerDeviceInput.setModel(Build.MODEL);
-                    registerDeviceInput.setBuildId(Build.ID);
-                    registerDeviceInput.setOs(Build.VERSION.BASE_OS);
-                    registerDeviceInput.setAppVersionCode(BuildConfig.VERSION_CODE);
-                    registerDeviceInput.setAppVersionName(BuildConfig.VERSION_NAME);
-
-                    // If the user provided a device ID, use it for updating instead of creating new
-                    if (!deviceIdInput.isEmpty()) {
-                        Log.d(TAG, "Updating device with deviceId: "+ deviceIdInput);
-                        Call<RegisterDeviceResponseDTO> apiCall = ApiManager.getApiService(mContext).updateDevice(deviceIdInput, newKey, registerDeviceInput);
-                        apiCall.enqueue(new Callback<RegisterDeviceResponseDTO>() {
-                            @Override
-                            public void onResponse(Call<RegisterDeviceResponseDTO> call, Response<RegisterDeviceResponseDTO> response) {
-                                Log.d(TAG, response.toString());
-                                if (!response.isSuccessful()) {
-                                    Snackbar.make(view, response.message().isEmpty() ? "An error occurred :( "+ response.code() : response.message(), Snackbar.LENGTH_LONG).show();
-                                    registerDeviceBtn.setEnabled(true);
-                                    refreshRegisterButtonLabel();
-                                    return;
-                                }
-                                SharedPreferenceHelper.setSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_API_KEY_KEY, newKey);
-                                Snackbar.make(view, "Device Updated Successfully :)", Snackbar.LENGTH_LONG).show();
-
-                                // Update deviceId from response if available
-                                if (response.body() != null && response.body().data != null && response.body().data.get("id") != null) {
-                                    deviceId = response.body().data.get("id").toString();
-                                    deviceIdTxt.setText(deviceId);
-                                    deviceIdEditText.setText(deviceId);
-                                    SharedPreferenceHelper.setSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_DEVICE_ID_KEY, deviceId);
-                                    SharedPreferenceHelper.setSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_GATEWAY_ENABLED_KEY, registerDeviceInput.isEnabled());
-                                    gatewaySwitch.setChecked(registerDeviceInput.isEnabled());
-                                }
-
-                                // Update stored version information
-                                VersionTracker.updateStoredVersion(mContext);
-
-                                registerDeviceBtn.setEnabled(true);
-                                refreshRegisterButtonLabel();
-                                refreshStatusIndicators();
-                            }
-
-                            @Override
-                            public void onFailure(Call<RegisterDeviceResponseDTO> call, Throwable t) {
-                                Snackbar.make(view, "An error occurred :(", Snackbar.LENGTH_LONG).show();
-                                Log.e(TAG, "API_ERROR "+ t.getMessage());
-                                Log.e(TAG, "API_ERROR "+ t.getLocalizedMessage());
-                                SimpUtils.logException(t, "Error registering device");
-                                registerDeviceBtn.setEnabled(true);
-                                refreshRegisterButtonLabel();
-                            }
-                        });
-                        return;
-                    }
-
-                    Call<RegisterDeviceResponseDTO> apiCall = ApiManager.getApiService(mContext).registerDevice(newKey, registerDeviceInput);
-                    apiCall.enqueue(new Callback<RegisterDeviceResponseDTO>() {
-                        @Override
-                        public void onResponse(Call<RegisterDeviceResponseDTO> call, Response<RegisterDeviceResponseDTO> response) {
-                            Log.d(TAG, response.toString());
-                            if (!response.isSuccessful()) {
-                                Snackbar.make(view, response.message().isEmpty() ? "An error occurred :( "+ response.code() : response.message(), Snackbar.LENGTH_LONG).show();
-                                registerDeviceBtn.setEnabled(true);
-                                refreshRegisterButtonLabel();
-                                return;
-                            }
-                            if (response.body() == null || response.body().data == null || response.body().data.get("apiKey") == null) {
-                                Snackbar.make(view, "Server returned no device API key", Snackbar.LENGTH_LONG).show();
-                                registerDeviceBtn.setEnabled(true); refreshRegisterButtonLabel(); return;
-                            }
-                            String deviceKey = response.body().data.get("apiKey").toString();
-                            SharedPreferenceHelper.setSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_API_KEY_KEY, deviceKey);
-                            apiKeyEditText.setText(deviceKey);
-                            Snackbar.make(view, "Device Registration Successful :)", Snackbar.LENGTH_LONG).show();
-
-                            if (response.body() != null && response.body().data != null && response.body().data.get("id") != null) {
-                                deviceId = response.body().data.get("id").toString();
-                                deviceIdTxt.setText(deviceId);
-                                deviceIdEditText.setText(deviceId);
-                                SharedPreferenceHelper.setSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_DEVICE_ID_KEY, deviceId);
-                                SharedPreferenceHelper.setSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_GATEWAY_ENABLED_KEY, registerDeviceInput.isEnabled());
-                                gatewaySwitch.setChecked(registerDeviceInput.isEnabled());
-                            }
-
-                            // Update stored version information
-                            VersionTracker.updateStoredVersion(mContext);
-
-                            registerDeviceBtn.setEnabled(true);
-                            refreshRegisterButtonLabel();
-                            refreshStatusIndicators();
-                        }
-                        @Override
-                        public void onFailure(Call<RegisterDeviceResponseDTO> call, Throwable t) {
-                            Snackbar.make(view, "An error occurred :(", Snackbar.LENGTH_LONG).show();
-                            Log.e(TAG, "API_ERROR "+ t.getMessage());
-                            Log.e(TAG, "API_ERROR "+ t.getLocalizedMessage());
-                            SimpUtils.logException(t, "Error registering device");
-                            registerDeviceBtn.setEnabled(true);
-                            refreshRegisterButtonLabel();
-                        }
-                    });
-                });
+    private boolean stickyNotificationEnabled() {
+        return SharedPreferenceHelper.getSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_STICKY_NOTIFICATION_ENABLED_KEY, true);
     }
 
-    private void handleUpdateDevice() {
-        if (!firebaseConfigured()) return;
-        String apiKey = apiKeyEditText.getText().toString();
-        String deviceIdInput = deviceIdEditText.getText().toString();
-        String deviceIdToUse = !deviceIdInput.isEmpty() ? deviceIdInput : deviceId;
-
-        registerDeviceBtn.setEnabled(false);
-        registerDeviceBtn.setText("Saving...");
-        View view = findViewById(R.id.registerDeviceBtn);
-
-        FirebaseMessaging.getInstance().getToken()
-                .addOnCompleteListener(task -> {
-                    if (!task.isSuccessful()) {
-                        Snackbar.make(view, "Failed to obtain FCM Token :(", Snackbar.LENGTH_LONG).show();
-                        registerDeviceBtn.setEnabled(true);
-                        refreshRegisterButtonLabel();
-                        return;
-                    }
-                    String token = task.getResult();
-                    fcmTokenEditText.setText(token);
-
-                    RegisterDeviceInputDTO updateDeviceInput = new RegisterDeviceInputDTO();
-                    updateDeviceInput.setEnabled(true);
-                    updateDeviceInput.setFcmToken(token);
-                    updateDeviceInput.setSimCardCount(SimpUtils.getSimCardCount(mContext));
-                    updateDeviceInput.setBrand(Build.BRAND);
-                    updateDeviceInput.setManufacturer(Build.MANUFACTURER);
-                    updateDeviceInput.setModel(Build.MODEL);
-                    updateDeviceInput.setBuildId(Build.ID);
-                    updateDeviceInput.setOs(Build.VERSION.BASE_OS);
-                    updateDeviceInput.setAppVersionCode(BuildConfig.VERSION_CODE);
-                    updateDeviceInput.setAppVersionName(BuildConfig.VERSION_NAME);
-
-                    Call<RegisterDeviceResponseDTO> apiCall = ApiManager.getApiService(mContext).updateDevice(deviceIdToUse, apiKey, updateDeviceInput);
-                    apiCall.enqueue(new Callback<RegisterDeviceResponseDTO>() {
-                        @Override
-                        public void onResponse(Call<RegisterDeviceResponseDTO> call, Response<RegisterDeviceResponseDTO> response) {
-                            Log.d(TAG, response.toString());
-                            if (!response.isSuccessful()) {
-                                Snackbar.make(view, response.message().isEmpty() ? "An error occurred :( "+ response.code() : response.message(), Snackbar.LENGTH_LONG).show();
-                                registerDeviceBtn.setEnabled(true);
-                                refreshRegisterButtonLabel();
-                                return;
-                            }
-                            SharedPreferenceHelper.setSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_API_KEY_KEY, apiKey);
-
-                            // Update deviceId from response if available
-                            if (response.body() != null && response.body().data != null && response.body().data.get("id") != null) {
-                                deviceId = response.body().data.get("id").toString();
-                                SharedPreferenceHelper.setSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_DEVICE_ID_KEY, deviceId);
-                                deviceIdTxt.setText(deviceId);
-                                deviceIdEditText.setText(deviceId);
-                            }
-
-                            // Update stored version information
-                            VersionTracker.updateStoredVersion(mContext);
-
-                            Snackbar.make(view, "Device Updated Successfully :)", Snackbar.LENGTH_LONG).show();
-                            registerDeviceBtn.setEnabled(true);
-                            refreshRegisterButtonLabel();
-                            refreshStatusIndicators();
-                        }
-
-                        @Override
-                        public void onFailure(Call<RegisterDeviceResponseDTO> call, Throwable t) {
-                            Snackbar.make(view, "An error occurred :(", Snackbar.LENGTH_LONG).show();
-                            Log.e(TAG, "API_ERROR "+ t.getMessage());
-                            Log.e(TAG, "API_ERROR "+ t.getLocalizedMessage());
-                            SimpUtils.logException(t, "Error updating device");
-                            registerDeviceBtn.setEnabled(true);
-                            refreshRegisterButtonLabel();
-                        }
-                    });
-                });
-    }
-
-    private void handleRequestPermissions(View view) {
-        boolean allPermissionsGranted = Arrays.stream(AppConstants.requiredPermissions).allMatch(permission -> SimpUtils.isPermissionGranted(mContext, permission));
-        if (allPermissionsGranted) {
-            Snackbar.make(view, "Already got permissions", Snackbar.LENGTH_SHORT).show();
-            return;
-        }
-        String[] permissionsToRequest = Arrays.stream(AppConstants.requiredPermissions).filter(permission -> !SimpUtils.isPermissionGranted(mContext, permission)).toArray(String[]::new);
-        Snackbar.make(view, "Please Grant Required Permissions to continue", Snackbar.LENGTH_SHORT).show();
-        ActivityCompat.requestPermissions(this, permissionsToRequest, PERMISSION_REQUEST_CODE);
+    private boolean isDeviceRegistered() {
+        return !pref(AppConstants.SHARED_PREFS_DEVICE_ID_KEY).isEmpty() && !pref(AppConstants.SHARED_PREFS_API_KEY_KEY).isEmpty();
     }
 
     @Override
@@ -661,18 +580,9 @@ public class MainActivity extends AppCompatActivity {
         super.onActivityResult(requestCode, resultCode, data);
         if (requestCode == SCAN_QR_REQUEST_CODE) {
             IntentResult intentResult = IntentIntegrator.parseActivityResult(requestCode, resultCode, data);
-            if (intentResult == null || intentResult.getContents() == null) {
-                Toast.makeText(getBaseContext(), "Canceled", Toast.LENGTH_SHORT).show();
-                return;
-            }
-            String scannedQR = intentResult.getContents();
-            apiKeyEditText.setText(scannedQR);
-            if(deviceIdEditText.getText().toString().isEmpty()) {
-                handleRegisterDevice();
-            } else {
-                handleUpdateDevice();
-            }
+            if (intentResult != null && intentResult.getContents() != null) connect(intentResult.getContents(), null);
+        } else if (requestCode == BACKGROUND_REQUEST_CODE) {
+            render();
         }
     }
-
 }

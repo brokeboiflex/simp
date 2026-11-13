@@ -38,6 +38,18 @@
         <item name="android:switchStyle">@style/Widget.Simp.FrameworkSwitch</item>
         <item name="snackbarStyle">@style/Widget.Simp.Snackbar</item>
         <item name="snackbarTextViewStyle">@style/Widget.Simp.Snackbar.Text</item>
+        <item name="toolbarStyle">@style/Widget.Simp.Toolbar</item>
+        <!-- The provider screen contract from core's attrs.xml. -->
+        <item name="simpSectionTitleStyle">@style/Simp.Text.SectionTitle</item>
+        <item name="simpDescriptionStyle">@style/Simp.Text.Description</item>
+        <item name="simpLabelStyle">@style/Simp.Text.Label</item>
+        <item name="simpCaptionStyle">@style/Simp.Text.Caption</item>
+        <item name="simpSectionDivider">@drawable/divider_section</item>
+        <item name="simpBorderColor">@color/border</item>
+        <item name="simpStatusDotOk">@drawable/status_dot_ok</item>
+        <item name="simpStatusDotWarn">@drawable/status_dot_warn</item>
+        <item name="simpStepOpen">@drawable/step_open</item>
+        <item name="simpStepDone">@drawable/step_done</item>
     </style>
 
     <style name="Theme.SMSGateway" parent="Base.Theme.SMSGateway" />
@@ -45,6 +57,15 @@
     <style name="Theme.SMSGateway.NoActionBar">
         <item name="windowActionBar">false</item>
         <item name="windowNoTitle">true</item>
+    </style>
+
+    <!-- The QR scanner stays dark over the camera in both modes. -->
+    <style name="Theme.SMSGateway.Scanner" parent="Theme.SMSGateway.NoActionBar">
+        <item name="android:windowBackground">@color/scanner_background</item>
+        <item name="android:statusBarColor">@color/scanner_background</item>
+        <item name="android:navigationBarColor">@color/scanner_background</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar" tools:targetApi="o_mr1">false</item>
     </style>
 
     <style name="Theme.SMSGateway.DesignLight" parent="Theme.Design.Light">

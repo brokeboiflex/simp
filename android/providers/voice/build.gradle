@@ -15,5 +15,8 @@ android {
 dependencies {
     implementation project(':core')
     implementation project(':privileged')
+    // The app's versions: the setup screen uses its Toolbar, MaterialButton and card styles.
+    implementation 'androidx.appcompat:appcompat:1.3.0'
+    implementation 'com.google.android.material:material:1.8.0'
     testImplementation 'junit:junit:4.13.2'
 }

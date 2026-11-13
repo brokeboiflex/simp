@@ -16,6 +16,8 @@ export type Env = Record<string, string | undefined>;
 export interface Io {
   out(text: string): void;
   err(text: string): void;
+  /** stderr is a terminal, so a setup link is also drawn there as a QR code. */
+  errIsTTY: boolean;
   readStdin(): Promise<string>;
   readFile(path: string): Promise<string>;
 }
@@ -254,6 +256,14 @@ const mainHelp = () =>
     "Prints the API's JSON data. Exit 0 on success, 1 on a gateway or network error, 2 on a usage error.",
   ].join("\n");
 
+/** A setup link (spec/core/transport.md) as a QR code with a light quiet zone, for any terminal theme. */
+async function setupQr(link: string): Promise<string> {
+  // Loaded only to draw one; simp-mcp returns the link as JSON and never needs it.
+  const QRCode = await import("qrcode");
+  const code = await QRCode.toString(link, { type: "terminal", small: true });
+  return `${code}Scan with SIMP on the phone. The code is a credential: show it only to the person setting up the phone.`;
+}
+
 async function readInput(
   source: string,
   io: Io,
@@ -279,6 +289,7 @@ export async function runCli(
   const io: Io = {
     out: (text) => process.stdout.write(`${text}\n`),
     err: (text) => process.stderr.write(`${text}\n`),
+    errIsTTY: process.stderr.isTTY === true,
     readStdin: () => Bun.stdin.text(),
     readFile: (path) => Bun.file(path).text(),
     ...options.io,
@@ -401,7 +412,11 @@ export async function runCli(
   }
 
   try {
-    io.out(JSON.stringify((await command.run(context, input)) ?? null, null, 2));
+    const result = (await command.run(context, input)) ?? null;
+    io.out(JSON.stringify(result, null, 2));
+    // stdout stays JSON; the person at the terminal also gets a code to scan.
+    const link = (result as { setupLink?: unknown } | null)?.setupLink;
+    if (io.errIsTTY && typeof link === "string") io.err(await setupQr(link));
     return 0;
   } catch (error) {
     io.err(`simp: ${describeError(error)}`);

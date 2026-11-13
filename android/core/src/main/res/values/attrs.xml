@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Styles the host app's theme supplies to capability provider screens. Providers can't see app
+     resources, so they build with these attributes and get the host app's look. -->
+<resources>
+    <attr name="simpSectionTitleStyle" format="reference" />
+    <attr name="simpDescriptionStyle" format="reference" />
+    <attr name="simpLabelStyle" format="reference" />
+    <attr name="simpCaptionStyle" format="reference" />
+    <!-- Separator between sections, for LinearLayout showDividers="middle". -->
+    <attr name="simpSectionDivider" format="reference" />
+    <!-- bg-border: 1dp separators between rows and cells. -->
+    <attr name="simpBorderColor" format="reference|color" />
+    <attr name="simpStatusDotOk" format="reference" />
+    <attr name="simpStatusDotWarn" format="reference" />
+    <!-- Setup checklist indicators: a numbered ring for open steps, a check for done ones. -->
+    <attr name="simpStepOpen" format="reference" />
+    <attr name="simpStepDone" format="reference" />
+</resources>

@@ -24,117 +24,176 @@
         android:layout_height="match_parent"
         android:fillViewport="false">
 
-        <!-- Providers append their settings here; the divider keeps them gap-4 apart. -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:divider="@drawable/space_16"
             android:orientation="vertical"
-            android:padding="16dp"
-            android:showDividers="middle">
+            android:paddingStart="16dp"
+            android:paddingTop="8dp"
+            android:paddingEnd="16dp"
+            android:paddingBottom="16dp">
 
-            <com.google.android.material.card.MaterialCardView
+            <!-- Server: set by the setup code; typed only here -->
+            <LinearLayout
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content">
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:minHeight="64dp"
+                android:orientation="horizontal">
 
                 <LinearLayout
-                    android:layout_width="match_parent"
+                    android:layout_width="0dp"
                     android:layout_height="wrap_content"
+                    android:layout_marginEnd="16dp"
+                    android:layout_weight="1"
                     android:orientation="vertical">
-
-                    <TextView
-                        style="@style/Simp.Text.CardTitle"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="Server" />
-
-                    <TextView
-                        style="@style/Simp.Text.Description"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:text="Runtime endpoint" />
 
                     <TextView
                         style="@style/Simp.Text.Label"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="24dp"
-                        android:labelFor="@id/apiBaseUrlEditText"
-                        android:text="API base URL" />
-
-                    <EditText
-                        android:id="@+id/apiBaseUrlEditText"
-                        style="@style/Widget.Simp.Input"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="5dp"
-                        android:importantForAutofill="no"
-                        android:inputType="textUri" />
-
-                    <TextView
-                        style="@style/Simp.Text.Description"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="5dp"
-                        android:text="Example: http://10.0.2.2:3000/api/v1/sender/" />
+                        android:text="Server" />
 
                     <TextView
                         android:id="@+id/currentApiBaseUrlTxt"
                         style="@style/Simp.Text.Caption"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
+                        android:layout_marginTop="2dp"
                         android:ellipsize="middle"
-                        android:maxLines="1" />
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="24dp"
-                        android:gravity="end"
-                        android:orientation="horizontal">
-
-                        <Button
-                            android:id="@+id/resetApiBaseUrlBtn"
-                            style="?attr/materialButtonOutlinedStyle"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:layout_marginEnd="8dp"
-                            android:text="Reset" />
-
-                        <Button
-                            android:id="@+id/saveApiBaseUrlBtn"
-                            android:layout_width="wrap_content"
-                            android:layout_height="wrap_content"
-                            android:text="Save" />
-                    </LinearLayout>
+                        android:singleLine="true" />
                 </LinearLayout>
-            </com.google.android.material.card.MaterialCardView>
 
-            <com.google.android.material.card.MaterialCardView
+                <Button
+                    android:id="@+id/changeApiBaseUrlBtn"
+                    style="@style/Widget.Simp.Button.Outline.Small"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="Change" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:id="@+id/apiBaseUrlEditor"
                 android:layout_width="match_parent"
-                android:layout_height="wrap_content">
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingBottom="16dp"
+                android:visibility="gone">
+
+                <EditText
+                    android:id="@+id/apiBaseUrlEditText"
+                    style="@style/Widget.Simp.Input"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:contentDescription="Server"
+                    android:importantForAutofill="no"
+                    android:inputType="textUri" />
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:gravity="end"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/resetApiBaseUrlBtn"
+                        style="?attr/materialButtonOutlinedStyle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="8dp"
+                        android:text="Use default" />
+
+                    <Button
+                        android:id="@+id/saveApiBaseUrlBtn"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="Save" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <View style="@style/Widget.Simp.Separator" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:minHeight="64dp"
+                android:orientation="horizontal">
+
+                <LinearLayout
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginEnd="16dp"
+                    android:layout_weight="1"
                     android:orientation="vertical">
 
                     <TextView
-                        style="@style/Simp.Text.CardTitle"
+                        style="@style/Simp.Text.Label"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="Protocol" />
+                        android:text="Device ID" />
 
                     <TextView
-                        style="@style/Simp.Text.Description"
+                        android:id="@+id/deviceIdTxt"
+                        style="@style/Simp.Text.Caption"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:text="SIMP uses the SMS and voice gateway contract in /spec." />
+                        android:layout_marginTop="2dp"
+                        android:ellipsize="middle"
+                        android:fontFamily="monospace"
+                        android:singleLine="true" />
                 </LinearLayout>
-            </com.google.android.material.card.MaterialCardView>
+
+                <ImageButton
+                    android:id="@+id/copyDeviceIdImgBtn"
+                    style="@style/Widget.Simp.IconButton"
+                    android:contentDescription="Copy device ID"
+                    android:src="@drawable/ic_tabler_copy" />
+            </LinearLayout>
+
+            <View style="@style/Widget.Simp.Separator" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:minHeight="64dp"
+                android:orientation="horizontal">
+
+                <TextView
+                    style="@style/Simp.Text.Label"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:labelFor="@id/stickyNotificationSwitch"
+                    android:text="Keep-alive notification" />
+
+                <androidx.appcompat.widget.SwitchCompat
+                    android:id="@+id/stickyNotificationSwitch"
+                    style="@style/Widget.Simp.Switch"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content" />
+            </LinearLayout>
+
+            <View style="@style/Widget.Simp.Separator" />
+
+            <Button
+                android:id="@+id/scanNewSetupCodeBtn"
+                style="?attr/materialButtonOutlinedStyle"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="24dp"
+                android:text="Scan new setup code"
+                app:icon="@drawable/ic_tabler_qrcode" />
+
+            <TextView
+                android:id="@+id/appVersionTxt"
+                style="@style/Simp.Text.Caption"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="32dp"
+                android:gravity="center_horizontal" />
         </LinearLayout>
     </ScrollView>
 </LinearLayout>

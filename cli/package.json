@@ -19,12 +19,14 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "qrcode": "^1.5.4",
     "zod": "^4.2.0"
   },
   "devDependencies": {
     "@brokeboiflex/simp": "workspace:*",
     "@anytech/simp-server": "workspace:*",
     "@electric-sql/pglite": "^0.5.11",
+    "@types/qrcode": "^1.5.6",
     "bun-types": "^1.1.0",
     "drizzle-orm": "^0.45.2",
     "typescript": "^5.6.3"

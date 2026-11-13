@@ -86,3 +86,23 @@ in `x-enrollment-token` or the server secret. It returns `{data:{...device,apiKe
 The phone saves the returned API key, discards the enrollment token, and never
 stores a server secret. An enrollment is consumed atomically before registration;
 a failed registration needs a new enrollment. Existing device keys remain valid.
+
+### Setup link
+
+An admin tool hands a phone its server and credential as one setup link, shown
+as a QR code that the phone app scans:
+
+```text
+simp://setup?url=<API base URL>&token=<enrollment token>
+simp://setup?url=<API base URL>&device=<device id>&key=<device API key>
+```
+
+Values are percent-encoded query parameters (RFC 3986; `+` is a literal plus,
+so encode a space as `%20`). `url` is the API base URL as the
+phone reaches it, the same base `devices` and `enrollments` resolve against; a
+link without `url` keeps the phone's configured URL. A link carries either
+`token`, which registers a new device, or `device` with `key`, which attaches
+the phone to an existing device. The phone ignores unknown parameters and also
+accepts a QR code holding only an enrollment token. A setup link is a
+credential, like the token or key it carries: show it only to the person
+setting up the phone.

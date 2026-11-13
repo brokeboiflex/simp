@@ -12,7 +12,7 @@
             <meta-data android:name="android.telecom.IN_CALL_SERVICE_UI" android:value="true" />
             <intent-filter><action android:name="android.telecom.InCallService" /></intent-filter>
         </service>
-        <activity android:name="com.vernu.sms.providers.voice.VoiceSettingsActivity" android:exported="false" android:label="Voice gateway" />
+        <activity android:name="com.vernu.sms.providers.voice.VoiceSettingsActivity" android:exported="false" android:label="Voice calls" />
         <activity android:name="com.vernu.sms.providers.voice.GatewayCallActivity" android:exported="true" android:launchMode="singleTop" android:label="SIMP call">
             <intent-filter><action android:name="android.intent.action.DIAL" /><category android:name="android.intent.category.DEFAULT" /></intent-filter>
             <intent-filter><action android:name="android.intent.action.DIAL" /><category android:name="android.intent.category.DEFAULT" /><data android:scheme="tel" /></intent-filter>

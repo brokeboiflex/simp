@@ -243,10 +243,12 @@ host, gate which tool calls are allowed at the host layer; the SDK's
 analogous per-request credential surface.
 
 Point the Android app at this process's HTTPS reverse-proxy URL. Create an
-enrollment with `create_enrollment`, paste it into the phone registration form,
-and let the phone save its returned device key. This process serves the HTTP
-API, persistent command socket and raw audio socket as well as MCP. The server
-secret stays on trusted hosts. See [phone setup](../docs/phone-gateway.md).
+enrollment with `create_enrollment`, passing that URL as `phoneUrl`; the phone
+scans its `setupLink` as a QR code (or takes the link or token in its Settings)
+and saves its returned device key. MCP tools return the link as text and draw no
+QR code. This process serves the HTTP API, persistent command socket and raw
+audio socket as well as MCP. The server secret stays on trusted hosts. See
+[phone setup](../docs/phone-gateway.md).
 
 ## Storage internals
 

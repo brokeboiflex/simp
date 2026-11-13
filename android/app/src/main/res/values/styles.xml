@@ -14,8 +14,8 @@
         <item name="android:textSize">16sp</item>
     </style>
 
-    <!-- CardTitle: font-heading text-base font-medium -->
-    <style name="Simp.Text.CardTitle">
+    <!-- Section heading, as CardTitle: font-heading text-base font-medium -->
+    <style name="Simp.Text.SectionTitle">
         <item name="android:fontFamily">@font/dm_sans_medium</item>
         <item name="android:textSize">16sp</item>
     </style>
@@ -162,6 +162,14 @@
         <item name="android:fontFamily">@font/dm_sans_medium</item>
         <item name="android:textSize">14sp</item>
         <item name="android:textColor">@color/foreground</item>
+    </style>
+
+    <!-- Header with a back arrow, as on the settings screen. -->
+    <style name="Widget.Simp.Toolbar" parent="Widget.MaterialComponents.Toolbar">
+        <item name="android:background">@color/background</item>
+        <item name="buttonGravity">center_vertical</item>
+        <item name="contentInsetStartWithNavigation">4dp</item>
+        <item name="titleTextAppearance">@style/TextAppearance.Simp.Toolbar</item>
     </style>
 
     <style name="TextAppearance.Simp.Toolbar" parent="TextAppearance.Widget.AppCompat.Toolbar.Title">

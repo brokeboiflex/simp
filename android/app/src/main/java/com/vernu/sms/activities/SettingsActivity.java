@@ -1,25 +1,34 @@
 package com.vernu.sms.activities;
 
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
 import android.os.Bundle;
 import android.view.MenuItem;
+import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.TextView;
-import android.widget.Toast;
 
 import androidx.appcompat.app.AppCompatActivity;
+import androidx.appcompat.widget.SwitchCompat;
 import androidx.appcompat.widget.Toolbar;
 
 import com.google.android.material.snackbar.Snackbar;
 import com.vernu.sms.ApiManager;
 import com.vernu.sms.AppConstants;
+import com.vernu.sms.BuildConfig;
 import com.vernu.sms.R;
+import com.vernu.sms.SimpUtils;
+import com.vernu.sms.core.GatewayRuntime;
 import com.vernu.sms.helpers.SharedPreferenceHelper;
 
 public class SettingsActivity extends AppCompatActivity {
 
     private EditText apiBaseUrlEditText;
     private TextView currentApiBaseUrlTxt;
+    private View apiBaseUrlEditor;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -35,62 +44,83 @@ public class SettingsActivity extends AppCompatActivity {
 
         apiBaseUrlEditText = findViewById(R.id.apiBaseUrlEditText);
         currentApiBaseUrlTxt = findViewById(R.id.currentApiBaseUrlTxt);
-        Button saveBtn = findViewById(R.id.saveApiBaseUrlBtn);
-        Button resetBtn = findViewById(R.id.resetApiBaseUrlBtn);
-
-        com.vernu.sms.core.GatewayRuntime.get(this).attachSettings(this);
+        apiBaseUrlEditor = findViewById(R.id.apiBaseUrlEditor);
+        Button changeBtn = findViewById(R.id.changeApiBaseUrlBtn);
         refreshFromPrefs();
 
-        saveBtn.setOnClickListener(view -> {
-            String input = apiBaseUrlEditText.getText() == null
-                    ? "" : apiBaseUrlEditText.getText().toString().trim();
-            if (input.isEmpty()) {
-                Snackbar.make(view, "URL cannot be empty", Snackbar.LENGTH_LONG).show();
-                return;
+        changeBtn.setOnClickListener(view -> {
+            boolean open = apiBaseUrlEditor.getVisibility() != View.VISIBLE;
+            apiBaseUrlEditor.setVisibility(open ? View.VISIBLE : View.GONE);
+            changeBtn.setText(open ? "Cancel" : "Change");
+            if (open) {
+                apiBaseUrlEditText.setText(ApiManager.resolveBaseUrl(getApplicationContext()));
+                apiBaseUrlEditText.requestFocus();
             }
-            if (!(input.startsWith("http://") || input.startsWith("https://"))) {
-                Snackbar.make(view, "URL must start with http:// or https://", Snackbar.LENGTH_LONG).show();
-                return;
-            }
-            SharedPreferenceHelper.setSharedPreferenceString(
-                    getApplicationContext(),
-                    AppConstants.SHARED_PREFS_API_BASE_URL_KEY,
-                    input
-            );
-            ApiManager.invalidateCache();
-            com.vernu.sms.core.GatewayRuntime.get(this).connect();
-            refreshFromPrefs();
-            Toast.makeText(getApplicationContext(), "Saved. New requests will use this server.", Toast.LENGTH_LONG).show();
         });
 
-        resetBtn.setOnClickListener(view -> {
-            SharedPreferenceHelper.clearSharedPreference(
-                    getApplicationContext(),
-                    AppConstants.SHARED_PREFS_API_BASE_URL_KEY
-            );
-            ApiManager.invalidateCache();
-            com.vernu.sms.core.GatewayRuntime.get(this).connect();
-            refreshFromPrefs();
-            Toast.makeText(getApplicationContext(),
-                    "Reset to default: " + AppConstants.DEFAULT_API_BASE_URL,
-                    Toast.LENGTH_LONG).show();
+        findViewById(R.id.saveApiBaseUrlBtn).setOnClickListener(view -> {
+            String input = apiBaseUrlEditText.getText() == null
+                    ? "" : apiBaseUrlEditText.getText().toString().trim();
+            if (!(input.startsWith("http://") || input.startsWith("https://"))) {
+                Snackbar.make(view, "The server address must start with http:// or https://", Snackbar.LENGTH_LONG).show();
+                return;
+            }
+            saveServer(input);
+            changeBtn.setText("Change");
         });
+
+        findViewById(R.id.resetApiBaseUrlBtn).setOnClickListener(view -> {
+            saveServer("");
+            changeBtn.setText("Change");
+        });
+
+        String deviceId = SharedPreferenceHelper.getSharedPreferenceString(getApplicationContext(), AppConstants.SHARED_PREFS_DEVICE_ID_KEY, "");
+        boolean registered = deviceId != null && !deviceId.isEmpty();
+        ((TextView) findViewById(R.id.deviceIdTxt)).setText(registered ? deviceId : "Not connected");
+        View copyBtn = findViewById(R.id.copyDeviceIdImgBtn);
+        copyBtn.setEnabled(registered);
+        copyBtn.setAlpha(registered ? 1f : 0.5f);
+        copyBtn.setOnClickListener(view -> {
+            ClipboardManager clipboard = (ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
+            clipboard.setPrimaryClip(ClipData.newPlainText("Device ID", deviceId));
+            Snackbar.make(view, "Copied", Snackbar.LENGTH_SHORT).show();
+        });
+
+        SwitchCompat stickyNotificationSwitch = findViewById(R.id.stickyNotificationSwitch);
+        stickyNotificationSwitch.setChecked(SharedPreferenceHelper.getSharedPreferenceBoolean(getApplicationContext(), AppConstants.SHARED_PREFS_STICKY_NOTIFICATION_ENABLED_KEY, true));
+        stickyNotificationSwitch.setOnCheckedChangeListener((compoundButton, isChecked) -> {
+            SharedPreferenceHelper.setSharedPreferenceBoolean(getApplicationContext(), AppConstants.SHARED_PREFS_STICKY_NOTIFICATION_ENABLED_KEY, isChecked);
+            boolean gatewayEnabled = SharedPreferenceHelper.getSharedPreferenceBoolean(getApplicationContext(), AppConstants.SHARED_PREFS_GATEWAY_ENABLED_KEY, false);
+            if (isChecked && gatewayEnabled) SimpUtils.startStickyNotificationService(getApplicationContext());
+            else if (!isChecked) SimpUtils.stopStickyNotificationService(getApplicationContext());
+        });
+
+        findViewById(R.id.scanNewSetupCodeBtn).setOnClickListener(view -> {
+            startActivity(new Intent(this, MainActivity.class)
+                    .putExtra(MainActivity.EXTRA_SCAN, true)
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP));
+            finish();
+        });
+
+        ((TextView) findViewById(R.id.appVersionTxt)).setText("Version " + BuildConfig.VERSION_NAME + " (" + BuildConfig.VERSION_CODE + ")");
+    }
+
+    /** An empty value returns to the brand default. */
+    private void saveServer(String url) {
+        if (url.isEmpty()) {
+            SharedPreferenceHelper.clearSharedPreference(getApplicationContext(), AppConstants.SHARED_PREFS_API_BASE_URL_KEY);
+        } else {
+            SharedPreferenceHelper.setSharedPreferenceString(getApplicationContext(), AppConstants.SHARED_PREFS_API_BASE_URL_KEY, url);
+        }
+        ApiManager.invalidateCache();
+        GatewayRuntime.get(this).connect();
+        apiBaseUrlEditor.setVisibility(View.GONE);
+        refreshFromPrefs();
+        Snackbar.make(currentApiBaseUrlTxt, "Saved", Snackbar.LENGTH_SHORT).show();
     }
 
     private void refreshFromPrefs() {
-        String current = ApiManager.resolveBaseUrl(getApplicationContext());
-        String saved = SharedPreferenceHelper.getSharedPreferenceString(
-                getApplicationContext(),
-                AppConstants.SHARED_PREFS_API_BASE_URL_KEY,
-                ""
-        );
-        if (saved == null || saved.isEmpty()) {
-            currentApiBaseUrlTxt.setText("Using default: " + current);
-            apiBaseUrlEditText.setText(current);
-        } else {
-            currentApiBaseUrlTxt.setText("Currently using: " + current);
-            apiBaseUrlEditText.setText(saved);
-        }
+        currentApiBaseUrlTxt.setText(ApiManager.resolveBaseUrl(getApplicationContext()));
     }
 
     @Override

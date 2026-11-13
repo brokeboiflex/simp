@@ -1,75 +1,101 @@
 package com.vernu.sms.providers.voice
 
-import android.Manifest
-import android.app.Activity
 import android.app.role.RoleManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.*
-import android.telecom.TelecomManager
-import android.view.ViewGroup
+import android.provider.Settings
+import android.view.View
+import android.view.Window
 import android.widget.*
-import com.google.gson.JsonParser
+import androidx.appcompat.app.AppCompatActivity
 import com.vernu.sms.core.GatewayRuntime
+import com.vernu.sms.core.SetupStep
 import rikka.shizuku.Shizuku
 
-/** Explicit local consent. No silent role, appops, or permission changes. */
-class VoiceSettingsActivity : Activity() {
+/** Explicit local consent. No silent role, appops, or permission changes. SIP settings arrive as voice.configure. */
+class VoiceSettingsActivity : AppCompatActivity() {
+    private class Step(val caption: String?, val action: String, val run: () -> Unit)
+
     private lateinit var engine: VoiceEngine
-    private lateinit var health: TextView
+    private lateinit var steps: List<View>
+    private var permissionsBlocked = false
     private val main = Handler(Looper.getMainLooper())
-    private val refresh = object : Runnable { override fun run() {
-        val state = engine.health()
-        health.text = state.get("status").asString + "\nSIP registered: " + state.get("sipRegistered").asBoolean +
-            "\nShizuku: " + state.get("shizuku").asBoolean + "\nDefault phone app: " + state.get("dialer").asBoolean
-        main.postDelayed(this, 2000)
-    } }
+    private val refresh = object : Runnable { override fun run() { render(); main.postDelayed(this, 2000) } }
+
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState); title = "Voice gateway"
+        super.onCreate(savedInstanceState)
+        supportRequestWindowFeature(Window.FEATURE_NO_TITLE) // the host theme has an action bar; the layout brings its own toolbar
+        setContentView(R.layout.activity_voice_settings)
+        setSupportActionBar(findViewById(R.id.toolbar))
+        supportActionBar?.apply { title = "Voice calls"; setDisplayHomeAsUpEnabled(true) }
         engine = VoiceEngine.get(this)
         engine.start(GatewayRuntime.get(this))
-        val box = stack(this)
-        setContentView(ScrollView(this).apply { addView(box) })
-        fun text(value: String) { box.addView(TextView(this).apply { text = value; textSize = 14f }) }
-        fun button(label: String, action: () -> Unit) { box.addView(Button(this).apply { text = label; setOnClickListener { try { action() } catch (e: Exception) { Toast.makeText(this@VoiceSettingsActivity, e.message, Toast.LENGTH_LONG).show() } } }) }
-        text("Voice bridges real SIM calls to your PBX or raw audio client. Use a dedicated phone. Android 11+, working telephony RX/TX routes and Shizuku v13+ are required. A real call must confirm two-way audio.")
-        box.addView(Switch(this).apply { text = "Enable voice gateway"; isChecked = engine.enabled(); setOnCheckedChangeListener { _, checked -> engine.setEnabled(checked); GatewayRuntime.get(this@VoiceSettingsActivity).connect() } })
-        button("1. Grant phone permissions") { requestPermissions(arrayOf(Manifest.permission.CALL_PHONE, Manifest.permission.READ_PHONE_STATE, Manifest.permission.ANSWER_PHONE_CALLS, Manifest.permission.READ_PHONE_NUMBERS), 70) }
-        button("2. Select default phone app") {
-            check(Build.VERSION.SDK_INT >= 30) { "Voice requires Android 11 or newer" }
-            if (Build.VERSION.SDK_INT >= 29) startActivityForResult(getSystemService(RoleManager::class.java).createRequestRoleIntent(RoleManager.ROLE_DIALER), 71)
-            else startActivity(Intent(TelecomManager.ACTION_CHANGE_DEFAULT_DIALER).putExtra(TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME, packageName))
+
+        val supported = Build.VERSION.SDK_INT >= 30
+        findViewById<View>(R.id.voiceUnavailableText).visibility = if (supported) View.GONE else View.VISIBLE
+        findViewById<Switch>(R.id.voiceSwitch).apply {
+            isChecked = engine.enabled()
+            isEnabled = supported || isChecked
+            setOnCheckedChangeListener { _, checked -> engine.setEnabled(checked); GatewayRuntime.get(this@VoiceSettingsActivity).connect(); render() }
         }
-        button("3. Start and allow Shizuku") {
-            if (!Shizuku.pingBinder()) { startActivity(ShizukuGuide.openIntent(this)); return@button }
-            if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) Shizuku.requestPermission(72)
-        }
-        text("Shizuku stops on every reboot. If voice waits on it for a minute, SIMP shows an alert on its main screen and a notification: connect to Wi-Fi, open Shizuku and tap Start under wireless debugging. On Android 13+, Shizuku 13.6 can start itself on trusted Wi-Fi, but 13.6.0 crashes on some MediaTek phones, which need 13.5.4. Keep the phone powered and allow SIMP and Shizuku to run in the background in your vendor's battery settings.")
-        val config = JsonParser.parseString(engine.prefs.getString("sip", "{}")).asJsonObject
-        val fields = linkedMapOf<String, EditText>()
-        for ((key, hint) in linkedMapOf("host" to "PBX hostname (TLS certificate must match)", "port" to "TLS port (5061)", "username" to "SIP username", "password" to "SIP password", "inboundNumber" to "PBX destination for incoming SIM calls", "simNumber" to "SIM slot (1-based, optional)")) {
-            val field = EditText(this).apply {
-                this.hint = hint; setSingleLine(true)
-                val face = typeface // password input types switch to monospace
-                inputType = when (key) { "password" -> android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD; "port", "simNumber" -> android.text.InputType.TYPE_CLASS_NUMBER; else -> android.text.InputType.TYPE_CLASS_TEXT }
-                typeface = face
-                if (config.has(key)) setText(config.get(key).asString)
-            }; fields[key] = field; box.addView(field)
-        }
-        button("Save SIP configuration") {
-            val value = com.google.gson.JsonObject()
-            for ((key, field) in fields) {
-                val content = field.text.toString().let { if (key == "password") it else it.trim() }
-                if (key in listOf("port", "simNumber")) { if (content.isNotEmpty()) value.addProperty(key, content.toInt()) }
-                else value.addProperty(key, content)
-            }
-            engine.saveConfiguration(value)
-            Toast.makeText(this, "Saved. TLS and SRTP are required on the PBX.", Toast.LENGTH_LONG).show()
-        }
-        health = TextView(this).apply { textSize = 14f }; box.addView(health)
-        button("Open system phone-app settings") { startActivity(Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) }
-        text("SIP audio uses G.722 or G.711 and encrypted SRTP. Put the PBX on a reachable LAN/VPN, or configure its NAT and symmetric RTP. Raw audio uses the server's WSS connection. Emergency numbers are never routed remotely.")
+        val list = findViewById<LinearLayout>(R.id.voiceSteps)
+        steps = List(3) { SetupStep.add(list) }
     }
     override fun onResume() { super.onResume(); main.post(refresh) }
     override fun onPause() { main.removeCallbacks(refresh); super.onPause() }
+    override fun onSupportNavigateUp(): Boolean { finish(); return true }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode != PERMISSIONS) return
+        // Denied without a rationale means "don't ask again": only system settings can grant it now.
+        permissionsBlocked = permissions.any { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED && !shouldShowRequestPermissionRationale(it) }
+        render()
+    }
+
+    private fun render() {
+        val on = engine.enabled()
+        findViewById<View>(R.id.voiceSetup).visibility = if (on) View.VISIBLE else View.GONE
+        if (!on) return
+
+        val done = booleanArrayOf(VoiceSetup.permissionsGranted(this), VoiceSetup.isDialer(this), VoiceSetup.shizukuAllowed())
+        val current = done.indexOfFirst { !it }
+        fun state(i: Int) = when { done[i] -> SetupStep.State.DONE; i == current -> SetupStep.State.CURRENT; else -> SetupStep.State.LATER }
+        val access = Step(null, if (permissionsBlocked) "Open app settings" else "Allow") {
+            if (permissionsBlocked) startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")))
+            else requestPermissions(VoiceSetup.permissions, PERMISSIONS)
+        }
+        val dialer = Step(null, "Select") {
+            check(Build.VERSION.SDK_INT >= 30) { "Voice calls need Android 11 or newer" }
+            startActivityForResult(getSystemService(RoleManager::class.java).createRequestRoleIntent(RoleManager.ROLE_DIALER), 71)
+        }
+        val shizuku = shizukuStep()
+        for ((i, pair) in listOf("Allow phone access" to access, "Set as default phone app" to dialer, "Start Shizuku" to shizuku).withIndex()) {
+            val (title, step) = pair
+            SetupStep.bind(steps[i], i + 1, title, if (done[i]) null else step.caption, state(i), step.action) { attempt(step.run) }
+        }
+
+        val health = engine.health()
+        findViewById<TextView>(R.id.statusText).text = health.get("status").asString
+        findViewById<TextView>(R.id.sipText).apply {
+            visibility = if (engine.prefs.contains("sip")) View.VISIBLE else View.GONE
+            text = if (health.get("sipRegistered").asBoolean) "PBX registered" else "PBX not registered"
+        }
+    }
+
+    /** What Shizuku still needs: installing, starting after a restart, updating, or allowing SIMP. */
+    private fun shizukuStep(): Step = when {
+        !VoiceSetup.shizukuRunning() && !ShizukuGuide.installed(this) -> Step(null, "Install Shizuku") { startActivity(ShizukuGuide.openIntent(this)) }
+        !VoiceSetup.shizukuRunning() -> Step("Connect to Wi-Fi, then tap Start in Shizuku", "Open Shizuku") { startActivity(ShizukuGuide.openIntent(this)) }
+        (try { Shizuku.getVersion() } catch (e: Exception) { 0 }) < 13 -> Step("Needs version 13 or newer", "Update Shizuku") { startActivity(Intent(Intent.ACTION_VIEW, ShizukuGuide.DOWNLOAD)) }
+        else -> Step(null, "Allow") { Shizuku.requestPermission(72) }
+    }
+
+    private fun attempt(run: () -> Unit) {
+        try { run() } catch (e: Exception) { Toast.makeText(this, e.message, Toast.LENGTH_LONG).show() }
+    }
+
+    private companion object { const val PERMISSIONS = 70 }
 }

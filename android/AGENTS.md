@@ -42,3 +42,9 @@ From `android/`:
 
 - Layouts: `android/app/src/main/res/layout/*` (e.g. `activity_main.xml`).
 - Wire-up: `android/app/src/main/java/com/vernu/sms/activities/MainActivity.java` (IDs must match layout).
+- Setup checklists (main screen, voice setup) use core's `SetupStep` row; the app theme supplies
+  its `simpStepOpen`/`simpStepDone` indicators. Setup codes are parsed by core's `SetupLink`
+  (`spec/core/transport.md`, "Setup link").
+- Provider screens (voice setup) can't see app resources. Their layouts use the `simp*` theme
+  attributes from `android/core/src/main/res/values/attrs.xml`, which the app theme fills, plus
+  the theme's default widget styles.

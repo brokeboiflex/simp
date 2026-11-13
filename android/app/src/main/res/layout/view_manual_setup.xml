@@ -1,0 +1,49 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Typed setup, opened from the connect step's "Enter code" when there is no QR code to scan.
+     The code field takes a setup link or an enrollment token. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:layout_marginTop="16dp"
+    android:orientation="vertical">
+
+    <TextView
+        style="@style/Simp.Text.Label"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:labelFor="@id/serverUrlEditText"
+        android:text="Server" />
+
+    <EditText
+        android:id="@+id/serverUrlEditText"
+        style="@style/Widget.Simp.Input"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="5dp"
+        android:importantForAutofill="no"
+        android:inputType="textUri" />
+
+    <TextView
+        style="@style/Simp.Text.Label"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:labelFor="@id/setupCodeEditText"
+        android:text="Setup code" />
+
+    <EditText
+        android:id="@+id/setupCodeEditText"
+        style="@style/Widget.Simp.Input"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="5dp"
+        android:importantForAutofill="no"
+        android:inputType="textNoSuggestions|textVisiblePassword" />
+
+    <Button
+        android:id="@+id/connectButton"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="16dp"
+        android:text="Connect" />
+</LinearLayout>

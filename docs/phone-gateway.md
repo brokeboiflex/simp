@@ -110,16 +110,25 @@ curl "$SIMP_URL/enrollments" \
 ```
 
 The [`simp` CLI](../cli/README.md) reads the same `SIMP_URL` and
-`SERVER_SECRET`: `simp enroll --scopes sms --scopes voice`. Each request below
-has a CLI form; MCP clients call the same commands as simp-mcp tools.
+`SERVER_SECRET`: `simp enroll --scopes sms --scopes voice`. It also prints a
+`setupLink` ([format](../spec/core/transport.md#setup-link)) and, on a terminal,
+draws it on stderr as a QR code. Each request below has a CLI form; MCP clients
+call the same commands as simp-mcp tools.
 
-In the phone Settings, set the full backend base URL. For USB local development,
+On first launch SIMP shows a three-step checklist. Tap **Scan QR code** and scan
+the code: the link sets the backend base URL and registers the phone. SIMP then
+asks for SMS access and to keep running in the background; the last step can be
+skipped. Like the token, the link is a credential. The link carries the URL
+`simp` uses; when the phone reaches the backend at another address, add
+`--phone-url <API base URL>`. For USB local development,
 `adb reverse tcp:3000 tcp:3000` lets a debug build use `http://127.0.0.1:3000/`.
-The built-in `10.0.2.2` address is only for an emulator. Paste the returned
-enrollment token into the registration field and leave Device ID blank. Register
-within 15 minutes; each token is one-use. The phone saves the returned per-device
-API key. Enable the gateway and background service, then grant SMS permissions.
-Existing registered phones retain their device keys and default SMS grant.
+The built-in `10.0.2.2` address is only for an emulator. Without a camera, tap
+**Enter code** and paste the link or the enrollment token; the server field is
+needed only for a bare token. Register within 15 minutes; each token is one-use.
+The phone saves the returned per-device API key. `simp devices register` prints a
+link that attaches a phone to an existing device instead. **Settings → Scan new
+setup code** moves a phone to another server or device. Existing registered
+phones retain their device keys and default SMS grant.
 
 ## 3. Send and receive SMS
 
@@ -176,14 +185,17 @@ MMS already on the phone when forwarding starts are not sent.
    voice has waited a minute for Shizuku, SIMP shows the step on its main screen
    and as a notification whose button opens Shizuku. On Android 13+, Shizuku 13.6
    can start itself on trusted Wi-Fi, but see the MediaTek issue below.
-2. Open SIMP Settings → Voice gateway setup. Enable voice, grant phone permissions,
-   choose SIMP as the default phone app and authorize SIMP in Shizuku.
+2. On SIMP's main screen, tap **Set up** next to Voice calls and turn on
+   **Use voice calls**. Follow the three steps: allow phone access, set SIMP as
+   the default phone app, and start and allow Shizuku. Done steps show a check.
 3. Grant `voice` on the server with `PATCH /devices/{id}/capabilities` and body
    `{"scopes":["sms","voice"]}` using server credentials, unless enrollment
    already included it (`simp devices scopes "$DEVICE_ID" --scopes sms --scopes voice`).
    Check `GET /devices/{id}/capabilities` (`simp devices capabilities`) for current health.
-4. Save PBX hostname, TLS port (default 5061), username/password, inbound PBX
-   destination and optional SIM slot. Wait for “SIP registered”.
+4. Send the PBX settings from the server with `voice.configure`
+   (`simp voice configure "$DEVICE_ID" --host pbx.example --username … --password …
+   --inbound-number 1000`; TLS port defaults to 5061). The phone has no SIP form.
+   Wait for “SIP registered” in its voice screen.
 5. Complete the two-way acceptance checks below. A static audio preflight leaves
    `audioVerified:false` intentionally; actual audio is not proven by route names.
 

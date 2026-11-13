@@ -43,7 +43,7 @@ shell history or the process list.
 | Command | MCP tool | Route |
 | --- | --- | --- |
 | `health` | `get_health` | `GET /health` |
-| `enroll --scopes sms --scopes voice` | `create_enrollment` | `POST /enrollments` |
+| `enroll --scopes sms --scopes voice [--phone-url url]` | `create_enrollment` | `POST /enrollments` |
 | `devices list` | `list_devices` | `GET /devices` |
 | `devices get <deviceId>` | `get_device` | `GET /devices/:id` |
 | `devices register --fcm-token …` | `register_device` | `POST /devices` |
@@ -117,6 +117,15 @@ go to stderr. A response without the API's `{data}` envelope (for example a web
 page from a wrong mount prefix) is an error, and redirects are not followed, so
 the secret is only ever sent to the configured URL. A request with no answer
 within 30 s fails with exit 1.
+
+`enroll` and `devices register` add a `setupLink`
+([format](../spec/core/transport.md#setup-link)) that SIMP on the phone scans as a
+QR code to set its server URL and credential. When stderr is a terminal, `simp`
+also draws the link there as that QR code; stdout stays JSON, so
+`simp enroll … > enrollment.json` still shows the code. The link holds the gateway
+URL `simp` uses. When the phone reaches the gateway at another address, such as a
+public HTTPS URL in front of a local host, pass it with `--phone-url`. The link is
+a credential: show it only to the person setting up the phone.
 
 | Exit | Meaning |
 | --- | --- |

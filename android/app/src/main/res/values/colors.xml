@@ -32,4 +32,11 @@
     <color name="status_ok">#00A63E</color>
     <color name="status_warn">#E17100</color>
     <color name="status_err">@color/destructive</color>
+
+    <!-- QR scanner: the .dark tokens in both modes, over the camera. -->
+    <color name="scanner_background">#0C0A09</color>
+    <color name="scanner_foreground">#FAFAF9</color>
+    <color name="scanner_muted_foreground">#A6A09B</color>
+    <color name="scanner_scrim">#B30C0A09</color>           <!-- bg-background/70 -->
+    <color name="scanner_ripple">#1FFAFAF9</color>
 </resources>

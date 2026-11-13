@@ -34,11 +34,28 @@ const define = <Input extends z.ZodObject>(command: Command<Input>) =>
 
 const route = (...parts: string[]) => parts.map(encodeURIComponent).join("/");
 
+/**
+ * spec/core/transport.md, Setup link: the server and credential a phone scans.
+ * `url` gets the trailing slash its routes resolve against, as the client's does.
+ */
+function setupLink(url: string, credential: Record<string, string>): string {
+  const params = { url: url.endsWith("/") ? url : `${url}/`, ...credential };
+  return `simp://setup?${Object.entries(params)
+    .map(([key, value]) => `${key}=${encodeURIComponent(value)}`)
+    .join("&")}`;
+}
+
 // Any 8-4-4-4-12 hex, any case: the gateway's own check (spec/data-model.md, `id`).
 const deviceId = z.guid().describe("Device id.");
 const scopes = z
   .array(z.enum(["sms", "voice"]))
   .describe("Capability scopes: sms, voice.");
+const phoneUrl = z
+  .url({ protocol: /^https?$/ })
+  .optional()
+  .describe(
+    "API base URL the phone reaches the gateway at, for setupLink. Defaults to the gateway URL this command uses.",
+  );
 const page = z
   .number()
   .int()
@@ -183,10 +200,19 @@ export const commands: Command[] = [
     path: ["enroll"],
     tool: "create_enrollment",
     description:
-      "Create a one-use 15-minute phone enrollment token. Paste it into SIMP on the phone.",
-    input: z.object({ scopes }),
-    run: ({ client }, { scopes }) =>
-      client.request("POST", "enrollments", { body: { scopes } }),
+      "Create a one-use 15-minute phone enrollment token. Returns it with setupLink, a credential that SIMP on the phone scans as a QR code to set its server URL and register.",
+    input: z.object({ scopes, phoneUrl }),
+    async run({ client }, { scopes, phoneUrl }) {
+      const enrollment = (await client.request("POST", "enrollments", {
+        body: { scopes },
+      })) as { token: string };
+      return {
+        ...enrollment,
+        setupLink: setupLink(phoneUrl ?? client.url, {
+          token: enrollment.token,
+        }),
+      };
+    },
   }),
 
   define({
@@ -209,7 +235,7 @@ export const commands: Command[] = [
     path: ["devices", "register"],
     tool: "register_device",
     description:
-      "Register a phone with server credentials and the default sms grant. Phones normally self-register with an enrollment token. Returns a one-time API key the caller must save immediately; the server never returns it again.",
+      "Register a phone with server credentials and the default sms grant. Phones normally self-register with an enrollment token. Returns a one-time API key the caller must save immediately; the server never returns it again. setupLink carries the device id and key for SIMP on the phone to scan as a QR code.",
     input: z.object({
       enabled: z
         .boolean()
@@ -217,13 +243,18 @@ export const commands: Command[] = [
         .describe("Defaults to true. Pause the device by setting false."),
       fcmToken: z.string().describe("FCM registration token from the phone."),
       ...deviceInfo(false),
+      phoneUrl,
     }),
-    async run({ client }, body) {
+    async run({ client }, { phoneUrl, ...body }) {
       const device = (await client.request("POST", "devices", {
         body,
-      })) as object;
+      })) as { id: string; apiKey: string };
       return {
         ...device,
+        setupLink: setupLink(phoneUrl ?? client.url, {
+          device: device.id,
+          key: device.apiKey,
+        }),
         _warning: "Save apiKey now. The server cannot return it again.",
       };
     },

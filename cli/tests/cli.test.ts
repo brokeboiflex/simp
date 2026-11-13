@@ -9,6 +9,7 @@ import { pgcrypto } from "@electric-sql/pglite/contrib/pgcrypto";
 import { drizzle } from "drizzle-orm/pglite";
 import { createStores, createStateStore } from "@brokeboiflex/simp/adapters/drizzle";
 import { createGateway } from "@anytech/simp-server";
+import * as QRCode from "qrcode";
 import { commands, createClient, runCli, type Env } from "../src";
 
 // Each test boots PGlite (WASM PostgreSQL), slow on a loaded machine; sms-flow.test.ts allows 20 s.
@@ -48,7 +49,7 @@ async function setup() {
   const requests: string[] = [];
   const cli = async (
     args: string[],
-    options: { env?: Env; stdin?: string } = {},
+    options: { env?: Env; stdin?: string; tty?: boolean } = {},
   ) => {
     const out: string[] = [];
     const err: string[] = [];
@@ -57,6 +58,7 @@ async function setup() {
       io: {
         out: (t) => out.push(t),
         err: (t) => err.push(t),
+        errIsTTY: options.tty ?? false,
         readStdin: async () => options.stdin ?? "",
       },
       fetch: (request) => {
@@ -129,6 +131,85 @@ test("enrollment, device listing and scope changes go through the admin API", as
     (await f.cli(["devices", "update", phone.id, "--no-enabled"])).json()
       .enabled,
   ).toBe(false);
+});
+
+// spec/core/transport.md, Setup link: simp://setup with percent-encoded values.
+function setupParams(setupLink: string): Record<string, string> {
+  const link = new URL(setupLink);
+  expect([link.protocol, link.host, link.pathname]).toEqual(["simp:", "setup", ""]);
+  const raw = link.search.slice(1).split("&").map((pair) => pair.split("=").map(decodeURIComponent));
+  expect(raw.every((pair) => pair.length === 2)).toBe(true);
+  // A plain percent-decoder and a form decoder read the same values.
+  expect(Object.fromEntries(raw)).toEqual(Object.fromEntries(link.searchParams));
+  return Object.fromEntries(raw);
+}
+
+test("enroll's setup link carries the gateway URL and a token that registers the phone", async () => {
+  const f = await setup();
+  const enrolled = await f.cli(["enroll", "--scopes", "sms", "--scopes", "voice"]);
+  expect(enrolled.code).toBe(0);
+  const { token, setupLink } = enrolled.json();
+  const link = setupParams(setupLink);
+  expect(link).toEqual({ url: f.server.url.href, token });
+  // The phone resolves `devices` against url and registers with the token, as the Android app does.
+  const register = () => fetch(new URL("devices", link.url), { method: "POST",
+    headers: { "Content-Type": "application/json", "x-enrollment-token": link.token! }, body: JSON.stringify({ fcmToken: "fake" }) });
+  const registered = await register();
+  expect(registered.status).toBe(201);
+  const phone = ((await registered.json()) as any).data;
+  expect((await f.cli(["devices", "capabilities", phone.id])).json().grants).toEqual(["sms", "voice"]);
+  expect((await register()).status).not.toBe(201); // the token is one-use
+});
+
+test("--phone-url sets the setup link's url, keeping any path prefix", async () => {
+  const f = await setup();
+  const enroll = async (phoneUrl: string) =>
+    setupParams((await f.cli(["enroll", "--scopes", "sms", "--phone-url", phoneUrl])).json().setupLink);
+  expect((await enroll("https://gw.example/api/v1/sender/")).url).toBe("https://gw.example/api/v1/sender/");
+  expect((await enroll("https://gw.example:8443/a&b=c%20d/")).url).toBe("https://gw.example:8443/a&b=c%20d/");
+  // Routes resolve under the prefix even when it is given without a trailing slash.
+  expect(new URL("devices", (await enroll("https://gw.example/api/v1/sender")).url).href)
+    .toBe("https://gw.example/api/v1/sender/devices");
+  // The reference gateway also serves the legacy /api/v1/sender/ prefix, so the phone can register there.
+  const link = await enroll(`${f.server.url.href}api/v1/sender`);
+  const registered = await fetch(new URL("devices", link.url), { method: "POST",
+    headers: { "Content-Type": "application/json", "x-enrollment-token": link.token! }, body: JSON.stringify({ fcmToken: "fake" }) });
+  expect(registered.status).toBe(201);
+  const requests = f.requests.length;
+  const bad = await f.cli(["enroll", "--scopes", "sms", "--phone-url", "simp://setup"]);
+  expect([bad.code, bad.stderr]).toEqual([2, expect.stringContaining("--phone-url:")]);
+  expect(f.requests.length).toBe(requests);
+});
+
+test("devices register's setup link carries a device id and key that authenticate as that device", async () => {
+  const f = await setup();
+  const registered = await f.cli(["devices", "register", "--fcm-token", "fake"]);
+  expect(registered.code).toBe(0);
+  const { id, apiKey, setupLink } = registered.json();
+  const link = setupParams(setupLink);
+  expect(link).toEqual({ url: f.server.url.href, device: id, key: apiKey });
+  const commands = (deviceId: string) =>
+    fetch(new URL(`devices/${deviceId}/commands`, link.url), { headers: { "x-api-key": link.key! } });
+  expect((await commands(link.device!)).status).toBe(200);
+  const other = await f.enrollPhone(["sms"]);
+  expect((await commands(other.id)).status).toBeGreaterThanOrEqual(400);
+  const viaPrefix = await f.cli(["devices", "register", "--fcm-token", "fake", "--phone-url", "https://gw.example/api/v1/sender/"]);
+  expect(setupParams(viaPrefix.json().setupLink).url).toBe("https://gw.example/api/v1/sender/");
+});
+
+test("on a terminal the setup link is also drawn on stderr as a QR code; stdout stays JSON", async () => {
+  const f = await setup();
+  const qr = (link: string) => QRCode.toString(link, { type: "terminal", small: true });
+  const piped = await f.cli(["enroll", "--scopes", "sms"]);
+  expect([piped.code, piped.stderr]).toEqual([0, ""]);
+  for (const args of [["enroll", "--scopes", "sms"], ["devices", "register", "--fcm-token", "fake"]]) {
+    const shown = await f.cli(args, { tty: true });
+    expect(shown.code).toBe(0);
+    expect(shown.stdout).not.toContain("\x1b");
+    expect(shown.stderr).toContain(await qr(shown.json().setupLink));
+  }
+  // Results without a setup link draw nothing.
+  expect((await f.cli(["devices", "list"], { tty: true })).stderr).toBe("");
 });
 
 test("sms send, get and batch round-trip with the requested SIM", async () => {
