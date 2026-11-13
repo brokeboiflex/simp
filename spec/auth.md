@@ -71,7 +71,7 @@ caller picks.
 The 401 vs 403 split is intentional: 401 means "we don't know who you
 are"; 403 means "we know who you are but you can't do this". Some
 implementations collapse these for simplicity; the protocol is
-indifferent, but the split is what the reference Bun SDK does.
+indifferent, but the split is what the reference JS SDK does.
 
 ## What the protocol is NOT
 

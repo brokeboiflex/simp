@@ -6,13 +6,13 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { PGlite } from "@electric-sql/pglite";
 import { pgcrypto } from "@electric-sql/pglite/contrib/pgcrypto";
 import { drizzle } from "drizzle-orm/pglite";
-import { createStores, createStateStore } from "@anytech/simp/adapters/drizzle";
+import { createStores, createStateStore } from "@brokeboiflex/simp/adapters/drizzle";
 import {
   createSender,
   HttpError,
   MAX_MMS_ATTACHMENTS,
   MAX_MMS_BYTES,
-} from "@anytech/simp";
+} from "@brokeboiflex/simp";
 import { createGateway, MAX_REQUEST_BODY_BYTES } from "../src/gateway";
 
 // PGlite (WASM PostgreSQL) is slow on a loaded machine.
@@ -20,7 +20,7 @@ setDefaultTimeout(60_000);
 
 const secret = "mms-test-secret";
 const schema = () =>
-  Bun.file(new URL("../../sdk/bun/schema.sql", import.meta.url)).text();
+  Bun.file(new URL("../../sdk/js/schema.sql", import.meta.url)).text();
 const cleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
   for (const fn of cleanup.splice(0)) await fn();

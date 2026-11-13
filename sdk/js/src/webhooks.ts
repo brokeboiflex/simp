@@ -4,13 +4,13 @@ import type {
   WebhookStore,
   WebhookSubscriptionUpdate,
   WebhookNotificationUpdate,
-} from "./abstractions";
+} from "./abstractions.js";
 import type {
   Paginated,
   WebhookNotification,
   WebhookSubscription,
-} from "./domain";
-import { badRequest, notFound } from "./errors";
+} from "./domain.js";
+import { badRequest, notFound } from "./errors.js";
 
 export const WebhookEvent = {
   MESSAGE_RECEIVED: "message.received",

@@ -4,7 +4,7 @@ install:
 typecheck:
 	bun run --filter '*' typecheck
 test:
-	bun test sdk/bun/tests server/tests cli/tests simp-mcp/tests
+	bun test sdk/js/tests server/tests cli/tests simp-mcp/tests
 server:
 	bun --cwd server src/main.ts
 apk:

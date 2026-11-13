@@ -1,6 +1,6 @@
 /**
  * Firestore implementation of `SmsStore` from
- * `sdk/bun/src/abstractions.ts`.
+ * `sdk/js/src/abstractions.ts`.
  *
  * Collection layout:
  *   - `sms_batches/{batchId}` — one document per logical batch.
@@ -29,7 +29,7 @@ import type {
   SmsStore,
   SmsUpdate,
   StoredMedia,
-} from "@anytech/simp";
+} from "@brokeboiflex/simp";
 import { randomUUID } from "node:crypto";
 import { stripUndefined, toDate } from "./conversions";
 

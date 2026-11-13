@@ -29,7 +29,7 @@ Open [http://localhost:5173](http://localhost:5173).
 In another terminal, run the backend:
 
 ```bash
-cd sdk/bun
+cd sdk/js
 bun example/server.ts
 ```
 

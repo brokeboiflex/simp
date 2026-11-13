@@ -88,7 +88,7 @@ bun install    # from the repository root
 cd simp-mcp
 ```
 
-Bun links `@anytech/simp`, `@anytech/simp-cli` and `@anytech/simp-server` as
+Bun links `@brokeboiflex/simp`, `@anytech/simp-cli` and `@anytech/simp-server` as
 workspace dependencies.
 The standalone package is run from this monorepo; no manual SDK symlink is needed.
 
@@ -224,7 +224,7 @@ The promise of simp-mcp is "users only run one additional service":
 
 - **Firestore** holds `devices`, `sms`, `sms_batches`,
   `webhook_subscriptions`, `webhook_notifications`. The schema matches
-  `../sdk/bun/schema.sql` 1:1, just with camelCase fields and one document
+  `../sdk/js/schema.sql` 1:1, just with camelCase fields and one document
   per row.
 - **FCM** is the same push channel the Android app already uses. The
   Firebase service account's `client_email` and `private_key` are
@@ -271,7 +271,7 @@ maps/objects — Firestore's schema-less nature fits those exactly.
 
 The three stores (`device-store.ts`, `sms-store.ts`, `webhook-store.ts`)
 are direct implementations of the `DeviceStore`, `SmsStore`, and
-`WebhookStore` interfaces from `../sdk/bun/src/abstractions.ts`. If you
+`WebhookStore` interfaces from `../sdk/js/src/abstractions.ts`. If you
 need a different storage engine, the only file that has to change is
 `firestore/index.ts`.
 
@@ -296,7 +296,7 @@ bun test tests   # tool/CLI parity and config; Firestore tests need the emulator
 ```
 
 The SDK is referenced via `workspace:*`, so any change in
-`sdk/bun/src/` is picked up on restart. Run `bun install` after pulling
+`sdk/js/src/` is picked up on restart. Run `bun install` after pulling
 SDK changes if `package.json` exports moved.
 
 ## License

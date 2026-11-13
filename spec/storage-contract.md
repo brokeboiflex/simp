@@ -5,8 +5,8 @@ core is pure logic over these interfaces; storage is a separate concern.
 
 This document is **language-neutral**. Each SDK expresses the same
 contract in its own idioms (TypeScript interfaces, Python abstract base
-classes, Go interfaces, Rust traits, …). The Bun SDK's TypeScript
-expression lives in `../sdk/bun/src/abstractions.ts`; if it disagrees
+classes, Go interfaces, Rust traits, …). The JS SDK's TypeScript
+expression lives in `../sdk/js/src/abstractions.ts`; if it disagrees
 with this document, this document wins.
 
 The data shapes referenced below (e.g. `NewDevice`, `NewSms`) live as

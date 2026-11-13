@@ -3,7 +3,7 @@ import type {
   NewWebhookSubscription,
   Stores,
   WebhookSubscriptionUpdate,
-} from "./abstractions";
+} from "./abstractions.js";
 import type {
   MessagesOptions,
   ReceiveSMSInput,
@@ -11,7 +11,7 @@ import type {
   SendSMSInput,
   SendSMSResult,
   UpdateSMSStatusInput,
-} from "./sms";
+} from "./sms.js";
 import type {
   Device,
   Media,
@@ -20,14 +20,14 @@ import type {
   SmsBatch,
   WebhookNotification,
   WebhookSubscription,
-} from "./domain";
+} from "./domain.js";
 import {
   FcmClient,
   type FcmConfig,
   type SmsTransport,
   type FcmMessage,
   type FcmSendResponse,
-} from "./fcm";
+} from "./fcm.js";
 import {
   createWebhook,
   enqueueWebhook,
@@ -38,7 +38,7 @@ import {
   updateWebhook,
   WebhookEvent,
   type WebhookPayload,
-} from "./webhooks";
+} from "./webhooks.js";
 import {
   getDevice,
   getDevices,
@@ -47,7 +47,7 @@ import {
   type RegisterDeviceInput,
   type RegisteredDevice,
   type UpdateDeviceInput,
-} from "./devices";
+} from "./devices.js";
 import {
   getMedia,
   getMessages,
@@ -58,7 +58,7 @@ import {
   sendBulkSMS,
   sendSMS,
   updateSMSStatus,
-} from "./sms";
+} from "./sms.js";
 
 export interface SenderConfig {
   stores: Stores;

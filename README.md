@@ -31,7 +31,7 @@ android/branding/        APK identity, colors, Firebase config and assets
 server/                 reference REST/WebSocket/FCM control plane (PostgreSQL)
 simp-mcp/               same control plane with Firestore; its MCP tools wrap the CLI
 cli/                    simp, the admin CLI over the HTTP API
-sdk/bun/                @anytech/simp SDK with optional storage adapters
+sdk/js/                @brokeboiflex/simp: protocol core, framework-neutral gateway, Bun/Node hosts, storage adapters
 spec/                   authoritative, language-neutral protocol
 web/                    browser prototype, not a phone or a call-audio simulator
 tools/                  APK build and read-only device preflight
@@ -45,12 +45,12 @@ from the repository root:
 ```sh
 bun install
 bun run typecheck
-bun test sdk/bun/tests server/tests cli/tests simp-mcp/tests
+bun test sdk/js/tests server/tests cli/tests simp-mcp/tests
 ```
 
 For the PostgreSQL server, copy `server/.env.example` to `server/.env`, fill in
 your database, server secret and Firebase project/credentials, and apply
-`sdk/bun/schema.sql` to that database. Re-apply it to upgrade an existing
+`sdk/js/schema.sql` to that database. Re-apply it to upgrade an existing
 installation: it only creates missing tables and columns (`simp_state`, and
 `sms_media` plus `sms.subject`/`sms.attachments` for MMS).
 

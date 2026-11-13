@@ -2,12 +2,12 @@ import { expect, test } from "bun:test";
 import { PGlite } from "@electric-sql/pglite";
 import { pgcrypto } from "@electric-sql/pglite/contrib/pgcrypto";
 import { drizzle } from "drizzle-orm/pglite";
-import { createStores, createStateStore } from "@anytech/simp/adapters/drizzle";
+import { createStores, createStateStore } from "@brokeboiflex/simp/adapters/drizzle";
 import { createGateway } from "../src/gateway";
 
 test("SMS REST flow persists the signed queue, phone statuses and received reply", async () => {
   const pg = new PGlite({ extensions: { pgcrypto } });
-  await pg.exec(await Bun.file(new URL("../../sdk/bun/schema.sql", import.meta.url)).text());
+  await pg.exec(await Bun.file(new URL("../../sdk/js/schema.sql", import.meta.url)).text());
   const db = drizzle(pg); const stores = createStores(db);
   const gateway = createGateway({ stores, state: createStateStore(db), serverSecret: "test-server",
     fcm: { projectId: "test", clientEmail: "test", privateKey: "test" } });

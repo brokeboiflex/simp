@@ -44,7 +44,7 @@ import type {
   WebhookNotificationUpdate,
   WebhookSubscriptionUpdate,
   WebhookStore,
-} from "../../src/abstractions";
+} from "../../src/abstractions.js";
 import type {
   Device,
   MmsAttachment,
@@ -53,7 +53,7 @@ import type {
   SmsBatch,
   WebhookNotification,
   WebhookSubscription,
-} from "../../src/domain";
+} from "../../src/domain.js";
 import {
   devices as devicesTable,
   sms as smsTable,
@@ -61,7 +61,7 @@ import {
   smsMedia as smsMediaTable,
   webhookNotifications as webhookNotificationsTable,
   webhookSubscriptions as webhookSubscriptionsTable,
-} from "./schema";
+} from "./schema.js";
 
 // --- DeviceStore ---
 

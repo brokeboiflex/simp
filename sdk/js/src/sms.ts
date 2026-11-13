@@ -1,4 +1,4 @@
-import type { DeviceStore, SmsStore } from "./abstractions";
+import type { DeviceStore, SmsStore } from "./abstractions.js";
 import type {
   Device,
   Media,
@@ -7,9 +7,9 @@ import type {
   Paginated,
   Sms,
   SmsBatch,
-} from "./domain";
-import { badRequest, HttpError, notFound } from "./errors";
-import { decodeAttachments, parseSubject, type DecodedAttachment } from "./mms";
+} from "./domain.js";
+import { badRequest, HttpError, notFound } from "./errors.js";
+import { decodeAttachments, parseSubject, type DecodedAttachment } from "./mms.js";
 import {
   canonicalId,
   getRecipientsPreview,
@@ -17,8 +17,8 @@ import {
   MAX_SIM_NUMBER,
   normalizeRecipients,
   parseSimNumber,
-} from "./utils";
-import type { SmsTransport, FcmSendResponse } from "./fcm";
+} from "./utils.js";
+import type { SmsTransport, FcmSendResponse } from "./fcm.js";
 
 export interface SendSMSInput {
   deviceId: string;

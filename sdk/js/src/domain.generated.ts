@@ -2,7 +2,7 @@
  * ─────────────────────────────────────────────────────────────────────────
  *  AUTO-GENERATED — DO NOT EDIT.
  *  Source: ../../spec/schemas/*.json
- *  Regenerate: `bun run gen:types` from sdk/bun/
+ *  Regenerate: `bun run gen:types` from sdk/js/
  *  CI verifies this file is up to date.
  *
  *  Mapping rule: any property declared as

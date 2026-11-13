@@ -1,5 +1,5 @@
 import type { Firestore } from "firebase-admin/firestore";
-import type { StateStore } from "@anytech/simp";
+import type { StateStore } from "@brokeboiflex/simp";
 
 export function createStateStore(db: Firestore): StateStore {
   return {

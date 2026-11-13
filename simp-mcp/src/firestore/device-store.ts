@@ -1,6 +1,6 @@
 /**
  * Firestore implementation of `DeviceStore` from
- * `sdk/bun/src/abstractions.ts`.
+ * `sdk/js/src/abstractions.ts`.
  *
  * Collection layout:
  *   - `devices/{deviceId}` — one document per registered phone.
@@ -19,7 +19,7 @@ import type {
   DeviceUpdate,
   NewDevice,
   StatsTotals,
-} from "@anytech/simp";
+} from "@brokeboiflex/simp";
 import { randomUUID } from "node:crypto";
 import { stripUndefined, toDate } from "./conversions";
 

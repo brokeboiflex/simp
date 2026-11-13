@@ -1,4 +1,4 @@
 {
-  "extends": "../sdk/bun/tsconfig.json",
+  "extends": "../sdk/js/tsconfig.json",
   "include": ["src/**/*.ts", "bin/**/*.ts", "tests/**/*.ts"]
 }

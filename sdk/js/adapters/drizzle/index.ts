@@ -4,7 +4,7 @@ export {
   createWebhookStore,
   createStores,
   type DrizzleDb,
-} from "./stores";
+} from "./stores.js";
 export {
   devices,
   smsBatches,
@@ -13,6 +13,6 @@ export {
   webhookSubscriptions,
   webhookNotifications,
   schema,
-} from "./schema";
+} from "./schema.js";
 
-export { createStateStore } from "./state-store";
+export { createStateStore } from "./state-store.js";

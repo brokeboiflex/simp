@@ -1,16 +1,22 @@
-# @anytech/simp (Bun SDK)
+# @brokeboiflex/simp (JS SDK)
 
-The Bun / TypeScript implementation of the **SIMP** protocol.
+The JavaScript / TypeScript implementation of the **SIMP** protocol. It runs on
+Node 20+ and Bun and embeds in any HTTP framework.
 
 > **Read [`../../spec/`](../../spec/) first.** That directory is the
 > authoritative source of truth for the data model, the HTTP surface, the
 > storage interfaces, the auth model, the FCM payload, and the webhook
-> events. This README only covers what's specific to the Bun SDK.
+> events. This README only covers what's specific to the JS SDK.
 
 ## What's in this package
 
 - `src/` — the SDK core: pure business logic over the storage
   interfaces. No Drizzle, no HTTP framework, no Firebase Admin SDK.
+- `src/gateway/` — the complete phone gateway (enrollment, registration,
+  control and audio sockets, SMS routes) over Fetch `Request`/`Response` and a
+  minimal `SocketPeer`, so it depends on no server framework.
+- `src/hosts/` — thin `Bun.serve` and Node (`http`, Express, Connect + `ws`)
+  hosts for the gateway.
 - `adapters/drizzle/` — a Drizzle + Postgres implementation of the
   storage interfaces. Opt-in via a subpath export.
 - `example/server.ts` — one possible HTTP wiring using `Bun.serve`.
@@ -42,7 +48,7 @@ The Bun / TypeScript implementation of the **SIMP** protocol.
 ```
 
 The SDK core does not import any storage library. The Drizzle adapter
-is loaded only via the `'@anytech/simp/adapters/drizzle'` subpath,
+is loaded only via the `'@brokeboiflex/simp/adapters/drizzle'` subpath,
 so consumers who don't use it don't pay for it.
 
 ## Public API
@@ -52,15 +58,17 @@ your bundler will tree-shake the rest.
 
 | Subpath | What you get | Required peer deps |
 |---|---|---|
-| `@anytech/simp` | Core: `createSender`, types, auth, FCM, error helpers. Zero storage. | none |
-| `@anytech/simp/abstractions` | The `Stores` interfaces. Useful if you're writing a custom adapter. | none |
-| `@anytech/simp/domain` | Pure data types (`Device`, `Sms`, …). | none |
-| `@anytech/simp/adapters/drizzle` | `createStores(db)` for Drizzle + Postgres. | `drizzle-orm`, `postgres` |
+| `@brokeboiflex/simp` | Core: `createSender`, `createGateway`, `setupLink`, types, auth, FCM, error helpers. Zero storage. | none |
+| `@brokeboiflex/simp/bun` | `bunHandlers(gateway)` for `Bun.serve`. | none |
+| `@brokeboiflex/simp/node` | `nodeListener(gateway)` and `nodeUpgrade(gateway, wss)` for Node `http`/Express with `ws`. | `ws` (yours) |
+| `@brokeboiflex/simp/abstractions` | The `Stores` interfaces. Useful if you're writing a custom adapter. | none |
+| `@brokeboiflex/simp/domain` | Pure data types (`Device`, `Sms`, …). | none |
+| `@brokeboiflex/simp/adapters/drizzle` | `createStores(db)` for Drizzle + Postgres. | `drizzle-orm`, `postgres` |
 
 Core consumer (no storage):
 
 ```ts
-import { createSender, type Sender } from '@anytech/simp'
+import { createSender, type Sender } from '@brokeboiflex/simp'
 
 // implement Stores yourself, or pull in an adapter
 const sender = createSender({
@@ -73,8 +81,8 @@ const sender = createSender({
 With the Drizzle adapter:
 
 ```ts
-import { createSender } from '@anytech/simp'
-import { createStores } from '@anytech/simp/adapters/drizzle'
+import { createSender } from '@brokeboiflex/simp'
+import { createStores } from '@brokeboiflex/simp/adapters/drizzle'
 import { drizzle } from 'drizzle-orm/postgres-js'  // or node-postgres, neon, pglite
 import postgres from 'postgres'
 
@@ -104,10 +112,54 @@ Credentials (ADC), such as an existing trusted file selected by
 required and must match the Android Firebase project. Google handles credential
 discovery and token refresh; a partial email/private-key pair fails immediately.
 
-Wire HTTP routes however you like (Hono, Elysia, Express, Bun.serve,
-…). See [`example/server.ts`](./example/server.ts) for a complete
-`Bun.serve` reference. The routes and shapes come from
-[`../../spec/openapi.yaml`](../../spec/openapi.yaml).
+### Hosting the gateway
+
+`createGateway({ stores, state, serverSecret, fcm })` returns the whole phone
+gateway. Its HTTP side is `handle(request: Request): Promise<Response>`, so
+any Fetch-based framework (Bun, Deno, Hono, Elysia, Next route handlers) calls
+it directly. Its socket side is `accept(request)`, which returns a session for
+`/devices/:id/socket` and `/devices/:id/audio/:callId` upgrades; the host
+connects that session to its WebSocket library through `open(peer)`,
+`message(data)` and `close()`. A host may `await session.authorize()` and
+reject with the returned HTTP response before upgrading, or upgrade at once and
+let `open()` authorize, closing the socket with 1008 on rejection. Routes and
+shapes come from [`../../spec/openapi.yaml`](../../spec/openapi.yaml); mount
+the gateway at the base URL the phone uses, such as `/api/v1/sender/`.
+
+`Bun.serve`:
+
+```ts
+import { createGateway, MAX_REQUEST_BODY_BYTES } from '@brokeboiflex/simp'
+import { bunHandlers } from '@brokeboiflex/simp/bun'
+import { createStateStore, createStores } from '@brokeboiflex/simp/adapters/drizzle'
+
+const gateway = createGateway({ stores: createStores(db), state: createStateStore(db), serverSecret, fcm })
+Bun.serve({ ...bunHandlers(gateway), maxRequestBodySize: MAX_REQUEST_BODY_BYTES })
+```
+
+Express (or any Node `http` server) with `ws`. Mount the listener before body
+parsers so it reads the raw body:
+
+```ts
+import { WebSocketServer } from 'ws'
+import { nodeListener, nodeUpgrade } from '@brokeboiflex/simp/node'
+
+app.use('/api/v1/sender', nodeListener(gateway))
+const upgrade = nodeUpgrade(gateway, new WebSocketServer({ noServer: true }))
+server.on('upgrade', (req, socket, head) => { if (!upgrade(req, socket, head)) socket.destroy() })
+```
+
+The Node upgrade completes synchronously and authorizes after opening, which
+also suits runtimes that cannot delay an upgrade. `setupLink({ url, token })`
+builds the `simp://setup` QR payload for an enrollment token from
+`gateway.control.enrollment(scopes)`. One gateway process per database: live
+sockets and audio pairing are process-local.
+
+## Building and publishing
+
+`bun run build` emits `dist/` (ESM JavaScript plus declarations) for Node and
+other runtimes; Bun resolves the `bun` export condition to the TypeScript
+sources. `npm publish` builds first through `prepublishOnly`.
 
 ### Sender methods
 
@@ -163,7 +215,7 @@ export function createStores(qb: Kysely<Database>): Stores {
 Consumers opt in via subpath:
 
 ```ts
-import { createStores } from '@anytech/simp/adapters/kysely'
+import { createStores } from '@brokeboiflex/simp/adapters/kysely'
 ```
 
 Adding the adapter folder does not bloat anyone who doesn't import it.
@@ -182,7 +234,7 @@ reading order.
 ## Quick start
 
 ```bash
-cd sdk/bun
+cd sdk/js
 bun install
 psql "$DATABASE_URL" -f schema.sql
 export DATABASE_URL=...
@@ -210,20 +262,21 @@ To stay generic, the SDK does NOT include:
 - **Outbound queue.** Sends are synchronous. Add Bull / BullMQ /
   whatever if needed.
 - **OTP magic-link redemption.** Niche, not part of the protocol.
-- **HTTP routing.** The example server is one wiring; mount the SDK
-  however you want.
+- **A server.** The gateway is a handler; your app owns the listener,
+  TLS and its own routes.
 
 Add these in your app layer.
 
 ## Phase 0–1 control plane
 
 `ControlPlane`, `CommandInput`, `CommandRecord`, `Scope` and `StateStore` are
-exported from `@anytech/simp`. `createStateStore(db)` is exported from the
+exported from `@brokeboiflex/simp`. `createStateStore(db)` is exported from the
 Drizzle subpath and requires the `simp_state` table in `schema.sql`. It stores
 signed command queues, idempotency records, enrollment and device health.
 
-The runnable reference host now lives in `../../server/`; `example/server.ts`
-forwards there inside this monorepo. `createSender` remains an embeddable SMS
+The runnable reference host in `../../server/` is the gateway served with
+`bunHandlers` on PostgreSQL; `example/server.ts` forwards there inside this
+monorepo. `createSender` remains an embeddable SMS
 API and defaults to legacy FCM delivery. The reference host injects its durable
 SMS transport through `smsTransport`; voice uses `ControlPlane`. Only a
 transport with `supportsMms: true` accepts MMS attachments; legacy FCM rejects

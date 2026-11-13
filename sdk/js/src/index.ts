@@ -1,11 +1,11 @@
-export { createSender, type Sender, type SenderConfig } from "./sender";
+export { createSender, type Sender, type SenderConfig } from "./sender.js";
 
 export {
   FcmClient,
   type FcmConfig,
   type FcmMessage,
   type FcmSendResponse,
-} from "./fcm";
+} from "./fcm.js";
 
 export {
   WebhookEvent,
@@ -17,7 +17,7 @@ export {
   enqueueWebhook,
   startWebhookDelivery,
   type WebhookPayload,
-} from "./webhooks";
+} from "./webhooks.js";
 
 export {
   registerDevice,
@@ -28,7 +28,7 @@ export {
   type RegisterDeviceInput,
   type UpdateDeviceInput,
   type RegisteredDevice,
-} from "./devices";
+} from "./devices.js";
 
 export {
   sendSMS,
@@ -46,13 +46,13 @@ export {
   type ReceiveSMSInput,
   type UpdateSMSStatusInput,
   type MessagesOptions,
-} from "./sms";
+} from "./sms.js";
 
 export {
   MAX_MMS_ATTACHMENTS,
   MAX_MMS_BYTES,
   MAX_MMS_SUBJECT,
-} from "./mms";
+} from "./mms.js";
 
 export {
   HttpError,
@@ -62,7 +62,7 @@ export {
   notFound,
   gone,
   toResponse,
-} from "./errors";
+} from "./errors.js";
 
 export {
   verifyServerSecret,
@@ -72,7 +72,7 @@ export {
   requireServer,
   type AuthIdentity,
   type AuthRequest,
-} from "./auth";
+} from "./auth.js";
 
 export {
   generateApiKey,
@@ -86,7 +86,7 @@ export {
   normalizeRecipients,
   parseSimNumber,
   getRecipientsPreview,
-} from "./utils";
+} from "./utils.js";
 
 export type {
   Device,
@@ -98,7 +98,7 @@ export type {
   WebhookSubscription,
   WebhookNotification,
   Paginated,
-} from "./domain";
+} from "./domain.js";
 
 export type {
   DeviceStore,
@@ -120,7 +120,18 @@ export type {
   WebhookNotificationUpdate,
   ListNotificationsOptions,
   StatsTotals,
-} from "./abstractions";
+} from "./abstractions.js";
 
-export * from "./core/control";
-export type { SmsTransport } from "./fcm";
+export * from "./core/control.js";
+export type { SmsTransport } from "./fcm.js";
+
+export {
+  createGateway,
+  setupLink,
+  publicData,
+  MAX_REQUEST_BODY_BYTES,
+  type Gateway,
+  type GatewayConfig,
+  type GatewaySocket,
+  type SocketPeer,
+} from "./gateway/index.js";

@@ -29,7 +29,7 @@ export function toDate(value: unknown): Date | null {
 /**
  * Drop keys whose value is `undefined`. Firestore treats `undefined` as
  * "do not write", but mixing it with `null` (which writes a null field)
- * leads to surprises. Mirrors `pickDefined` in sdk/bun/src/utils.ts.
+ * leads to surprises. Mirrors `pickDefined` in sdk/js/src/utils.ts.
  */
 export function stripUndefined<T extends Record<string, unknown>>(
   obj: T,

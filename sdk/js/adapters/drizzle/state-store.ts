@@ -1,7 +1,7 @@
 import { eq } from "drizzle-orm";
 import { jsonb, pgTable, text } from "drizzle-orm/pg-core";
-import type { StateStore } from "../../src/core/control";
-import type { DrizzleDb } from "./stores";
+import type { StateStore } from "../../src/core/control.js";
+import type { DrizzleDb } from "./stores.js";
 
 const state = pgTable("simp_state", {
   id: text("id").primaryKey(), data: jsonb("data").notNull(),

@@ -1,15 +1,15 @@
 // Firestore adapter contract tests. They mirror the PGlite tests in
-// sdk/bun/tests/state-store.test.ts and server/tests/sms-flow.test.ts and run
+// sdk/js/tests/state-store.test.ts and server/tests/sms-flow.test.ts and run
 // only against the Firestore emulator:
 //   FIRESTORE_EMULATOR_HOST=127.0.0.1:8085 bun test simp-mcp/tests
 import { afterAll, beforeEach, expect, test } from "bun:test";
 import { initializeApp, deleteApp } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
-import { ControlPlane, MAX_MMS_BYTES } from "@anytech/simp";
+import { ControlPlane, MAX_MMS_BYTES } from "@brokeboiflex/simp";
 import { createGateway, MAX_REQUEST_BODY_BYTES } from "@anytech/simp-server";
 import { createStores } from "../src/firestore";
 import { createStateStore } from "../src/firestore/state-store";
-import { devicesFixture } from "../../sdk/bun/tests/fixtures";
+import { devicesFixture } from "../../sdk/js/tests/fixtures";
 
 const emulator = process.env.FIRESTORE_EMULATOR_HOST;
 const projectId = "demo-simp-contract";

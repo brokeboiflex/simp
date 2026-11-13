@@ -31,7 +31,7 @@ import type {
   SmsBatch,
   WebhookNotification,
   WebhookSubscription,
-} from "./domain";
+} from "./domain.js";
 
 export interface NewDevice {
   enabled: boolean;

@@ -1,7 +1,7 @@
-import type { DeviceStore } from "./abstractions";
-import type { Device } from "./domain";
-import { generateApiKey, hashApiKey, isUuid, pickDefined } from "./utils";
-import { badRequest, notFound } from "./errors";
+import type { DeviceStore } from "./abstractions.js";
+import type { Device } from "./domain.js";
+import { generateApiKey, hashApiKey, isUuid, pickDefined } from "./utils.js";
+import { badRequest, notFound } from "./errors.js";
 
 export interface RegisterDeviceInput {
   enabled?: boolean;

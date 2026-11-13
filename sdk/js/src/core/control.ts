@@ -1,8 +1,8 @@
 import { createHmac, randomBytes } from "node:crypto";
-import type { DeviceStore } from "../abstractions";
-import { badRequest, forbidden, HttpError, notFound } from "../errors";
-import { canonicalId, hashApiKey, isUuid, MAX_SIM_NUMBER } from "../utils";
-import { isAttachmentMetadata, MAX_MMS_ATTACHMENTS, MAX_MMS_SUBJECT } from "../mms";
+import type { DeviceStore } from "../abstractions.js";
+import { badRequest, forbidden, HttpError, notFound } from "../errors.js";
+import { canonicalId, hashApiKey, isUuid, MAX_SIM_NUMBER } from "../utils.js";
+import { isAttachmentMetadata, MAX_MMS_ATTACHMENTS, MAX_MMS_SUBJECT } from "../mms.js";
 
 /** Derived from spec/core/transport.md. Mutators must be synchronous and pure. */
 export interface StateStore {

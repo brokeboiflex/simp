@@ -1,6 +1,6 @@
 /**
  * Firestore implementation of `WebhookStore` from
- * `sdk/bun/src/abstractions.ts`.
+ * `sdk/js/src/abstractions.ts`.
  *
  * Collection layout:
  *   - `webhook_subscriptions/{subId}`  — admin-defined webhook endpoints.
@@ -27,7 +27,7 @@ import type {
   WebhookStore,
   WebhookSubscription,
   WebhookSubscriptionUpdate,
-} from "@anytech/simp";
+} from "@brokeboiflex/simp";
 import { randomUUID } from "node:crypto";
 import { stripUndefined, toDate } from "./conversions";
 

@@ -107,7 +107,7 @@ HTTP fetch:
 3. The server returns the unredacted body.
 
 Most setups do not need this route — it exists for parity with the
-original textbee client. The reference Bun SDK's example server does
+original textbee client. The reference JS SDK's example server does
 not implement it.
 
 ## What this contract does NOT define
@@ -131,6 +131,6 @@ integration breaks in lockstep. The expected change procedure:
 1. Open an issue describing the new field and the migration.
 2. Add the new field; never rename or remove an existing one in the
    same protocol version.
-3. Update the Bun SDK's `sms.ts` to emit the new field.
+3. Update the JS SDK's `sms.ts` to emit the new field.
 4. Update the Android `FCMService` and `SMSPayload` model to read it.
 5. Add a CHANGELOG entry on the next protocol-version bump.

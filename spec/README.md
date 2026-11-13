@@ -5,11 +5,11 @@ Read [core/transport.md](core/transport.md), [core/auth.md](core/auth.md),
 for the Phase 0–1 control plane. Existing SMS contracts below remain in force.
 
 This directory is the **authoritative source of truth** for the Anytech Sender
-protocol. Every backend SDK (`sdk/bun/`, future `sdk/python/`, `sdk/go/`, …)
+protocol. Every backend SDK (`sdk/js/`, future `sdk/python/`, `sdk/go/`, …)
 implements what is written here. The Android app in `../android/` is the
 reference client and is also driven by this spec.
 
-If something in `../sdk/bun/src/` disagrees with this directory, **this
+If something in `../sdk/js/src/` disagrees with this directory, **this
 directory wins**. Update the SDK to match the spec, not the other way around.
 
 ## What the protocol is
@@ -77,7 +77,7 @@ These concerns are real but are deliberately left to the consumer:
 - **Organization RBAC.** SIMP enforces device capability grants; organization roles remain the host's responsibility.
 - **Fleet scheduling.** SIMP queues commands durably; campaign scheduling remains the host's responsibility.
 - **HTTP framework.** The protocol is HTTP-shaped; how you mount the
-  routes is up to you. The Bun SDK's `example/server.ts` is one wiring.
+  routes is up to you. The JS SDK's `example/server.ts` is one wiring.
 - **Storage engine.** The storage contract is an interface; the Drizzle +
   Postgres adapter is one implementation. Use whatever you prefer.
 

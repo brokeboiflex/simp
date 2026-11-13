@@ -1,6 +1,6 @@
-import type { DeviceStore } from "./abstractions";
-import { forbidden, unauthorized } from "./errors";
-import { hashApiKey, safeEqual, verifyApiKey } from "./utils";
+import type { DeviceStore } from "./abstractions.js";
+import { forbidden, unauthorized } from "./errors.js";
+import { hashApiKey, safeEqual, verifyApiKey } from "./utils.js";
 
 /**
  * Auth identity attached to a verified request.

@@ -4,7 +4,7 @@
  */
 
 import type { Firestore } from "firebase-admin/firestore";
-import type { Stores } from "@anytech/simp";
+import type { Stores } from "@brokeboiflex/simp";
 import { createDeviceStore } from "./device-store";
 import { createSmsStore } from "./sms-store";
 import { createWebhookStore } from "./webhook-store";

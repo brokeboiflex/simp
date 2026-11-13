@@ -19,12 +19,12 @@ Key folders:
   UI/backend iteration. Not a phone implementation; can't send real
   SMS or receive real FCM. Code structure mirrors the Android app
   module-for-module so working bits can be ported across.
-- `sdk/<language>/` — backend SDKs. Today: `sdk/bun/`. Adding
+- `sdk/<language>/` — backend SDKs. Today: `sdk/js/`. Adding
   `sdk/python/`, `sdk/go/`, … is expected.
 - `simp-mcp/` — a standalone, Firebase-backed Sender backend packaged
   as a Model Context Protocol server. Uses Firestore for storage and
   FCM for messaging, so the only third-party service a user has to run
-  is one Firebase project. Reuses `sdk/bun` as a local dependency;
+  is one Firebase project. Reuses `sdk/js` as a local dependency;
   the Firestore adapter lives in `simp-mcp/src/firestore/`. Its MCP
   tools are the `cli/` commands; `SIMP_MCP_GATEWAY_URL` makes it a pure
   wrapper of an existing gateway.
@@ -33,7 +33,8 @@ Key folders:
   it and `simp-mcp` registers every entry as a tool. Add a capability
   there, never as a hand-written MCP tool.
 - `server/` — reference REST/WebSocket/FCM control plane on PostgreSQL, for
-  testing and embedding; not a hosted service.
+  testing and embedding; not a hosted service. It only serves the SDK gateway
+  (`sdk/js/src/gateway/`) through the SDK's `Bun.serve` host.
 - `tools/` — APK branding/features wrapper and read-only ADB preflight.
 - `spec/` — the **authoritative source of truth** for the protocol
   (data model, HTTP, storage, auth, FCM, webhooks). OpenAPI 3.1 +
@@ -58,9 +59,9 @@ does not move.
   `BACKEND_URL` or `http://localhost:3000`)
 - Typecheck: `bunx tsc --noEmit`
 
-### Bun SDK (`sdk/bun/`)
+### JS SDK (`sdk/js/`)
 
-- Install: `cd sdk/bun && bun install`
+- Install: `cd sdk/js && bun install`
 - Run example server: `bun example/server.ts` (env: `DATABASE_URL`,
   `SERVER_SECRET`, `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`,
   `FIREBASE_PRIVATE_KEY`)
@@ -86,7 +87,7 @@ does not move.
 
 ## Non-obvious repo facts (don't rediscover these)
 
-- **The contract lives in `spec/`, not in `sdk/bun/src/`.** The
+- **The contract lives in `spec/`, not in `sdk/js/src/`.** The
   TypeScript files `src/domain.ts` and `src/abstractions.ts` are
   derived from `spec/data-model.md` and `spec/storage-contract.md`.
   Do not edit one without the other.
@@ -96,17 +97,23 @@ does not move.
   sets it from the in-app **Settings** screen. Branding supplies the initial
   default; an existing saved URL takes precedence. Default on first run is
   `http://10.0.2.2:3000/api/v1/sender/` (emulator → host loopback).
-- **SDK core has no storage coupling.** `sdk/bun/src/` doesn't import
-  Drizzle. The Drizzle adapter lives at `sdk/bun/adapters/drizzle/`
-  and is loaded only via the `'@anytech/simp/adapters/drizzle'`
-  subpath. A consumer who imports only from `'@anytech/simp'` never
+- **The gateway is framework-neutral.** `sdk/js/src/gateway/` speaks Fetch
+  `Request`/`Response` and a minimal `SocketPeer`; `sdk/js/src/hosts/` holds the
+  only framework code (`bun`, `node`). Never import Bun, Node HTTP, `ws` or a
+  web framework into `src/` outside `hosts/`. Relative imports use `.js`
+  extensions so `bun run build` emits Node-loadable ESM; publish from `sdk/js/`
+  with `npm publish` (it builds first).
+- **SDK core has no storage coupling.** `sdk/js/src/` doesn't import
+  Drizzle. The Drizzle adapter lives at `sdk/js/adapters/drizzle/`
+  and is loaded only via the `'@brokeboiflex/simp/adapters/drizzle'`
+  subpath. A consumer who imports only from `'@brokeboiflex/simp'` never
   pulls in Drizzle — it's tree-shaken out. `drizzle-orm` and
   `postgres` are `peerDependencies` with `optional: true` so they
   only install when the adapter is actually used. To swap storage,
   add another `adapters/<name>/` folder and a subpath export.
   (`simp-mcp/` takes a different route — its Firestore adapter is
   a sibling implementation that lives inside `simp-mcp/` rather
-  than under `sdk/bun/`, and it uses `firebase-admin` as a regular
+  than under `sdk/js/`, and it uses `firebase-admin` as a regular
   dependency.)
 - **Auth**: `x-server-secret` (or `Authorization: Bearer <secret>`)
   for service-to-service; `x-api-key` per device for phone-app calls.
@@ -114,10 +121,10 @@ does not move.
   `spec/auth.md`. (The `simp-mcp/` host is itself the server, so it
   doesn't translate these — every MCP tool runs with admin scope; gate
   per-device access at the host layer if you need it.)
-- **simp-mcp / sdk/bun coupling**: `simp-mcp` declares
-  `@anytech/simp` and `@anytech/simp-cli` as workspace dependencies. After editing files
-  under `sdk/bun/`, re-run `bun install` from the repo root if
-  `sdk/bun/package.json`'s `exports` map changed.
+- **simp-mcp / sdk/js coupling**: `simp-mcp` declares
+  `@brokeboiflex/simp` and `@anytech/simp-cli` as workspace dependencies. After editing files
+  under `sdk/js/`, re-run `bun install` from the repo root if
+  `sdk/js/package.json`'s `exports` map changed.
 - **Server → phone**: signed durable commands over WebSocket or REST; FCM
   `{simpWake:"1"}` wakes a disconnected phone. `smsData` remains supported for
   legacy SDK hosts. Contract: `spec/core/transport.md`, `spec/fcm.md`.
@@ -126,7 +133,7 @@ does not move.
 - **Webhook delivery**: background loop with exponential backoff
   (30 s → 6 h, max 6 attempts). HMAC-SHA256 signed payloads in
   `X-Anytech-Signature`. Full event spec in `spec/webhooks.md`.
-  `sdk/bun/example/server.ts`, `server/src/main.ts` and a hosting
+  `sdk/js/example/server.ts`, `server/src/main.ts` and a hosting
   `simp-mcp/bin/simp-mcp.ts` start this loop on boot.
 
 ## End-to-end flows (source of truth)
@@ -144,8 +151,8 @@ Relevant files:
 
 - Spec: `spec/data-model.md` (Device), `spec/openapi.yaml` (the
   route), `spec/auth.md` (key format)
-- SDK: `sdk/bun/src/devices.ts`, `sdk/bun/src/auth.ts`
-- Adapter: `sdk/bun/adapters/drizzle/stores.ts`
+- SDK: `sdk/js/src/devices.ts`, `sdk/js/src/auth.ts`
+- Adapter: `sdk/js/adapters/drizzle/stores.ts`
 - Android: `android/app/src/main/java/com/vernu/sms/activities/MainActivity.java`,
   `android/app/src/main/java/com/vernu/sms/services/FCMService.java`
 
@@ -164,8 +171,8 @@ Relevant files:
 Relevant files:
 
 - Spec: `spec/fcm.md`, `spec/data-model.md`, `spec/openapi.yaml`
-- SDK: `sdk/bun/src/sms.ts`, `sdk/bun/src/fcm.ts`
-- Adapter: `sdk/bun/adapters/drizzle/stores.ts`
+- SDK: `sdk/js/src/sms.ts`, `sdk/js/src/fcm.ts`
+- Adapter: `sdk/js/adapters/drizzle/stores.ts`
 - Android: `android/app/src/main/java/com/vernu/sms/services/FCMService.java`,
   `android/providers/sms/src/main/java/com/vernu/sms/helpers/SMSHelper.java`,
   `android/providers/sms/src/main/java/com/vernu/sms/receivers/SMSStatusReceiver.java`
@@ -182,16 +189,16 @@ Relevant files:
 Relevant files:
 
 - Spec: `spec/webhooks.md`, `spec/openapi.yaml`
-- SDK: `sdk/bun/src/sms.ts`, `sdk/bun/src/webhooks.ts`
-- Adapter: `sdk/bun/adapters/drizzle/stores.ts`
+- SDK: `sdk/js/src/sms.ts`, `sdk/js/src/webhooks.ts`
+- Adapter: `sdk/js/adapters/drizzle/stores.ts`
 - Android: `android/providers/sms/src/main/java/com/vernu/sms/receivers/SMSBroadcastReceiver.java`,
   `android/providers/sms/src/main/java/com/vernu/sms/workers/SMSReceivedWorker.java`
 
 ## Code conventions
 
 - Do not edit generated artifacts: `android/.gradle/`,
-  `android/**/build/`, `sdk/bun/node_modules/`.
-- Don't add storage coupling to `sdk/bun/src/`. The core exposes
+  `android/**/build/`, `sdk/js/node_modules/`.
+- Don't add storage coupling to `sdk/js/src/`. The core exposes
   pure async functions over the store interfaces; adapters are
   siblings.
 - When the protocol changes: update `spec/` first, then port to each
@@ -213,7 +220,7 @@ Relevant files:
   and permissions are granted.
 - Webhooks not firing: confirm `sender.startWebhookDelivery()` is
   called on boot (the example server does this).
-- Implementing a new SDK language: read `spec/`, not the Bun SDK's
+- Implementing a new SDK language: read `spec/`, not the JS SDK's
   TypeScript. Port `spec/data-model.md` and
   `spec/storage-contract.md` to your language's idioms.
 
@@ -221,10 +228,10 @@ Relevant files:
 
 1. Read [`spec/README.md`](./spec/README.md) for the recommended
    reading order.
-2. Create `sdk/<language>/` as a sibling of `sdk/bun/`.
+2. Create `sdk/<language>/` as a sibling of `sdk/js/`.
 3. Express `DeviceStore`, `SmsStore`, `WebhookStore` in your
    language's idioms.
-4. Translate `sdk/bun/schema.sql` to your database dialect, or
+4. Translate `sdk/js/schema.sql` to your database dialect, or
    design your own.
 5. Add a `README.md` and a line to the root repo layout block.
 

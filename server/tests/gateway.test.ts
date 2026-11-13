@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { createGateway } from "../src/gateway";
-import { devicesFixture, memoryState } from "../../sdk/bun/tests/fixtures";
-import type { Stores } from "@anytech/simp";
+import { devicesFixture, memoryState } from "../../sdk/js/tests/fixtures";
+import type { Stores } from "@brokeboiflex/simp";
 
 const cleanup: Array<() => void> = [];
 afterEach(() => { cleanup.splice(0).forEach(fn => fn()); });

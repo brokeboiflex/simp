@@ -1,5 +1,18 @@
-import { badRequest, canonicalId, isUuid, notFound, requireServer, requireDeviceAccess, type Sender, type Stores } from "@anytech/simp";
-import { publicData } from "./gateway";
+import type { Stores } from "../abstractions.js";
+import { requireDeviceAccess, requireServer } from "../auth.js";
+import { badRequest, notFound } from "../errors.js";
+import type { Sender } from "../sender.js";
+import { canonicalId, isUuid } from "../utils.js";
+
+// Stored credentials that responses never carry: the device key hash signs commands,
+// and a webhook signingSecret is write-only (spec/schemas/webhook-subscription.json).
+const privateFields = new Set(["apiKeyHash", "signingSecret"]);
+export function publicData(data: any): any {
+  if (Array.isArray(data)) return data.map(publicData);
+  if (data && typeof data === "object" && !(data instanceof Date))
+    return Object.fromEntries(Object.entries(data).filter(([k]) => !privateFields.has(k)).map(([k, v]) => [k, publicData(v)]));
+  return data;
+}
 const json = (data: unknown, status = 200) => Response.json({ data: publicData(data) }, { status });
 export async function smsRoutes(req: Request, url: URL, parts: string[], sender: Sender, stores: Stores, secret: string): Promise<Response> {
   const method = req.method;

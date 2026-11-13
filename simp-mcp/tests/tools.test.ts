@@ -5,9 +5,9 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { commands, createClient, runCli } from "@anytech/simp-cli";
 import { createGateway } from "@anytech/simp-server";
-import type { Stores } from "@anytech/simp";
+import type { Stores } from "@brokeboiflex/simp";
 import { buildServer } from "../src/server";
-import { devicesFixture, memoryState } from "../../sdk/bun/tests/fixtures";
+import { devicesFixture, memoryState } from "../../sdk/js/tests/fixtures";
 
 const secret = "mcp-test-secret";
 const cleanup: Array<() => Promise<void>> = [];

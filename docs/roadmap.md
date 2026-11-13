@@ -21,7 +21,7 @@ SMS is no longer the product; it is the first *capability module*. Voice is the
 second. UI automation, screen control, notifications and device data come later.
 
 "Anytech Sender" becomes **SIMP**. The SMS piece keeps the "Sender" name as
-a module. Phase 0 renames the SDK to `@anytech/simp` and the host to `simp-mcp`.
+a module. Phase 0 renames the SDK to `@brokeboiflex/simp` and the host to `simp-mcp`.
 
 ## Decisions locked in
 
@@ -104,7 +104,7 @@ simp/
     branding/                 # brand config files consumed by the build script
   web/                        # prototype, still mirrors android module-for-module
   sdk/
-    bun/                      # backend SDK (package renamed to @anytech/simp)
+    bun/                      # backend SDK (package renamed to @brokeboiflex/simp)
     python/  go/              # future
   server/                     # NEW — reference control plane (WS + REST + FCM), not a hosted service
   simp-mcp/                   # today's sender-mcp, generalised to all modules; MCP tools wrap cli/

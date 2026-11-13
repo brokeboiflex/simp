@@ -39,7 +39,7 @@ import type {
   UpdateSmsStatusInput,
   WebhookNotification,
   WebhookSubscription,
-} from "./domain.generated";
+} from "./domain.generated.js";
 
 export type {
   ApiError,

@@ -1,6 +1,6 @@
 import { drizzle } from "drizzle-orm/postgres-js";
 import postgres from "postgres";
-import { createStores, createStateStore } from "@anytech/simp/adapters/drizzle";
+import { createStores, createStateStore } from "@brokeboiflex/simp/adapters/drizzle";
 import { createGateway, MAX_REQUEST_BODY_BYTES } from "./gateway";
 function required(name: string) { const v = process.env[name]; if (!v) throw new Error(`${name} is required; see server/.env.example`); return v; }
 const client = postgres(required("DATABASE_URL"), { max: 10 });

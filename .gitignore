@@ -13,7 +13,7 @@ Thumbs.db
 node_modules/
 
 # Bun build output (when/if we add it)
-sdk/bun/dist/
+sdk/js/dist/
 
 # Logs (anything generated at runtime; intentional logs go elsewhere)
 *.log

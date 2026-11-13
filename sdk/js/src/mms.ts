@@ -3,9 +3,9 @@
  * MMS section of spec/data-model.md. Validation decodes but stores nothing.
  */
 
-import type { MmsAttachment } from "./domain";
-import { badRequest } from "./errors";
-import { isUuid } from "./utils";
+import type { MmsAttachment } from "./domain.js";
+import { badRequest } from "./errors.js";
+import { isUuid } from "./utils.js";
 
 /** Most attachments one send or receive may carry. */
 export const MAX_MMS_ATTACHMENTS = 20;

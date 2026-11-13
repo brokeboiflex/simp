@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
 import { pgcrypto } from "@electric-sql/pglite/contrib/pgcrypto";
 import { drizzle } from "drizzle-orm/pglite";
-import { createStores, createStateStore } from "@anytech/simp/adapters/drizzle";
+import { createStores, createStateStore } from "@brokeboiflex/simp/adapters/drizzle";
 import { createGateway } from "@anytech/simp-server";
 import { commands, createClient, runCli, type Env } from "../src";
 
@@ -23,7 +23,7 @@ afterEach(async () => {
 async function setup() {
   const pg = new PGlite({ extensions: { pgcrypto } });
   await pg.exec(
-    await Bun.file(new URL("../../sdk/bun/schema.sql", import.meta.url)).text(),
+    await Bun.file(new URL("../../sdk/js/schema.sql", import.meta.url)).text(),
   );
   const db = drizzle(pg);
   const stores = createStores(db);
