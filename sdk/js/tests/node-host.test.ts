@@ -162,3 +162,37 @@ test("setup links percent-encode the base URL and credential", () => {
     "simp://setup?url=https%3A%2F%2Fcrm.example%2Fapi%2Fv1%2Fsender%2F&token=a%2Bb%20c",
   );
 });
+
+test("a body parser's raw copy is used when the stream was already consumed", async () => {
+  const f = devicesFixture();
+  const gateway = createGateway({ stores: { devices: f.devices } as Stores, state: memoryState(), serverSecret: secret,
+    fcm: { projectId: "test", clientEmail: "test", privateKey: "test" } });
+  const listener = nodeListener(gateway, { rawBody: req => (req as { rawBody?: Uint8Array }).rawBody });
+  const server = createServer(async (req, res) => {
+    const chunks: Buffer[] = []; for await (const chunk of req) chunks.push(chunk);
+    Object.assign(req, { rawBody: new Uint8Array(Buffer.concat(chunks)) });
+    await listener(req, res);
+  });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  cleanup.push(() => { gateway.stop(); server.close(); });
+  const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/enrollments`, {
+    method: "POST", headers: { "x-server-secret": secret, "Content-Type": "application/json" }, body: JSON.stringify({ scopes: ["sms"] }) });
+  expect(response.status).toBe(200);
+  expect(((await response.json()) as any).data.token).toBeString();
+});
+
+test("enrollment metadata reaches the host when the phone registers", async () => {
+  const f = devicesFixture();
+  const registered: Array<[string, unknown]> = [];
+  const gateway = createGateway({ stores: { devices: f.devices } as Stores, state: memoryState(), serverSecret: secret,
+    fcm: { projectId: "test", clientEmail: "test", privateKey: "test" }, onRegistered: (device, metadata) => { registered.push([device.id, metadata]); } });
+  const server = createServer(nodeListener(gateway));
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  cleanup.push(() => { gateway.stop(); server.close(); });
+  const { token } = await gateway.control.enrollment(["sms"], { ownerId: "salon-1" });
+  const response = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/devices`, {
+    method: "POST", headers: { "x-enrollment-token": token, "Content-Type": "application/json" }, body: JSON.stringify({ fcmToken: "fake" }) });
+  expect(response.status).toBe(201);
+  const body: any = await response.json();
+  expect(registered).toEqual([[body.data.id, { ownerId: "salon-1" }]]);
+});

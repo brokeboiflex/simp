@@ -34,6 +34,10 @@
       "items": { "$ref": "./mms-attachment-input.json" },
       "description": "Sends an MMS. At most 20 items and 5 MiB of decoded bytes in total; the phone also enforces its carrier's smaller limit. Requires a host with the SIMP command transport."
     },
+    "metadata": {
+      "type": "object",
+      "description": "Free-form host metadata, stored on each queued message's `metadata` together with `simNumber`, so status reports and webhooks can be matched to the host's own records."
+    },
     "smsBody": { "type": "string" },
     "receivers": {
       "type": "array",

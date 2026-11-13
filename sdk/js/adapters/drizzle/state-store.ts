@@ -1,11 +1,8 @@
 import { eq } from "drizzle-orm";
-import { jsonb, pgTable, text } from "drizzle-orm/pg-core";
 import type { StateStore } from "../../src/core/control.js";
+import { simpState as state } from "./schema.js";
 import type { DrizzleDb } from "./stores.js";
 
-const state = pgTable("simp_state", {
-  id: text("id").primaryKey(), data: jsonb("data").notNull(),
-});
 export function createStateStore(db: DrizzleDb): StateStore {
   return {
     transact: (key, mutate) => db.transaction(async tx => {

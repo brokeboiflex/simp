@@ -29,6 +29,8 @@ export interface SendSMSInput {
   subject?: string;
   /** Sends one MMS per recipient. Needs a transport with `supportsMms`. */
   attachments?: MmsAttachmentInput[];
+  /** Host metadata stored on each message with `simNumber`, to match status reports. */
+  metadata?: Record<string, unknown>;
   /** Legacy fields kept for older clients. */
   smsBody?: string;
   receivers?: string[];
@@ -41,6 +43,7 @@ export interface SendBulkSMSInput {
     message?: string;
     recipients?: string[];
     simNumber?: number;
+    metadata?: Record<string, unknown>;
     smsBody?: string;
     receivers?: string[];
   }>;
@@ -116,6 +119,7 @@ interface PreparedMessage {
   simNumber?: number;
   subject?: string;
   attachments: DecodedAttachment[];
+  metadata: Record<string, unknown> | null;
 }
 
 /** Validates one entry. Callers validate every entry before storing anything. */
@@ -137,7 +141,11 @@ function prepareMessage(entry: MessageEntry | SendSMSInput, label = ""): Prepare
   const subject = parseSubject(rawSubject, 1, label);
   if (subject !== undefined && !mms) throw badRequest(`${label}subject requires attachments`);
   const attachments = mms ? decodeAttachments(rawAttachments, 1, label) : [];
-  return { message, recipients, simNumber, subject, attachments };
+  const extra = (entry as SendSMSInput).metadata;
+  if (extra != null && (typeof extra !== "object" || Array.isArray(extra)))
+    throw badRequest(`${label}metadata must be an object`);
+  const metadata = extra || simNumber !== undefined ? { ...extra, ...(simNumber !== undefined ? { simNumber } : {}) } : null;
+  return { message, recipients, simNumber, subject, attachments, metadata };
 }
 
 async function enabledDevice(devices: DeviceStore, deviceId: string): Promise<Device> {
@@ -183,7 +191,7 @@ async function queueMessages(
   }> = [];
   const smsIds: string[] = [];
 
-  for (const [i, { message, recipients, simNumber, subject }] of prepared.entries()) {
+  for (const [i, { message, recipients, simNumber, subject, metadata }] of prepared.entries()) {
     const attachments = media[i]!.length ? media[i] : undefined;
     for (const recipient of recipients) {
       const created = await smsStore.create({
@@ -195,7 +203,7 @@ async function queueMessages(
         type: "SENT",
         recipient,
         status: "pending",
-        metadata: simNumber !== undefined ? { simNumber } : null,
+        metadata,
         requestedAt: new Date(),
       });
       smsIds.push(created.id);

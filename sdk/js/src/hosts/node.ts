@@ -15,6 +15,11 @@ export interface NodeWebSocketServer {
 export interface NodeListenerOptions {
   /** Defaults to MAX_REQUEST_BODY_BYTES, which fits the largest MMS. */
   maxBodyBytes?: number;
+  /**
+   * The raw body when a body parser already consumed the stream, such as Express
+   * `express.json({ verify })` keeping a copy. Return undefined to read the stream.
+   */
+  rawBody?: (req: IncomingMessage) => Uint8Array | undefined;
 }
 
 function toRequest(req: IncomingMessage, body?: Uint8Array) {
@@ -36,12 +41,15 @@ async function readBody(req: IncomingMessage, limit: number) {
 
 /**
  * Node `http` request listener for a gateway; also works as Express or Connect middleware.
- * Mount it before any body parser so the raw body is still unread.
+ * Mount it before any body parser so the raw body is still unread, or pass `rawBody`.
  */
 export function nodeListener(gateway: Gateway, options: NodeListenerOptions = {}) {
   const limit = options.maxBodyBytes ?? MAX_REQUEST_BODY_BYTES;
   return async (req: IncomingMessage, res: ServerResponse) => {
-    const body = req.method === "GET" || req.method === "HEAD" ? undefined : await readBody(req, limit);
+    const parsed = options.rawBody?.(req);
+    const body = req.method === "GET" || req.method === "HEAD"
+      ? undefined
+      : parsed ? (parsed.byteLength > limit ? undefined : parsed) : await readBody(req, limit);
     const response = body === undefined && req.method !== "GET" && req.method !== "HEAD"
       ? Response.json({ success: false, error: "Request body too large" }, { status: 413 })
       : await gateway.handle(toRequest(req, body));

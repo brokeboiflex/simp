@@ -124,4 +124,10 @@ export const webhookNotifications = pgTable('webhook_notifications', {
   subscriptionIdx: index('webhook_notifications_subscription_idx').on(t.webhookSubscriptionId),
 }))
 
-export const schema = { devices, smsBatches, sms, smsMedia, webhookSubscriptions, webhookNotifications }
+// Command queues, idempotency, enrollments and device health (createStateStore).
+export const simpState = pgTable('simp_state', {
+  id: text('id').primaryKey(),
+  data: jsonb('data').notNull(),
+})
+
+export const schema = { devices, smsBatches, sms, smsMedia, webhookSubscriptions, webhookNotifications, simpState }

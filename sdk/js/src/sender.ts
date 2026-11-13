@@ -65,6 +65,13 @@ export interface SenderConfig {
   serverSecret: string;
   fcm: FcmConfig;
   smsTransport?: SmsTransport;
+  /**
+   * In-process observer for messages the phone reports: `message.received` after an
+   * inbound SMS is stored, and `message.sent`/`message.delivered`/`message.failed`/
+   * `message.status` after a status update. It runs before the phone gets its response,
+   * so a throw fails that request and the phone retries. Webhooks are still queued.
+   */
+  onEvent?: (event: string, sms: Sms) => Promise<void> | void;
 }
 
 export interface Sender {
@@ -120,6 +127,9 @@ export interface Sender {
   startWebhookDelivery(intervalMs?: number): () => void;
 }
 
+const statusEvent = (status: string | null | undefined) =>
+  ({ sent: "message.sent", delivered: "message.delivered", failed: "message.failed" })[(status ?? "").toLowerCase()] ?? "message.status";
+
 /**
  * Build a Sender from a config. The Sender is a thin facade over the gateway
  * business logic; storage is fully delegated to the `Stores` adapter.
@@ -139,9 +149,17 @@ export function createSender(config: SenderConfig): Sender {
 
     sendSMS: (input) => sendSMS(stores.devices, stores.sms, fcm, notify, input),
     sendBulkSMS: (input) => sendBulkSMS(stores.devices, stores.sms, fcm, notify, input),
-    receiveSMS: (input) =>
-      receiveSMS(stores.devices, stores.sms, notify, input),
-    updateSMSStatus: (input) => updateSMSStatus(stores.sms, notify, input),
+    async receiveSMS(input) {
+      const sms = await receiveSMS(stores.devices, stores.sms, notify, input);
+      await config.onEvent?.("message.received", sms);
+      return sms;
+    },
+    async updateSMSStatus(input) {
+      const result = await updateSMSStatus(stores.sms, notify, input);
+      const sms = config.onEvent && await stores.sms.getById(input.smsId);
+      if (sms) await config.onEvent!(statusEvent(sms.status), sms);
+      return result;
+    },
     getMessages: (deviceId, opts) => getMessages(stores.sms, deviceId, opts),
     getReceivedSMS: (deviceId, opts) =>
       getReceivedSMS(stores.sms, deviceId, opts),

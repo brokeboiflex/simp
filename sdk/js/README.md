@@ -149,6 +149,17 @@ const upgrade = nodeUpgrade(gateway, new WebSocketServer({ noServer: true }))
 server.on('upgrade', (req, socket, head) => { if (!upgrade(req, socket, head)) socket.destroy() })
 ```
 
+`gateway.control.enrollment(scopes, metadata)` accepts host metadata, such as
+the account a phone will belong to; `onRegistered(device, metadata)` receives it
+when the phone registers with that token.
+
+Pass `onEvent(event, sms)` to `createGateway` (or `createSender`) to observe
+what the phone reports in-process: `message.received` after an inbound SMS is
+stored, and `message.sent`/`message.delivered`/`message.failed` after a status
+update. It runs before the phone gets its response, so a throw makes the phone
+retry. Express apps whose JSON parser keeps a raw copy pass
+`nodeListener(gateway, { rawBody: req => req.rawBody })`.
+
 The Node upgrade completes synchronously and authorizes after opening, which
 also suits runtimes that cannot delay an upgrade. `setupLink({ url, token })`
 builds the `simp://setup` QR payload for an enrollment token from
@@ -157,8 +168,9 @@ sockets and audio pairing are process-local.
 
 ## Building and publishing
 
-`bun run build` emits `dist/` (ESM JavaScript plus declarations) for Node and
-other runtimes; Bun resolves the `bun` export condition to the TypeScript
+`bun run build` emits ESM (`dist/`) and CommonJS (`dist/cjs/`) JavaScript with
+declarations, so `import` and `require` consumers each resolve their own format
+and peer types; Bun resolves the `bun` export condition to the TypeScript
 sources. `npm publish` builds first through `prepublishOnly`.
 
 ### Sender methods

@@ -232,6 +232,10 @@ export interface SendSmsInput {
    * @maxItems 20
    */
   attachments?: [MmsAttachmentInput, ...MmsAttachmentInput[]];
+  /**
+   * Free-form host metadata, stored on each queued message's `metadata` together with `simNumber`, so status reports and webhooks can be matched to the host's own records.
+   */
+  metadata?: {};
   smsBody?: string;
   receivers?: string[];
 }

@@ -1,6 +1,6 @@
 {
   "name": "@brokeboiflex/simp",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "JavaScript SDK for the SIMP SMS and voice gateway protocol: framework-neutral gateway, Bun and Node hosts, opt-in storage adapters.",
   "license": "MIT",
   "repository": {
@@ -9,41 +9,107 @@
     "directory": "sdk/js"
   },
   "type": "module",
+  "main": "./dist/cjs/src/index.js",
+  "types": "./dist/cjs/src/index.d.ts",
+  "typesVersions": {
+    "*": {
+      "gateway": [
+        "./dist/cjs/src/gateway/index.d.ts"
+      ],
+      "bun": [
+        "./dist/cjs/src/hosts/bun.d.ts"
+      ],
+      "node": [
+        "./dist/cjs/src/hosts/node.d.ts"
+      ],
+      "abstractions": [
+        "./dist/cjs/src/abstractions.d.ts"
+      ],
+      "domain": [
+        "./dist/cjs/src/domain.d.ts"
+      ],
+      "adapters/drizzle": [
+        "./dist/cjs/adapters/drizzle/index.d.ts"
+      ]
+    }
+  },
   "exports": {
     ".": {
       "bun": "./src/index.ts",
-      "types": "./dist/src/index.d.ts",
-      "default": "./dist/src/index.js"
+      "import": {
+        "types": "./dist/src/index.d.ts",
+        "default": "./dist/src/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/src/index.d.ts",
+        "default": "./dist/cjs/src/index.js"
+      }
     },
     "./gateway": {
       "bun": "./src/gateway/index.ts",
-      "types": "./dist/src/gateway/index.d.ts",
-      "default": "./dist/src/gateway/index.js"
+      "import": {
+        "types": "./dist/src/gateway/index.d.ts",
+        "default": "./dist/src/gateway/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/src/gateway/index.d.ts",
+        "default": "./dist/cjs/src/gateway/index.js"
+      }
     },
     "./bun": {
       "bun": "./src/hosts/bun.ts",
-      "types": "./dist/src/hosts/bun.d.ts",
-      "default": "./dist/src/hosts/bun.js"
+      "import": {
+        "types": "./dist/src/hosts/bun.d.ts",
+        "default": "./dist/src/hosts/bun.js"
+      },
+      "require": {
+        "types": "./dist/cjs/src/hosts/bun.d.ts",
+        "default": "./dist/cjs/src/hosts/bun.js"
+      }
     },
     "./node": {
       "bun": "./src/hosts/node.ts",
-      "types": "./dist/src/hosts/node.d.ts",
-      "default": "./dist/src/hosts/node.js"
+      "import": {
+        "types": "./dist/src/hosts/node.d.ts",
+        "default": "./dist/src/hosts/node.js"
+      },
+      "require": {
+        "types": "./dist/cjs/src/hosts/node.d.ts",
+        "default": "./dist/cjs/src/hosts/node.js"
+      }
     },
     "./abstractions": {
       "bun": "./src/abstractions.ts",
-      "types": "./dist/src/abstractions.d.ts",
-      "default": "./dist/src/abstractions.js"
+      "import": {
+        "types": "./dist/src/abstractions.d.ts",
+        "default": "./dist/src/abstractions.js"
+      },
+      "require": {
+        "types": "./dist/cjs/src/abstractions.d.ts",
+        "default": "./dist/cjs/src/abstractions.js"
+      }
     },
     "./domain": {
       "bun": "./src/domain.ts",
-      "types": "./dist/src/domain.d.ts",
-      "default": "./dist/src/domain.js"
+      "import": {
+        "types": "./dist/src/domain.d.ts",
+        "default": "./dist/src/domain.js"
+      },
+      "require": {
+        "types": "./dist/cjs/src/domain.d.ts",
+        "default": "./dist/cjs/src/domain.js"
+      }
     },
     "./adapters/drizzle": {
       "bun": "./adapters/drizzle/index.ts",
-      "types": "./dist/adapters/drizzle/index.d.ts",
-      "default": "./dist/adapters/drizzle/index.js"
+      "import": {
+        "types": "./dist/adapters/drizzle/index.d.ts",
+        "default": "./dist/adapters/drizzle/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/adapters/drizzle/index.d.ts",
+        "default": "./dist/cjs/adapters/drizzle/index.js"
+      }
     }
   },
   "files": [
@@ -59,7 +125,7 @@
     "typecheck": "tsc --noEmit",
     "gen:types": "bun scripts/generate-types.ts",
     "lint:spec": "redocly lint --config ../../spec/redocly.yaml ../../spec/openapi.yaml",
-    "build": "rm -rf dist && tsc -p tsconfig.build.json",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && tsc -p tsconfig.cjs.json && echo '{\"type\":\"commonjs\"}' > dist/cjs/package.json",
     "prepublishOnly": "bun run build"
   },
   "dependencies": {
@@ -92,5 +158,6 @@
   "engines": {
     "node": ">=20",
     "bun": ">=1.1.0"
-  }
+  },
+  "module": "./dist/src/index.js"
 }

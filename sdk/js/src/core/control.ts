@@ -219,9 +219,10 @@ export class ControlPlane {
     if (!Number.isSafeInteger(after) || after < 0) throw badRequest("Invalid event cursor");
     return this.tx(deviceId, s => s.events.filter(e => e.sequence > after));
   }
-  async enrollment(value: unknown) {
+  /** `metadata` is host data handed back when the phone registers with this token, such as who it belongs to. */
+  async enrollment(value: unknown, metadata: Record<string, unknown> | null = null) {
     const grants = scopes(value); const token = randomBytes(32).toString("base64url"); const expiresAt = this.now() + 900000;
-    await this.store.transact(`enrollment:${hashApiKey(token)}`, s => { s.scopes = grants; s.expiresAt = expiresAt; s.used = false; });
+    await this.store.transact(`enrollment:${hashApiKey(token)}`, s => { s.scopes = grants; s.expiresAt = expiresAt; s.used = false; s.metadata = metadata; });
     return { token, expiresAt };
   }
   async consumeEnrollment(token: string | null) {
@@ -229,7 +230,7 @@ export class ControlPlane {
     const now = this.now();
     return this.store.transact(`enrollment:${hashApiKey(token)}`, s => {
       if (!s.expiresAt || s.expiresAt <= now || s.used) throw forbidden("Enrollment token is invalid, used or expired");
-      s.used = true; return s.scopes as Scope[];
+      s.used = true; return { scopes: s.scopes as Scope[], metadata: (s.metadata ?? null) as Record<string, unknown> | null };
     });
   }
 }

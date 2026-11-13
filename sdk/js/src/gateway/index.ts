@@ -1,4 +1,5 @@
 import type { Stores } from "../abstractions.js";
+import type { Device } from "../domain.js";
 import {
   requireDeviceAccess,
   requireServer,
@@ -16,7 +17,7 @@ import {
 import { HttpError, toResponse } from "../errors.js";
 import { FcmClient, type FcmConfig } from "../fcm.js";
 import { MAX_MMS_BYTES } from "../mms.js";
-import { createSender, type Sender } from "../sender.js";
+import { createSender, type Sender, type SenderConfig } from "../sender.js";
 import { canonicalId } from "../utils.js";
 import { publicData, smsRoutes } from "./sms-routes.js";
 
@@ -27,6 +28,12 @@ export interface GatewayConfig {
   state: StateStore;
   serverSecret: string;
   fcm: FcmConfig;
+  onEvent?: SenderConfig["onEvent"];
+  /**
+   * Runs after a phone registers, with the metadata of the enrollment it used (null for a
+   * server-secret registration). A throw fails the registration response.
+   */
+  onRegistered?: (device: Device, metadata: Record<string, unknown> | null) => Promise<void> | void;
 }
 
 /** Request body limit for hosts: base64 of the largest MMS (5 MiB decoded) plus 128 KiB for the rest of the JSON. */
@@ -448,16 +455,17 @@ export function createGateway(config: GatewayConfig): Gateway {
       if (parts[0] === "devices" && parts.length === 1 && method === "POST") {
         const body = await req.json();
         object(body);
-        const grants: Scope[] = verifyServerSecret(req, config.serverSecret)
-          ? ["sms"]
+        const enrollment: { scopes: Scope[]; metadata: Record<string, unknown> | null } = verifyServerSecret(req, config.serverSecret)
+          ? { scopes: ["sms"], metadata: null }
           : await control.consumeEnrollment(
               req.headers.get("x-enrollment-token"),
             );
         const registered = await sender.registerDevice(body);
         // Enrollment controls scopes; temporary enabling is not needed to persist grants.
         await config.state.transact(`device:${registered.device.id}`, (s) => {
-          s.grants = grants;
+          s.grants = enrollment.scopes;
         });
+        await config.onRegistered?.(publicData(registered.device), enrollment.metadata);
         return json(
           { ...publicData(registered.device), apiKey: registered.apiKey },
           201,

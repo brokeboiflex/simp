@@ -12,6 +12,7 @@ export {
   smsMedia,
   webhookSubscriptions,
   webhookNotifications,
+  simpState,
   schema,
 } from "./schema.js";
 
