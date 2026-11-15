@@ -63,6 +63,9 @@ Invariants:
   is returned exactly once (at `POST /devices`) and never persisted.
 - `enabled` defaults to `true` on registration unless the caller says
   otherwise.
+- `apiKeyHash` becomes `null` when an admin disables the device
+  ([auth.md](auth.md#revocation)). A device without a key cannot be enabled
+  again.
 - `fcmToken` may be `null` (e.g. before the phone receives its first FCM
   token). The phone MUST refresh the token via `PATCH /devices/:id`
   whenever Firebase rotates it.

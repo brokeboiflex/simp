@@ -44,6 +44,7 @@ import {
   getDevices,
   registerDevice,
   updateDevice,
+  revokeDevice,
   type RegisterDeviceInput,
   type RegisteredDevice,
   type UpdateDeviceInput,
@@ -78,6 +79,8 @@ export interface Sender {
   // devices
   registerDevice(input: RegisterDeviceInput): Promise<RegisteredDevice>;
   updateDevice(deviceId: string, input: UpdateDeviceInput): Promise<Device>;
+  /** Admin disable: also revokes the device key (spec/auth.md#revocation). */
+  revokeDevice(deviceId: string): Promise<Device>;
   getDevice(deviceId: string): Promise<Device | null>;
   getDevices(): Promise<Device[]>;
 
@@ -144,6 +147,7 @@ export function createSender(config: SenderConfig): Sender {
   return {
     registerDevice: (input) => registerDevice(stores.devices, input),
     updateDevice: (id, input) => updateDevice(stores.devices, id, input),
+    revokeDevice: (id) => revokeDevice(stores.devices, id),
     getDevice: (id) => getDevice(stores.devices, id),
     getDevices: () => getDevices(stores.devices),
 

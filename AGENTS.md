@@ -129,7 +129,9 @@ does not move.
   `{simpWake:"1"}` wakes a disconnected phone. `smsData` remains supported for
   legacy SDK hosts. Contract: `spec/core/transport.md`, `spec/fcm.md`.
 - **Device API key**: returned **once** at registration; stored as a
-  SHA-256 hash. The Android app stores it in SharedPreferences.
+  SHA-256 hash. The Android app stores it in SharedPreferences. An admin
+  disable revokes it (`spec/auth.md#revocation`); the phone pausing itself
+  keeps it.
 - **Webhook delivery**: background loop with exponential backoff
   (30 s → 6 h, max 6 attempts). HMAC-SHA256 signed payloads in
   `X-Anytech-Signature`. Full event spec in `spec/webhooks.md`.

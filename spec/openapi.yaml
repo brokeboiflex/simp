@@ -175,7 +175,9 @@ paths:
       description: |
         Used by the phone to refresh its FCM token, toggle `enabled`, or
         update device-info fields. Server-secret can update any device; an
-        API key can only update its own device.
+        API key can only update its own device. `enabled: false` with the
+        server secret also revokes the device's API key (auth.md, Revocation);
+        a device without a key cannot be enabled again.
       security:
         - ServerSecret: []
         - DeviceApiKey: []
@@ -209,6 +211,12 @@ paths:
         "401": { $ref: "#/components/responses/Unauthorized" }
         "403": { $ref: "#/components/responses/Forbidden" }
         "404": { $ref: "#/components/responses/NotFound" }
+        "409":
+          description: The device's key was revoked; enroll the phone again.
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/api-error.json"
 
   /devices/{deviceId}/send-sms:
     parameters:

@@ -263,7 +263,7 @@ export const commands: Command[] = [
     path: ["devices", "update"],
     tool: "update_device",
     description:
-      "Partially update a device. Use it to refresh fcmToken or to toggle enabled; disabling drops the phone's live connection. A null info field (e.g. model) clears it.",
+      "Partially update a device. Use it to refresh fcmToken or to toggle enabled. Disabling revokes the device's API key and drops its live connection; enroll the phone again to bring it back. A null info field (e.g. model) clears it.",
     positional: ["deviceId"],
     input: z.object({
       deviceId,

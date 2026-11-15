@@ -32,6 +32,20 @@ test("registration requires enrollment; response never exposes signing hash", as
   expect((await f.request("/devices", "POST", { fcmToken: "fake" }, { "x-enrollment-token": enrollment.data.token })).status).toBe(403);
   const listed: any = await (await f.request("/devices")).json(); expect(listed.data.every((d: any) => d.apiKeyHash === undefined)).toBe(true);
 });
+test("an admin disable revokes the device key; a phone pausing itself keeps it", async () => {
+  const f = setup(); const own = { "x-api-key": f.key };
+  const status = { smsId: crypto.randomUUID(), status: "DELIVERED" };
+  expect((await f.request(`/devices/${f.id}`, "PATCH", { enabled: false }, own)).status).toBe(200);
+  expect((await f.request(`/devices/${f.id}`, "PATCH", { enabled: true }, own)).status).toBe(200);
+  expect(f.rows.get(f.id).apiKeyHash).not.toBeNull();
+  const disabled: any = await (await f.request(`/devices/${f.id}`, "PATCH", { enabled: false })).json();
+  expect(disabled.data.enabled).toBe(false); expect(disabled.data.apiKeyHash).toBeUndefined();
+  expect(f.rows.get(f.id).apiKeyHash).toBeNull();
+  for (const [path, method, body] of [[`/devices/${f.id}`, "PATCH", { enabled: true }], [`/devices/${f.id}`, "GET", undefined], [`/devices/${f.id}/sms-status`, "PATCH", status], [`/devices/${f.id}/receive-sms`, "POST", { message: "x", sender: "+48500000000", receivedAtInMillis: 1 }], [`/devices/${f.id}/commands`, "GET", undefined]] as const)
+    expect((await f.request(path, method, body, own)).status).toBe(403);
+  expect((await f.request(`/devices/${f.id}`, "PATCH", { enabled: true })).status).toBe(409);
+  expect(f.rows.get(f.id).enabled).toBe(false);
+});
 test("device key cannot issue voice commands or impersonate another device", async () => {
   const f = setup(); await f.gateway.control.grant(f.id, ["voice"]);
   const input = { type: "voice.preflight", params: {}, idempotencyKey: "only-admin" };

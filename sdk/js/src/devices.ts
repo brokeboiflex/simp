@@ -1,7 +1,7 @@
 import type { DeviceStore } from "./abstractions.js";
 import type { Device } from "./domain.js";
 import { generateApiKey, hashApiKey, isUuid, pickDefined } from "./utils.js";
-import { badRequest, notFound } from "./errors.js";
+import { badRequest, HttpError, notFound } from "./errors.js";
 
 export interface RegisterDeviceInput {
   enabled?: boolean;
@@ -69,7 +69,24 @@ export async function updateDevice(
   input: UpdateDeviceInput,
 ): Promise<Device> {
   if (!isUuid(deviceId)) throw badRequest("Invalid device id");
+  if (input.enabled === true) {
+    // A revoked device must not receive pushes it can no longer authenticate for.
+    const current = await stores.getById(deviceId);
+    if (!current) throw notFound("Device not found");
+    if (!current.apiKeyHash) throw new HttpError(409, "The device key was revoked; enroll the phone again");
+  }
   const updated = await stores.update(deviceId, deviceFields(input));
+  if (!updated) throw notFound("Device not found");
+  return updated;
+}
+
+/** Disables a device and revokes its API key at once (spec/auth.md#revocation). */
+export async function revokeDevice(
+  stores: DeviceStore,
+  deviceId: string,
+): Promise<Device> {
+  if (!isUuid(deviceId)) throw badRequest("Invalid device id");
+  const updated = await stores.update(deviceId, { enabled: false, apiKeyHash: null });
   if (!updated) throw notFound("Device not found");
   return updated;
 }

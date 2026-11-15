@@ -30,7 +30,7 @@ export async function smsRoutes(req: Request, url: URL, parts: string[], sender:
         isUuid(parts[1])
       ) {
         const deviceId = parts[1];
-        await requireDeviceAccess(stores.devices, req, deviceId, secret);
+        const identity = await requireDeviceAccess(stores.devices, req, deviceId, secret);
         if (method === "GET") {
           const device = await sender.getDevice(deviceId);
           if (!device) throw notFound("Device not found");
@@ -38,7 +38,9 @@ export async function smsRoutes(req: Request, url: URL, parts: string[], sender:
         }
         if (method === "PATCH") {
           const body = (await req.json()) as any;
-          return json(await sender.updateDevice(deviceId, body));
+          const device = await sender.updateDevice(deviceId, body);
+          // An admin disable revokes the key; a phone pausing itself keeps it (spec/auth.md#revocation).
+          return json(identity.kind === "server" && body?.enabled === false ? await sender.revokeDevice(deviceId) : device);
         }
       }
 

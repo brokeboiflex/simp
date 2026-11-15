@@ -51,6 +51,8 @@ export interface NewDevice {
 
 export interface DeviceUpdate {
   enabled?: boolean;
+  /** Only ever `null`: an admin disable revokes the device key (spec/auth.md#revocation). */
+  apiKeyHash?: null;
   fcmToken?: string;
   brand?: string | null;
   manufacturer?: string | null;

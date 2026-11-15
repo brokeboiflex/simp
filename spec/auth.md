@@ -57,6 +57,19 @@ The protocol is HTTP-header-based, not cookie-based, and not OAuth-based.
 When a route accepts both credentials, the SDK MUST accept either. The
 caller picks.
 
+## Revocation
+
+Disabling a device with `x-server-secret` (`PATCH /devices/:id` with
+`enabled: false`) revokes its API key: the SDK sets `apiKeyHash` to `null`
+in the same request, so the key stops authenticating at once and the phone's
+live connections close. Only a new enrollment brings the phone back, as a new
+device. Disabling with the device's own key only pauses it and keeps the key,
+so the phone can resume itself.
+
+A device whose key was revoked cannot be enabled again: the SDK answers
+`409 Conflict`, because the backend would push to a phone that can no longer
+authenticate.
+
 ## Failure modes
 
 | Situation | SDK response |
@@ -65,6 +78,7 @@ caller picks.
 | Header present but malformed | `401 Unauthorized` |
 | `x-server-secret` does not match the configured value | `401 Unauthorized` |
 | `x-api-key` does not match any device's hash | `403 Forbidden` |
+| `x-api-key` was revoked by an admin disable | `403 Forbidden` |
 | `x-api-key` matches but is for a different device than the URL | `403 Forbidden` |
 | Device does not exist | `404 Not Found` |
 

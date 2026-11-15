@@ -50,7 +50,8 @@ getByApiKeyHash(hash) -> Device | null
   null if no match.
 
 update(id, patch: DeviceUpdate) -> Device | null
-  Partial update. Only fields present in `patch` are written.
+  Partial update. Only fields present in `patch` are written. `patch` may set
+  `apiKeyHash` to null (revocation, see auth.md); it never sets a new hash.
   `updatedAt` is bumped. Returns the updated Device, or null if id is unknown.
 
 list() -> [Device]

@@ -217,6 +217,12 @@ export function createGateway(config: GatewayConfig): Gateway {
     if (!device.enabled) control.onGrantsChanged(deviceId);
     return device;
   };
+  const revokeDevice = sender.revokeDevice;
+  sender.revokeDevice = async (deviceId) => {
+    const device = await revokeDevice(deviceId);
+    control.onGrantsChanged(deviceId);
+    return device;
+  };
   const timer = setInterval(() => {
     for (const session of sockets.values())
       if (Date.now() - session.lastSeen > HEARTBEAT_MS)

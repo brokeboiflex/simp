@@ -22,6 +22,7 @@ export {
 export {
   registerDevice,
   updateDevice,
+  revokeDevice,
   getDevice,
   getDevices,
   requireDevice,
