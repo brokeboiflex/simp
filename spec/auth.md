@@ -70,6 +70,10 @@ A device whose key was revoked cannot be enabled again: the SDK answers
 `409 Conflict`, because the backend would push to a phone that can no longer
 authenticate.
 
+The phone treats `401` or `403` on its own callbacks (`sms-status`,
+`receive-sms`) as final and drops that callback instead of retrying it: a
+missing, revoked or foreign key never authenticates again.
+
 ## Failure modes
 
 | Situation | SDK response |

@@ -15,6 +15,7 @@ import androidx.work.WorkManager;
 
 import com.google.gson.Gson;
 import com.vernu.sms.ApiManager;
+import com.vernu.sms.core.CallbackRetry;
 import com.vernu.sms.dtos.SMSDTO;
 import com.vernu.sms.dtos.SMSForwardResponseDTO;
 
@@ -65,6 +66,9 @@ public class SMSStatusUpdateWorker extends Worker {
             if (response.isSuccessful()) {
                 Log.d(TAG, "SMS status updated successfully - ID: " + smsDTO.getSmsId() + ", Status: " + smsDTO.getStatus());
                 return Result.success();
+            } else if (CallbackRetry.isFinal(response.code())) {
+                Log.e(TAG, "The server refused this device's key (HTTP " + response.code() + "); dropping the SMS status update");
+                return Result.failure();
             } else {
                 Log.e(TAG, "Failed to update SMS status. Response code: " + response.code());
                 return Result.retry();
