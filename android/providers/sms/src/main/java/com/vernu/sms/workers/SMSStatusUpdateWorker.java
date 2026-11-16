@@ -27,12 +27,10 @@ import retrofit2.Response;
 
 public class SMSStatusUpdateWorker extends Worker {
     private static final String TAG = "SMSStatusUpdateWorker";
-    private static final int MAX_RETRIES = 5;
 
     public static final String KEY_DEVICE_ID = "device_id";
     public static final String KEY_API_KEY = "api_key";
     public static final String KEY_SMS_DTO = "sms_dto";
-    public static final String KEY_RETRY_COUNT = "retry_count";
 
     public SMSStatusUpdateWorker(@NonNull Context context, @NonNull WorkerParameters workerParams) {
         super(context, workerParams);
@@ -44,16 +42,9 @@ public class SMSStatusUpdateWorker extends Worker {
         String deviceId = getInputData().getString(KEY_DEVICE_ID);
         String apiKey = getInputData().getString(KEY_API_KEY);
         String smsDtoJson = getInputData().getString(KEY_SMS_DTO);
-        int retryCount = getInputData().getInt(KEY_RETRY_COUNT, 0);
 
         if (deviceId == null || apiKey == null || smsDtoJson == null) {
             Log.e(TAG, "Missing required parameters");
-            return Result.failure();
-        }
-
-        // Check if we've exceeded the maximum retry count
-        if (retryCount >= MAX_RETRIES) {
-            Log.e(TAG, "Maximum retry count reached for SMS status update");
             return Result.failure();
         }
 
@@ -71,12 +62,19 @@ public class SMSStatusUpdateWorker extends Worker {
                 return Result.failure();
             } else {
                 Log.e(TAG, "Failed to update SMS status. Response code: " + response.code());
-                return Result.retry();
+                return retryOrGiveUp();
             }
         } catch (IOException e) {
             Log.e(TAG, "API call failed: " + e.getMessage());
-            return Result.retry();
+            return retryOrGiveUp();
         }
+    }
+
+    /** Retries a transient failure until {@link CallbackRetry#MAX_RETRIES} retries, past the 24-hour command lifetime, are spent. */
+    private Result retryOrGiveUp() {
+        if (CallbackRetry.mayRetry(getRunAttemptCount())) return Result.retry();
+        Log.e(TAG, "Maximum retry count reached for SMS status update");
+        return Result.failure();
     }
 
     public static void enqueueWork(Context context, String deviceId, String apiKey, SMSDTO smsDTO) {
@@ -84,7 +82,6 @@ public class SMSStatusUpdateWorker extends Worker {
                 .putString(KEY_DEVICE_ID, deviceId)
                 .putString(KEY_API_KEY, apiKey)
                 .putString(KEY_SMS_DTO, new Gson().toJson(smsDTO))
-                .putInt(KEY_RETRY_COUNT, 0)
                 .build();
 
         Constraints constraints = new Constraints.Builder()
@@ -93,7 +90,7 @@ public class SMSStatusUpdateWorker extends Worker {
 
         OneTimeWorkRequest workRequest = new OneTimeWorkRequest.Builder(SMSStatusUpdateWorker.class)
                 .setConstraints(constraints)
-                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 10, TimeUnit.SECONDS)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, CallbackRetry.INITIAL_BACKOFF_MS, TimeUnit.MILLISECONDS)
                 .setInputData(inputData)
                 .build();
 

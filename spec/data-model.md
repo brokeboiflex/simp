@@ -154,9 +154,16 @@ Status only moves forward along this lifecycle. `delivered` and `failed`
 are terminal and the first one recorded wins. A report that would move a
 message back (a late or repeated `sent` after `delivered`) or change one
 terminal status into the other is acknowledged without changing the
-status; a late `sent` still records a missing `sentAt`. Phones retry
-reports until they are acknowledged, so duplicates and reordering are
-normal.
+status; a late `sent` still records a missing `sentAt`. Phones retry an
+unacknowledged report, so duplicates and reordering are normal. A status or
+received-SMS report keeps retrying at least as long as a command lives (24
+hours, `core/transport.md`): the reference app backs off exponentially from 10
+seconds, doubling up to WorkManager's 5-hour cap, and stops after the fewest
+retries whose summed backoff exceeds 24 hours. That is 15 retries, the last
+about 25.7 hours after the first failure. Retries also wait for a network
+connection, so time offline only lengthens the window. A backend unreachable
+for longer drops the report. `401` and `403` still end it at once
+(`auth.md#revocation`).
 
 An MMS follows the same lifecycle but never reaches `delivered`: the
 phone reports `sent` once the carrier's MMS center accepts it.
