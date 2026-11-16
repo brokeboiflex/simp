@@ -67,6 +67,11 @@ payload or credentials. The phone reconnects/pulls the same queue. Legacy
 applies a synchronous pure callback, persists the object and returns the callback
 result. Calls on the same key serialize across processes. A callback may be
 retried by an adapter; it must not perform network or device side effects.
+`StateStore.read(key, view)` loads the same object without locking or persisting
+it and returns a synchronous pure view of it, so hosts can serve reads from a
+read-only transaction. Reading grants and capabilities, pending commands, a
+command record or events uses `read`: a pending command past its expiry or outside
+the device's grants is reported and treated as expired without writing that back.
 PostgreSQL uses a row lock in `simp_state`; Firestore uses a document transaction
 in `simp_state`. Device keys are `device:<uuid>` with the lowercase device ID
 (see data-model.md, `id`); enrollment keys are
@@ -81,11 +86,14 @@ No database imports belong in SDK core.
 ## Enrollment
 
 `POST /enrollments` (admin) accepts `{scopes:["sms","voice"]}` and returns a
-one-use opaque token, valid for 15 minutes. `POST /devices` requires that token
+one-use opaque token, valid for 15 minutes. A host MAY supply the token: at least
+32 random bytes, or a keyed hash under a secret only it holds of a value unique to
+the enrollment, so it can return the same token to a retried request without storing it. `POST /devices` requires that token
 in `x-enrollment-token` or the server secret. It returns `{data:{...device,apiKey}}`.
 The phone saves the returned API key, discards the enrollment token, and never
 stores a server secret. An enrollment is consumed atomically before registration;
-a failed registration needs a new enrollment. Existing device keys remain valid.
+a failed registration needs a new enrollment, and a lost registration response is
+handled as in `../auth.md` (Hashing). Existing device keys remain valid.
 
 ### Setup link
 

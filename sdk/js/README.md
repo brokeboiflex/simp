@@ -284,7 +284,18 @@ Add these in your app layer.
 `ControlPlane`, `CommandInput`, `CommandRecord`, `Scope` and `StateStore` are
 exported from `@brokeboiflex/simp`. `createStateStore(db)` is exported from the
 Drizzle subpath and requires the `simp_state` table in `schema.sql`. It stores
-signed command queues, idempotency records, enrollment and device health.
+signed command queues, idempotency records, enrollment and device health. A
+`StateStore` has `transact` for changes and `read` for a lock-free, write-free
+view; grants, pending commands, a command record and events are read with
+`read`, so a host can serve them from a read-only transaction.
+
+A host that embeds the core instead of the gateway composes the same parts:
+`createCommandTransport(control)` is the gateway's SMS transport (one durable
+`sms.send` command per message), `wakeMessage(fcmToken)` is the FCM wake, and
+`control.register(input, scopes, apiKey?)` registers a phone under its consumed
+enrollment. `control.enrollment(scopes, metadata, token?)` and the optional
+`apiKey` accept host-supplied material (spec/auth.md, Hashing), for a host that
+answers a retried request without storing the token or key.
 
 The runnable reference host in `../../server/` is the gateway served with
 `bunHandlers` on PostgreSQL; `example/server.ts` forwards there inside this

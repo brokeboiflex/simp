@@ -31,10 +31,17 @@ Example: `sk_3Kj29dQw…`.
 
 | Step | Rule |
 |---|---|
-| Generate the plain key | `sk_` + 24 random bytes, base64url-encoded. |
+| Generate the plain key | `sk_` + 24 random bytes, base64url-encoded. A host MAY supply the 24 bytes instead, from a keyed hash (such as HMAC-SHA-256) under a secret only it holds of a value unique to the registration, such as the enrollment token. |
 | Store the hash | `SHA-256(plain).hex()` (lowercase hex). |
 | Verify | Hash the incoming key, constant-time-compare against the stored hash. |
-| Never | Log, echo, return-after-creation, or persist the plain key. |
+| Never | Log, echo or persist the plain key, or return it to anyone but the registering phone. |
+
+A registration response can be lost after the server committed it. A host that
+derives keys as above may answer a retry of the same registration (same
+enrollment token and body) with the original response, key included, by
+rebuilding the key instead of storing it, and only while the device still holds
+that key. A host that does not derives nothing and stores nothing: the phone
+needs a new enrollment, as for any failed registration.
 
 Use a constant-time comparison (`timingSafeEqual` in Node, `hmac.compare_digest`
 in Python, `subtle.ConstantTimeCompare` in Go, `subtle::ConstantTimeEq` in

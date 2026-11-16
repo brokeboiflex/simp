@@ -1,9 +1,61 @@
 import { describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
-import { ControlPlane, hashApiKey, type DeviceStore, type StateStore } from "../src";
+import { ControlPlane, createCommandTransport, hashApiKey, wakeMessage, type DeviceStore, type StateStore } from "../src";
 
 import { memoryState, devicesFixture } from "./fixtures";
 describe("spec/core control contract", () => {
+  test("reads never write: grants, pending commands, a command and events come from a read-only view", async () => {
+    const f = devicesFixture(); let now = 1_000_000; const state = memoryState(); let writes = 0;
+    const counting: StateStore = { transact: (key, mutate) => { writes++; return state.transact(key, mutate); }, read: (key, view) => state.read(key, view) };
+    const cp = new ControlPlane(f.devices, counting, () => now);
+    const c = await cp.submit(f.id, { type: "sms.send", params: { smsId: crypto.randomUUID(), smsBatchId: crypto.randomUUID(), message: "hi", recipients: ["+48123456789"] }, idempotencyKey: "read", ttlMs: 1000 });
+    writes = 0;
+    expect((await cp.capabilities(f.id)).grants).toEqual(["sms"]);
+    expect(await cp.pending(f.id)).toHaveLength(1);
+    expect(await cp.events(f.id)).toEqual([]);
+    now += 1001;
+    // Expiry is derived on read and never written back.
+    expect(await cp.pending(f.id)).toHaveLength(0);
+    expect((await cp.command(f.id, c.id)).status).toBe("expired");
+    expect(writes).toBe(0);
+    expect(await state.read(`device:${f.id}`, s => s.commands[0].status)).toBe("pending");
+  });
+  test("registration grants exactly the enrollment's scopes", async () => {
+    const f = devicesFixture(); const state = memoryState(); const cp = new ControlPlane(f.devices, state);
+    const { token } = await cp.enrollment(["sms"]);
+    const { scopes } = await cp.consumeEnrollment(token);
+    const registered = await cp.register({ fcmToken: "phone-token", model: "Pixel" }, scopes);
+    expect(registered.apiKey).toMatch(/^sk_[\w-]{32}$/);
+    expect((await cp.capabilities(registered.device.id)).grants).toEqual(["sms"]);
+    expect(cp.register({ fcmToken: "phone-token" }, ["fax" as never])).rejects.toThrow("scopes");
+  });
+  test("a host may supply enrollment token and device key material it can rebuild without storing", async () => {
+    const f = devicesFixture(); const cp = new ControlPlane(f.devices, memoryState());
+    const token = createHmac("sha256", "host secret").update("enrollment-1").digest("base64url");
+    expect((await cp.enrollment(["sms"], null, token)).token).toBe(token);
+    const { scopes } = await cp.consumeEnrollment(token);
+    const apiKey = `sk_${createHmac("sha256", "host secret").update(token).digest().subarray(0, 24).toString("base64url")}`;
+    const registered = await cp.register({ fcmToken: "phone-token" }, scopes, apiKey);
+    expect(registered.apiKey).toBe(apiKey);
+    expect(registered.device.apiKeyHash).toBe(hashApiKey(apiKey));
+    expect(cp.register({ fcmToken: "phone-token" }, scopes, "sk_short")).rejects.toThrow("24 bytes");
+    expect(cp.enrollment(["sms"], null, "short")).rejects.toThrow("32 bytes");
+  });
+  test("the command transport queues one durable sms.send per SMS id and the wake carries nothing else", async () => {
+    const f = devicesFixture(); const cp = new ControlPlane(f.devices, memoryState()); let wakes = 0;
+    cp.onQueued = async () => { wakes++; };
+    const transport = createCommandTransport(cp);
+    const params = { smsId: crypto.randomUUID(), smsBatchId: crypto.randomUUID(), message: "hi", simNumber: 2, recipients: ["+48123456789"] };
+    const message = { token: "t", data: { smsData: JSON.stringify(params) }, android: { priority: "high" as const } };
+    const [first, again] = [await transport.sendEach([message], f.id), await transport.sendEach([message], f.id)];
+    expect(first.successCount).toBe(1); expect(again.responses[0].messageId).toBe(first.responses[0].messageId);
+    const pending = await cp.pending(f.id);
+    expect(pending).toHaveLength(1);
+    expect(JSON.parse(Buffer.from(pending[0].payload, "base64url").toString())).toMatchObject({ type: "sms.send", idempotencyKey: `sms:${params.smsId}`, params });
+    expect(wakes).toBe(2);
+    expect(wakeMessage("t")).toEqual({ token: "t", data: { simpWake: "1" }, android: { priority: "high" } });
+    expect(transport.sendEach([message])).rejects.toThrow("target device");
+  });
   test("enrollment is one-use under concurrent registration and expires in 15 minutes", async () => {
     const f = devicesFixture(); let now = 1_000_000;
     const cp = new ControlPlane(f.devices, memoryState(), () => now);

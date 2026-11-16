@@ -13,5 +13,9 @@ export function createStateStore(db: DrizzleDb): StateStore {
       await tx.update(state).set({ data }).where(eq(state.id, key));
       return result;
     }),
+    read: async (key, view) => {
+      const [row] = await db.select({ data: state.data }).from(state).where(eq(state.id, key));
+      return view(structuredClone((row?.data ?? {}) as Record<string, any>));
+    },
   };
 }

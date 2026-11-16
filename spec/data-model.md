@@ -150,6 +150,14 @@ pending ──► sent ──► delivered
 | `delivered` | phone | `PATCH /devices/:id/sms-status` with `status: "delivered"`. |
 | `failed` | phone | `PATCH /devices/:id/sms-status` with `status: "failed"`. Also set by the backend if FCM dispatch itself fails. |
 
+Status only moves forward along this lifecycle. `delivered` and `failed`
+are terminal and the first one recorded wins. A report that would move a
+message back (a late or repeated `sent` after `delivered`) or change one
+terminal status into the other is acknowledged without changing the
+status; a late `sent` still records a missing `sentAt`. Phones retry
+reports until they are acknowledged, so duplicates and reordering are
+normal.
+
 An MMS follows the same lifecycle but never reaches `delivered`: the
 phone reports `sent` once the carrier's MMS center accepts it.
 

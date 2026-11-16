@@ -44,13 +44,21 @@ function deviceFields(input: RegisterDeviceInput): RegisterDeviceInput {
   return Object.fromEntries(keys.filter(k => input[k] !== undefined).map(k => [k, input[k]]));
 }
 
+/** The format every device key has (spec/auth.md): `sk_` and 24 bytes in base64url. */
+const API_KEY_FORMAT = /^sk_[A-Za-z0-9_-]{32}$/;
+
+/**
+ * `apiKey` is host-supplied key material (spec/auth.md, Hashing), for a host that rebuilds
+ * a lost registration response instead of storing the key. Omit it for a random key.
+ */
 export async function registerDevice(
   stores: DeviceStore,
   input: RegisterDeviceInput,
+  apiKey: string = generateApiKey(),
 ): Promise<RegisteredDevice> {
   if (!input.fcmToken) throw badRequest("fcmToken is required");
+  if (!API_KEY_FORMAT.test(apiKey)) throw new Error("A device key is sk_ and 24 bytes in base64url");
 
-  const apiKey = generateApiKey();
   const apiKeyHash = hashApiKey(apiKey);
 
   const device = await stores.create({

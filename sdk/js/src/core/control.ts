@@ -1,12 +1,16 @@
 import { createHmac, randomBytes } from "node:crypto";
 import type { DeviceStore } from "../abstractions.js";
+import { registerDevice, type RegisterDeviceInput, type RegisteredDevice } from "../devices.js";
 import { badRequest, forbidden, HttpError, notFound } from "../errors.js";
+import type { FcmMessage, FcmSendResponse, SmsTransport } from "../fcm.js";
 import { canonicalId, hashApiKey, isUuid, MAX_SIM_NUMBER } from "../utils.js";
 import { isAttachmentMetadata, MAX_MMS_ATTACHMENTS, MAX_MMS_SUBJECT } from "../mms.js";
 
 /** Derived from spec/core/transport.md. Mutators must be synchronous and pure. */
 export interface StateStore {
   transact<T>(key: string, mutate: (state: Record<string, any>) => T): Promise<T>;
+  /** Loads the object without locking or persisting it; `view` must not rely on changing it. */
+  read<T>(key: string, view: (state: Record<string, any>) => T): Promise<T>;
 }
 export type Scope = "sms" | "voice";
 export interface Command {
@@ -89,6 +93,15 @@ function stateDefaults(s: Record<string, any>) {
   s.grants ??= ["sms"]; s.capabilities ??= []; s.health ??= {}; s.commands ??= []; s.events ??= []; s.sequence ??= 0;
   return s as { grants: Scope[]; capabilities: Scope[]; health: Record<string, any>; commands: CommandRecord[]; events: DeviceEvent[]; sequence: number; lastSeenAt?: number };
 }
+/** A pending command past its expiry or outside the device's grants can no longer run. */
+function expireStale(s: ReturnType<typeof stateDefaults>, now: number) {
+  for (const c of s.commands) if (c.status === "pending" && (c.expiresAt <= now || !s.grants.includes(c.scope))) c.status = "expired";
+  return s;
+}
+/** The FCM wake for queued commands: no executable payload or credentials (spec/core/transport.md). */
+export function wakeMessage(fcmToken: string): FcmMessage {
+  return { token: fcmToken, data: { simpWake: "1" }, android: { priority: "high" } };
+}
 export class ControlPlane {
   onQueued: (deviceId: string) => Promise<void> = async () => {};
   onGrantsChanged: (deviceId: string) => void = () => {};
@@ -107,6 +120,12 @@ export class ControlPlane {
       if (size() > 900000) throw new HttpError(429, "Device queue is full");
       return result;
     });
+  }
+  /** A read-only view of a device's state; derived expiry is never written back. */
+  private view<T>(deviceId: string, fn: (s: ReturnType<typeof stateDefaults>) => T) {
+    if (!isUuid(deviceId)) throw badRequest("Invalid device id");
+    const now = this.now();
+    return this.store.read(`device:${canonicalId(deviceId)}`, raw => fn(expireStale(stateDefaults(structuredClone(raw)), now)));
   }
   async requireEnabled(deviceId: string) {
     deviceId = canonicalId(deviceId);
@@ -150,11 +169,7 @@ export class ControlPlane {
   async pending(deviceId: string) {
     deviceId = canonicalId(deviceId);
     const device = await this.requireEnabled(deviceId);
-    const now = this.now();
-    const commands = await this.tx(deviceId, s => {
-      for (const c of s.commands) if (c.status === "pending" && (c.expiresAt <= now || !s.grants.includes(c.scope))) c.status = "expired";
-      return s.commands.filter(c => c.status === "pending");
-    });
+    const commands = await this.view(deviceId, s => s.commands.filter(c => c.status === "pending"));
     if (!device.apiKeyHash) throw forbidden("Device has no key");
     return commands.map(({ status, result, error, finishedAt, ...command }) => {
       const payload = Buffer.from(JSON.stringify(command)).toString("base64url");
@@ -164,7 +179,7 @@ export class ControlPlane {
   async command(deviceId: string, id: string) {
     deviceId = canonicalId(deviceId);
     id = canonicalId(id);
-    return this.tx(deviceId, s => { const c = s.commands.find(c => c.id === id); if (!c) throw notFound("Command not found"); return c; });
+    return this.view(deviceId, s => { const c = s.commands.find(c => c.id === id); if (!c) throw notFound("Command not found"); return c; });
   }
   async complete(deviceId: string, input: ResultInput) {
     deviceId = canonicalId(deviceId);
@@ -192,7 +207,7 @@ export class ControlPlane {
   }
   async capabilities(deviceId: string) {
     deviceId = canonicalId(deviceId);
-    return this.tx(deviceId, s => ({ grants: s.grants, capabilities: s.capabilities, health: s.health, lastSeenAt: s.lastSeenAt ?? null }));
+    return this.view(deviceId, s => ({ grants: s.grants, capabilities: s.capabilities, health: s.health, lastSeenAt: s.lastSeenAt ?? null }));
   }
   async grant(deviceId: string, value: unknown) {
     deviceId = canonicalId(deviceId);
@@ -217,13 +232,27 @@ export class ControlPlane {
   async events(deviceId: string, after = 0) {
     deviceId = canonicalId(deviceId);
     if (!Number.isSafeInteger(after) || after < 0) throw badRequest("Invalid event cursor");
-    return this.tx(deviceId, s => s.events.filter(e => e.sequence > after));
+    return this.view(deviceId, s => s.events.filter(e => e.sequence > after));
   }
-  /** `metadata` is host data handed back when the phone registers with this token, such as who it belongs to. */
-  async enrollment(value: unknown, metadata: Record<string, unknown> | null = null) {
-    const grants = scopes(value); const token = randomBytes(32).toString("base64url"); const expiresAt = this.now() + 900000;
+  /**
+   * `metadata` is host data handed back when the phone registers with this token, such as who it belongs to.
+   * `token` is optional host-supplied token material (spec/core/transport.md, Enrollment).
+   */
+  async enrollment(value: unknown, metadata: Record<string, unknown> | null = null, token = randomBytes(32).toString("base64url")) {
+    if (typeof token !== "string" || !/^[A-Za-z0-9_-]{43,256}$/.test(token)) throw new Error("An enrollment token is at least 32 bytes in base64url");
+    const grants = scopes(value); const expiresAt = this.now() + 900000;
     await this.store.transact(`enrollment:${hashApiKey(token)}`, s => { s.scopes = grants; s.expiresAt = expiresAt; s.used = false; s.metadata = metadata; });
     return { token, expiresAt };
+  }
+  /**
+   * Registers a phone with the scopes its consumed enrollment (or an admin) granted.
+   * `apiKey` is optional host-supplied key material (spec/auth.md, Hashing).
+   */
+  async register(input: RegisterDeviceInput, grants: Scope[], apiKey?: string): Promise<RegisteredDevice> {
+    const granted = scopes(grants);
+    const registered = await registerDevice(this.devices, input, apiKey);
+    await this.store.transact(`device:${canonicalId(registered.device.id)}`, s => { s.grants = granted; });
+    return registered;
   }
   async consumeEnrollment(token: string | null) {
     if (!token || token.length > 256) throw forbidden("Enrollment token is required");
@@ -233,4 +262,32 @@ export class ControlPlane {
       s.used = true; return { scopes: s.scopes as Scope[], metadata: (s.metadata ?? null) as Record<string, unknown> | null };
     });
   }
+}
+
+/**
+ * The SMS transport of the control protocol: each legacy `smsData` message becomes a
+ * durable `sms.send` (or `mms.send`) command, keyed by its SMS id so a repeat never
+ * queues a second send. Delivery is the phone's pull or socket, not this push.
+ */
+export function createCommandTransport(control: ControlPlane): SmsTransport {
+  return {
+    supportsMms: true,
+    async sendEach(messages: FcmMessage[], deviceId?: string): Promise<FcmSendResponse> {
+      if (!deviceId) throw new Error("SMS delivery requires a target device");
+      const responses: FcmSendResponse["responses"] = [];
+      for (const message of messages) {
+        try {
+          const params = JSON.parse(message.data!.smsData!);
+          // Attachments make it an MMS (spec/modules/sms/README.md); params carry metadata, never bytes.
+          const type = params.attachments?.length ? "mms.send" : "sms.send";
+          const queued = await control.submit(deviceId, { type, params, idempotencyKey: `sms:${params.smsId}`, ttlMs: 86400000 });
+          responses.push({ success: true, messageId: queued.id });
+        } catch (error) {
+          responses.push({ success: false, error: { message: error instanceof Error ? error.message : "Queue failed" } });
+        }
+      }
+      const successCount = responses.filter(r => r.success).length;
+      return { successCount, failureCount: responses.length - successCount, responses };
+    },
+  };
 }

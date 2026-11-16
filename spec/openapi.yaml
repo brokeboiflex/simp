@@ -315,8 +315,10 @@ paths:
       summary: "Phone -> server: report status of a previously-queued SMS"
       description: |
         Body must include `smsId` and `status` (`sent`, `delivered`, or
-        `failed`). If the SMS belongs to a batch, the batch's status is
-        rolled up when all siblings match.
+        `failed`). Status only moves forward (data-model.md, Sms.status
+        lifecycle): a late, repeated or conflicting terminal report is
+        acknowledged without changing it. If the SMS belongs to a batch, the
+        batch's status is rolled up when all siblings match.
       security:
         - DeviceApiKey: []
         - ServerSecret: []

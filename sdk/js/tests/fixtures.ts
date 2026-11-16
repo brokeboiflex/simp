@@ -6,6 +6,9 @@ export function memoryState(): StateStore {
     const operation = (locks.get(key) ?? Promise.resolve()).catch(() => {}).then(() => {
       const state = structuredClone(data.get(key) ?? {}); const value = mutate(state); data.set(key, state); return structuredClone(value);
     }); locks.set(key, operation); return operation;
+  },
+  async read<T>(key: string, view: (state: Record<string, any>) => T): Promise<T> {
+    return structuredClone(view(structuredClone(data.get(key) ?? {})));
   }};
 }
 export function devicesFixture() {

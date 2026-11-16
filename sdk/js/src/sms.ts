@@ -86,6 +86,8 @@ export interface MessagesOptions {
 }
 
 const FCM_DATA_KEY = "smsData";
+const STATUS_RANK: Record<string, number> = { pending: 0, sent: 1, delivered: 2, failed: 2 };
+const TERMINAL_STATUSES = new Set(["delivered", "failed"]);
 
 function buildSmsDataPayload(args: {
   smsId: string;
@@ -368,6 +370,15 @@ export async function updateSMSStatus(
   }
 
   const normalized = input.status.toLowerCase();
+  const acknowledged = { success: true, message: "SMS status updated successfully" };
+  // spec/data-model.md: status only moves forward and the first terminal status wins.
+  const current = (existing.status ?? "").toLowerCase();
+  const rank = (status: string) => STATUS_RANK[status] ?? 0;
+  if (rank(normalized) < rank(current) || (TERMINAL_STATUSES.has(current) && normalized !== current)) {
+    if (normalized === "sent" && input.sentAtInMillis && !existing.sentAt)
+      await smsStore.update(input.smsId, { sentAt: new Date(input.sentAtInMillis) });
+    return acknowledged;
+  }
   const update: Parameters<SmsStore["update"]>[1] = { status: normalized };
   if (normalized === "sent" && input.sentAtInMillis) {
     update.sentAt = new Date(input.sentAtInMillis);
@@ -404,7 +415,7 @@ export async function updateSMSStatus(
           : "message.status";
   notify(event, updated.id).catch(() => {});
 
-  return { success: true, message: "SMS status updated successfully" };
+  return acknowledged;
 }
 
 export async function getMessages(

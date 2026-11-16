@@ -8,7 +8,9 @@ import {
 } from "../auth.js";
 import {
   ControlPlane,
+  createCommandTransport,
   object,
+  wakeMessage,
   type CommandInput,
   type ResultInput,
   type Scope,
@@ -118,40 +120,7 @@ export function createGateway(config: GatewayConfig): Gateway {
   const audio = new Map<string, { device?: Session; consumer?: Session }>();
   const sender: Sender = createSender({
     ...config,
-    smsTransport: {
-      supportsMms: true,
-      async sendEach(messages, deviceId) {
-        if (!deviceId) throw new Error("SMS delivery requires a target device");
-        const responses = [];
-        for (const message of messages) {
-          try {
-            const params = JSON.parse(message.data!.smsData);
-            // Attachments make it an MMS (spec/modules/sms/README.md); params carry metadata, never bytes.
-            const type = params.attachments?.length ? "mms.send" : "sms.send";
-            const queued = await control.submit(deviceId, {
-              type,
-              params,
-              idempotencyKey: `sms:${params.smsId}`,
-              ttlMs: 86400000,
-            });
-            responses.push({ success: true as const, messageId: queued.id });
-          } catch (error) {
-            responses.push({
-              success: false as const,
-              error: {
-                message:
-                  error instanceof Error ? error.message : "Queue failed",
-              },
-            });
-          }
-        }
-        return {
-          successCount: responses.filter((r) => r.success).length,
-          failureCount: responses.filter((r) => !r.success).length,
-          responses,
-        };
-      },
-    },
+    smsTransport: createCommandTransport(control),
   });
   const live = (session?: Session) =>
     Boolean(session?.peer && Date.now() - session.lastSeen <= HEARTBEAT_MS);
@@ -165,14 +134,7 @@ export function createGateway(config: GatewayConfig): Gateway {
   control.onQueued = async (deviceId) => {
     if (await deliver(deviceId)) return;
     const device = await config.stores.devices.getById(deviceId);
-    if (device?.fcmToken)
-      await fcm.sendEach([
-        {
-          token: device.fcmToken,
-          data: { simpWake: "1" },
-          android: { priority: "high" },
-        },
-      ]);
+    if (device?.fcmToken) await fcm.sendEach([wakeMessage(device.fcmToken)]);
   };
   async function deviceAuth(req: Request, deviceId: string) {
     const key = req.headers.get("x-api-key");
@@ -466,11 +428,8 @@ export function createGateway(config: GatewayConfig): Gateway {
           : await control.consumeEnrollment(
               req.headers.get("x-enrollment-token"),
             );
-        const registered = await sender.registerDevice(body);
         // Enrollment controls scopes; temporary enabling is not needed to persist grants.
-        await config.state.transact(`device:${registered.device.id}`, (s) => {
-          s.grants = enrollment.scopes;
-        });
+        const registered = await control.register(body, enrollment.scopes);
         await config.onRegistered?.(publicData(registered.device), enrollment.metadata);
         return json(
           { ...publicData(registered.device), apiKey: registered.apiKey },

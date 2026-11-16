@@ -11,5 +11,6 @@ export function createStateStore(db: Firestore): StateStore {
       tx.set(ref, state);
       return result;
     }),
+    read: async (key, view) => view((await db.collection("simp_state").doc(key).get()).data() ?? {}),
   };
 }

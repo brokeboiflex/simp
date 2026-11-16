@@ -1,6 +1,6 @@
 {
   "name": "@brokeboiflex/simp",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "description": "JavaScript SDK for the SIMP SMS and voice gateway protocol: framework-neutral gateway, Bun and Node hosts, opt-in storage adapters.",
   "license": "MIT",
   "repository": {
