@@ -253,7 +253,7 @@ public class MainActivity extends AppCompatActivity {
         String title;
         if (!gatewayEnabled()) title = "Paused";
         else if (!SetupAlerts.active().isEmpty()) title = "Needs attention";
-        else if (GatewayRuntime.get(mContext).hasControlConnection()) { title = "Online"; dot = R.drawable.status_dot_ok; }
+        else if (GatewayRuntime.get(mContext).isOnline()) { title = "Online"; dot = R.drawable.status_dot_ok; }
         else title = "Connecting…";
         statusDot.setBackgroundResource(dot);
         statusTitleTxt.setText(title);

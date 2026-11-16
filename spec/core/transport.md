@@ -61,6 +61,28 @@ FCM carries only `{simpWake:"1"}` for new commands. It contains no executable
 payload or credentials. The phone reconnects/pulls the same queue. Legacy
 `smsData` stays accepted by the SMS provider for existing SDK hosts.
 
+### Hosts without a socket
+
+The socket is optional. A host that serves this protocol over HTTP alone answers
+the upgrade request with an HTTP client error, such as `400` or `404`, instead of
+`101 Switching Protocols`. A phone tells that answer apart from not reaching the
+host: no HTTP answer at all (DNS, connection, TLS or timeout), a `5xx`, `408` or
+`429` keep the reconnect loop above. Any other `4xx` makes the phone treat the
+host as socketless:
+
+- It pulls `GET /devices/{id}/capabilities` and then `GET /devices/{id}/commands`
+  on every FCM wake, and every 5 minutes as a check for wakes FCM did not deliver.
+- It sends results with `POST /devices/{id}/results`.
+- It tries the socket again once an hour, and at once when its server URL or
+  credential changes or the gateway is restarted, so a host that adds the socket
+  later is picked up.
+
+The phone shows itself online while its socket is open, or while its latest HTTP
+pull (capabilities, then commands) succeeded no more than 10 minutes ago. Before
+any pull has succeeded, or once the latest one fails, it shows itself connecting.
+This is the phone's own view: the host's `online` above still requires a live
+socket.
+
 ## Storage
 
 `StateStore.transact(key, mutate)` atomically loads a JSON object (initially `{}`),

@@ -28,6 +28,10 @@ public final class GatewayRuntime {
     private final SharedPreferences journal;
     private volatile WebSocket socket;
     private long lastControlOk;
+    /** HTTP pulls feed the online state; a socketless host is pulled on a timer (spec/core/transport.md, "Hosts without a socket"). */
+    private volatile long lastPullOk, lastPullFailed;
+    private boolean socketless;
+    private long socketRetryAt, nextPullAt;
     private ScheduledFuture<?> retry;
     private boolean stopped = true, connecting = false;
     private int failures;
@@ -50,13 +54,18 @@ public final class GatewayRuntime {
             if (System.currentTimeMillis() - lastControlOk > 75000 && !grants.isEmpty()) {
                 grants.clear(); for (CapabilityProvider p : providers.values()) p.grantsChanged(false);
             }
-            if (socket == null) return;
+            if (socket == null) {
+                if (socketless && System.currentTimeMillis() >= Math.min(nextPullAt, socketRetryAt)) connectNow();
+                return;
+            }
             try { send(hello("heartbeat")); replay(); } catch (Exception e) { Log.w("SIMP", "Heartbeat failed"); }
         }, 25, 25, TimeUnit.SECONDS);
     }
     public Context context() { return context; }
     public OkHttpClient http() { return http; }
     public boolean hasControlConnection() { return socket != null; }
+    /** Whether the phone shows itself online: an open socket or a recent successful HTTP pull. */
+    public boolean isOnline() { return ControlChannel.online(socket != null, lastPullOk, lastPullFailed, System.currentTimeMillis()); }
     public String deviceId() { return pref(AppConstants.SHARED_PREFS_DEVICE_ID_KEY); }
     public String apiKey() { return pref(AppConstants.SHARED_PREFS_API_KEY_KEY); }
     private String pref(String key) { return SharedPreferenceHelper.getSharedPreferenceString(context, key, ""); }
@@ -76,17 +85,19 @@ public final class GatewayRuntime {
         String nextIdentity = ApiManager.resolveBaseUrl(context) + "|" + deviceId() + "|" + apiKey();
         if (!identity.equals(nextIdentity)) {
             if (socket != null) socket.cancel(); socket = null; connecting = false;
-            grants.clear(); identity = nextIdentity;
+            grants.clear(); identity = nextIdentity; resetChannel();
             for (CapabilityProvider p : providers.values()) p.grantsChanged(false);
         }
         if (socket != null || connecting) return;
-        startProviders(); connecting = true;
+        startProviders();
+        if (socketless && System.currentTimeMillis() < socketRetryAt) { pullPending(); return; }
+        connecting = true;
         try {
             Request request = new Request.Builder().url(endpoint("devices/" + deviceId() + "/socket")).header("x-api-key", apiKey()).build();
             http.newWebSocket(request, new WebSocketListener() {
                 @Override public void onOpen(WebSocket ws, Response response) { work.execute(() -> {
                     if (stopped || !nextIdentity.equals(identity)) { ws.close(1000, "Stopped"); return; }
-                    socket = ws; connecting = false; failures = 0;
+                    socket = ws; connecting = false; failures = 0; socketless = false;
                     send(hello("hello"));
                 }); }
                 @Override public void onMessage(WebSocket ws, String text) { work.execute(() -> {
@@ -96,7 +107,9 @@ public final class GatewayRuntime {
                 }); }
                 @Override public void onClosed(WebSocket ws, int code, String reason) { lost(ws); }
                 @Override public void onClosing(WebSocket ws, int code, String reason) { ws.close(code, reason); }
-                @Override public void onFailure(WebSocket ws, Throwable t, Response response) { lost(ws); }
+                @Override public void onFailure(WebSocket ws, Throwable t, Response response) {
+                    if (response != null && ControlChannel.refusesSocket(response.code())) refused(ws, nextIdentity); else lost(ws);
+                }
             });
         } catch (Exception e) { connecting = false; scheduleReconnect(); }
     }
@@ -106,6 +119,16 @@ public final class GatewayRuntime {
         if (!stopped) pullPending();
         scheduleReconnect();
     }); }
+    /** The host answered the upgrade with a client error, so it serves no socket: pull over HTTP and retry the socket rarely. */
+    private void refused(WebSocket ws, String attempt) { work.execute(() -> {
+        if (socket != null && socket != ws) return;
+        socket = null; connecting = false;
+        if (stopped || !attempt.equals(identity)) return;
+        socketless = true; failures = 0;
+        socketRetryAt = System.currentTimeMillis() + ControlChannel.SOCKET_RETRY_MS;
+        pullPending();
+    }); }
+    private void resetChannel() { socketless = false; socketRetryAt = 0; nextPullAt = 0; lastPullOk = 0; lastPullFailed = 0; }
     private void scheduleReconnect() {
         if (stopped || (retry != null && !retry.isDone())) return;
         long delay = Math.min(30, 1L << Math.min(5, failures++));
@@ -114,22 +137,29 @@ public final class GatewayRuntime {
     /** FCM wake and reconnect failures use the same durable HTTP queue. */
     private void pullPending() {
         if (!enabled() || deviceId().isEmpty() || apiKey().isEmpty()) return;
+        nextPullAt = System.currentTimeMillis() + ControlChannel.PULL_INTERVAL_MS;
+        boolean pulled = false;
         try {
             Request capabilities = new Request.Builder().url(endpoint("devices/" + deviceId() + "/capabilities")).header("x-api-key", apiKey()).build();
             try (Response response = http.newCall(capabilities).execute()) {
-                if (!response.isSuccessful() || response.body() == null) return;
+                if (!response.isSuccessful() || response.body() == null) { lastPullFailed = System.currentTimeMillis(); return; }
                 JsonObject data = JsonParser.parseString(response.body().string()).getAsJsonObject().getAsJsonObject("data");
                 lastControlOk = System.currentTimeMillis();
                 applyGrants(data.getAsJsonArray("grants"));
             }
             Request request = new Request.Builder().url(endpoint("devices/" + deviceId() + "/commands")).header("x-api-key", apiKey()).build();
+            JsonArray commands;
             try (Response response = http.newCall(request).execute()) {
-                if (!response.isSuccessful() || response.body() == null) return;
-                JsonArray commands = JsonParser.parseString(response.body().string()).getAsJsonObject().getAsJsonArray("data");
-                for (JsonElement delivery : commands) receive(delivery.getAsJsonObject());
+                if (!response.isSuccessful() || response.body() == null) { lastPullFailed = System.currentTimeMillis(); return; }
+                commands = JsonParser.parseString(response.body().string()).getAsJsonObject().getAsJsonArray("data");
             }
+            pulled = true; lastPullOk = System.currentTimeMillis();
+            for (JsonElement delivery : commands) receive(delivery.getAsJsonObject());
             replay();
-        } catch (Exception e) { Log.w("SIMP", "HTTP command pull unavailable"); }
+        } catch (Exception e) {
+            if (!pulled) lastPullFailed = System.currentTimeMillis();
+            Log.w("SIMP", "HTTP command pull unavailable");
+        }
     }
     private JsonObject hello(String kind) {
         JsonObject frame = new JsonObject(); frame.addProperty("kind", kind);
@@ -250,7 +280,7 @@ public final class GatewayRuntime {
     }
     public void stop() { work.execute(() -> {
         stopped = true; if (retry != null) retry.cancel(false); retry = null;
-        if (socket != null) socket.close(1000, "Gateway disabled"); socket = null; connecting = false;
+        if (socket != null) socket.close(1000, "Gateway disabled"); socket = null; connecting = false; resetChannel();
         for (CapabilityProvider p : providers.values()) p.stop(); started.clear(); grants.clear();
     }); }
 }
