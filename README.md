@@ -33,7 +33,6 @@ simp-mcp/               same control plane with Firestore; its MCP tools wrap th
 cli/                    simp, the admin CLI over the HTTP API
 sdk/js/                @brokeboiflex/simp: protocol core, framework-neutral gateway, Bun/Node hosts, storage adapters
 spec/                   authoritative, language-neutral protocol
-web/                    browser prototype, not a phone or a call-audio simulator
 tools/                  APK build and read-only device preflight
 ```
 

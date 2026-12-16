@@ -102,7 +102,6 @@ simp/
     providers/                # one module per capability (sms, voice, ...)
     privileged/               # Shizuku UserService broker (root backend later)
     branding/                 # brand config files consumed by the build script
-  web/                        # prototype, still mirrors android module-for-module
   sdk/
     bun/                      # backend SDK (package renamed to @brokeboiflex/simp)
     python/  go/              # future
@@ -114,7 +113,7 @@ simp/
 ```
 
 Tooling stays polyglot: **bun workspaces** for the TS side (`sdk/*`, `server`,
-`simp-mcp`, `web`), **Gradle** for Android, language-neutral `spec/`. A
+`simp-mcp`), **Gradle** for Android, language-neutral `spec/`. A
 top-level `Makefile` wraps the common cross-stack commands. No heavy new
 monorepo tool unless we outgrow this.
 
@@ -192,8 +191,7 @@ channel from Phase 0.
 Contacts, clipboard, files/media, app install/launch/uninstall. Mostly through
 the Shizuku broker.
 
-### Phase 6+ — Fleet & orchestration
-Multi-phone fleet management, scheduling, cross-device automation workflows,
+### Phase 6+ — SDKs & bindings
 gRPC binding, more SDK languages.
 
 ## Cross-cutting concerns
@@ -209,9 +207,5 @@ gRPC binding, more SDK languages.
 - **Reliability.** Phones reboot, Doze kicks in, Wi-Fi drops, Shizuku stops
   after reboot. The control plane must treat a phone as frequently-offline and
   reconcile on reconnect. Health/heartbeat is a Phase 0 primitive.
-
-## Open questions for later
-
-1. Whether `web/` keeps mirroring Android once providers get large.
 
 See `docs/research/voip-gateway-apps.md` for the voice-capability prior art.

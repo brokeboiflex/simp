@@ -6,8 +6,7 @@
     "sdk/js",
     "server",
     "cli",
-    "simp-mcp",
-    "web"
+    "simp-mcp"
   ],
   "scripts": {
     "typecheck": "bun run --filter \"*\" typecheck",

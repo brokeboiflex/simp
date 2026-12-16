@@ -15,10 +15,6 @@ Key folders:
 - `android/` — the phone app (Java/Kotlin, Android). The only phone
   implementation. Modules: `app`, `core`, `providers/sms`, `providers/voice`,
   and the Shizuku `privileged` broker.
-- `web/` — a browser-based prototype of the Android app for fast
-  UI/backend iteration. Not a phone implementation; can't send real
-  SMS or receive real FCM. Code structure mirrors the Android app
-  module-for-module so working bits can be ported across.
 - `sdk/<language>/` — backend SDKs. Today: `sdk/js/`. Adding
   `sdk/python/`, `sdk/go/`, … is expected.
 - `simp-mcp/` — a standalone, Firebase-backed Sender backend packaged
@@ -51,13 +47,6 @@ does not move.
 - Dev debug: `.\gradlew.bat assembleDevDebug`
 - Prod debug: `.\gradlew.bat assembleProdDebug`
 - Unit tests: `.\gradlew.bat test`
-
-### Web prototype (`web/`)
-
-- Install: `cd web && bun install`
-- Dev: `bun dev` (http://localhost:5173, proxies `/gateway/*` to
-  `BACKEND_URL` or `http://localhost:3000`)
-- Typecheck: `bunx tsc --noEmit`
 
 ### JS SDK (`sdk/js/`)
 
