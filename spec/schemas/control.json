@@ -11,12 +11,14 @@
       "properties": {
         "scopes": {
           "type": "array",
-          "maxItems": 2,
+          "maxItems": 4,
           "uniqueItems": true,
           "items": {
             "enum": [
               "sms",
-              "voice"
+              "voice",
+              "notifications",
+              "signals"
             ]
           }
         }
@@ -33,17 +35,25 @@
         "type": {
           "enum": [
             "sms.send",
+            "mms.send",
             "voice.preflight",
             "voice.configure",
             "voice.dial",
             "voice.answer",
             "voice.hangup",
-            "voice.dtmf"
+            "voice.dtmf",
+            "notifications.list",
+            "notifications.dismiss",
+            "notifications.action",
+            "notifications.configure",
+            "signals.status",
+            "signals.call_log",
+            "signals.sms_log"
           ]
         },
         "params": {
           "type": "object",
-          "description": "Validated per command type in spec/modules/sms and spec/modules/voice."
+          "description": "Validated per command type in spec/modules/sms, spec/modules/voice, spec/modules/notifications, and spec/modules/signals."
         },
         "idempotencyKey": {
           "type": "string",
@@ -54,7 +64,7 @@
           "type": "integer",
           "minimum": 1000,
           "maximum": 86400000,
-          "description": "Voice maximum is 300000 ms; default is 120000 ms."
+          "description": "Maximum is 300000 ms for voice, notifications, and signals (86400000 ms for sms and mms); default is 120000 ms."
         }
       }
     },
@@ -109,17 +119,35 @@
           "format": "uuid"
         },
         "type": {
-          "type": "string"
+          "enum": [
+            "sms.send",
+            "mms.send",
+            "voice.preflight",
+            "voice.configure",
+            "voice.dial",
+            "voice.answer",
+            "voice.hangup",
+            "voice.dtmf",
+            "notifications.list",
+            "notifications.dismiss",
+            "notifications.action",
+            "notifications.configure",
+            "signals.status",
+            "signals.call_log",
+            "signals.sms_log"
+          ]
         },
         "scope": {
           "enum": [
             "sms",
-            "voice"
+            "voice",
+            "notifications",
+            "signals"
           ]
         },
         "params": {
           "type": "object",
-          "description": "Validated per command type in spec/modules/sms and spec/modules/voice."
+          "description": "Validated per command type in spec/modules/sms, spec/modules/voice, spec/modules/notifications, and spec/modules/signals."
         },
         "idempotencyKey": {
           "type": "string"
@@ -190,7 +218,10 @@
         "type": {
           "enum": [
             "voice.call",
-            "voice.health"
+            "voice.health",
+            "notifications.posted",
+            "notifications.removed",
+            "signals.status"
           ]
         },
         "data": {
@@ -198,6 +229,32 @@
         },
         "createdAt": {
           "type": "integer"
+        }
+      }
+    },
+    "EventInput": {
+      "type": "object",
+      "required": [
+        "id",
+        "type",
+        "data"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "type": {
+          "enum": [
+            "voice.call",
+            "voice.health",
+            "notifications.posted",
+            "notifications.removed",
+            "signals.status"
+          ]
+        },
+        "data": {
+          "type": "object"
         }
       }
     },
@@ -212,23 +269,27 @@
       "properties": {
         "grants": {
           "type": "array",
-          "maxItems": 2,
+          "maxItems": 4,
           "uniqueItems": true,
           "items": {
             "enum": [
               "sms",
-              "voice"
+              "voice",
+              "notifications",
+              "signals"
             ]
           }
         },
         "capabilities": {
           "type": "array",
-          "maxItems": 2,
+          "maxItems": 4,
           "uniqueItems": true,
           "items": {
             "enum": [
               "sms",
-              "voice"
+              "voice",
+              "notifications",
+              "signals"
             ]
           }
         },

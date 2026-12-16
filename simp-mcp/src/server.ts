@@ -10,7 +10,7 @@ import { commands, describeError, type Context } from "@anytech/simp-cli";
 export function buildServer(context: Context): McpServer {
   const server = new McpServer({
     name: "simp-mcp",
-    version: "0.1.0",
+    version: "0.2.0",
   });
 
   for (const command of commands) {

@@ -1,20 +1,25 @@
 # Agent operating guide
 
-SIMP implements roadmap Phases 0 and 1. See `docs/phone-gateway.md` for setup
-and `docs/validation.md` for the tested boundary.
+SIMP implements roadmap Phases 0–2, live-accepted on one single-SIM Android 14
+phone (SDK `0.3.0`, CLI/MCP `0.2.0`, Android `1.2.0` / `versionCode 3`, including
+Phase 2 `notifications.action`, device-event webhooks, live FCM wake on
+socketless pull, and `adb reboot` survival; dual-active-SIM and other
+Android/OEM images remain unverified). See `docs/phone-gateway.md` for setup and
+`docs/validation.md` for the tested boundary.
 
 **Scope:** this repo builds branded, feature-selected phone apps
-(`tools/make-apk.sh --brand <b> --features sms,voice [--release]`), the protocol
-in `spec/`, and SDKs. It is not a hosted service. `server/` and `simp-mcp/` are
-reference hosts for testing and embedding; deploying or operating a backend is
-the integrator's job and never a roadmap step here. Next work is on-device
-capability, protocol and build tooling.
+(`tools/make-apk.sh --brand <b> --features sms,voice,notifications,signals [--release]`),
+the protocol in `spec/`, and SDKs. It is not a hosted service. `server/` and
+`simp-mcp/` are reference hosts for testing and embedding; deploying or operating
+a backend is the integrator's job and never a roadmap step here. Next work is
+on-device capability, protocol and build tooling.
 
 Key folders:
 
 - `android/` — the phone app (Java/Kotlin, Android). The only phone
   implementation. Modules: `app`, `core`, `providers/sms`, `providers/voice`,
-  and the Shizuku `privileged` broker.
+  `providers/notifications`, `providers/signals`, and the Shizuku `privileged`
+  broker.
 - `sdk/<language>/` — backend SDKs. Today: `sdk/js/`. Adding
   `sdk/python/`, `sdk/go/`, … is expected.
 - `simp-mcp/` — a standalone, Firebase-backed Sender backend packaged
@@ -233,10 +238,17 @@ Relevant files:
   silently grant the default dialer role, Shizuku access, or place test calls.
 - Run `tools/check-device.sh` for read-only preflight. Android 11+ and exposed
   RX/TX routes do not prove usable call audio on that vendor image.
-- Use JDK 17, SDK 36 and build-tools 36.0.0. `tools/make-apk.sh` validates a
-  brand and Firebase package IDs; `-PsimpFeatures=sms|voice|sms,voice` controls
-  compiled Gradle providers and manifest permissions.
-- Android checks: `./gradlew :app:assembleDevDebug :core:testDebugUnitTest
-  :providers:voice:testDebugUnitTest`. Root checks: `bun run typecheck`, `bun test`.
-- Real SMS/call acceptance is separate from unit tests, manifest checks and APK
-  compilation. Never label a phone supported solely from a static preflight.
+- Use JDK 17, SDK 36 and build-tools 36.0.0 (on macOS hosts with newer default
+  JDKs, set `JAVA_HOME=/opt/homebrew/opt/openjdk@17` for Gradle;
+  `firebase-tools`' Firestore emulator requires JDK 21+). `tools/make-apk.sh`
+  validates a brand and Firebase package IDs; `-PsimpFeatures` (any non-empty,
+  duplicate-free subset of `sms,voice,notifications,signals`; default all four)
+  controls compiled Gradle providers and manifest permissions.
+- Android checks: `./gradlew :app:assembleDevDebug :app:testDevDebugUnitTest
+  :core:testDebugUnitTest :providers:sms:testDebugUnitTest
+  :providers:voice:testDebugUnitTest :providers:notifications:testDebugUnitTest
+  :providers:signals:testDebugUnitTest`.
+  Root checks: `bun run typecheck`, `bun test`.
+- Real SMS/call/Phase 2 handset acceptance is separate from unit tests, manifest
+  checks and APK compilation. Never label a phone supported solely from a static
+  preflight.

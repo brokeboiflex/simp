@@ -18,8 +18,8 @@ android {
         targetSdk 32
         manifestPlaceholders.launcherIcon = rootProject.simpBrand.icon ? "@mipmap/simp_launcher" : "@mipmap/ic_launcher"
         manifestPlaceholders.mainTheme = rootProject.simpBrand.icon || rootProject.simpBrand.splash ? "@style/Simp.BrandSplash" : "@style/Theme.SMSGateway.NoActionBar"
-        versionCode 2
-        versionName "1.1.0"
+        versionCode 3
+        versionName "1.2.0"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
 
@@ -104,7 +104,6 @@ dependencies {
     implementation platform('com.google.firebase:firebase-bom:29.2.1')
     implementation 'com.google.firebase:firebase-analytics'
     implementation 'com.google.firebase:firebase-messaging'
-    implementation 'com.google.firebase:firebase-messaging-directboot'
     implementation 'com.google.firebase:firebase-crashlytics'
 
     implementation 'com.google.code.gson:gson:2.9.0'
@@ -112,7 +111,7 @@ dependencies {
     implementation 'com.squareup.retrofit2:converter-gson:2.9.0'
     implementation 'com.journeyapps:zxing-android-embedded:4.1.0'
 
-    implementation 'androidx.work:work-runtime:2.7.1'
+    implementation 'androidx.work:work-runtime:2.9.1'
 
 //    def room_version = "2.4.2"
 //    implementation "androidx.room:room-runtime:$room_version"

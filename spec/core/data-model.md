@@ -9,7 +9,12 @@ A command record contains the envelope plus status (`pending`, `succeeded`,
 `failed`, `indeterminate`, `expired`), optional result/error and finishedAt.
 Phone reports may not alter the envelope or complete another device's command.
 
-`health` is diagnostic data, never authorization. Voice health distinguishes
-Shizuku unavailable, permission denied, call access unavailable, missing RX/TX,
-SIP registration failure and ready. Preflight success is capability discovery,
-not proof of audible two-way call audio.
+`health` is diagnostic data (at most `16384` bytes), never authorization. Voice
+health (`health.voice`) distinguishes Shizuku unavailable, permission denied,
+call access unavailable, missing RX/TX, SIP registration failure and ready.
+Preflight success is capability discovery, not proof of audible two-way call
+audio. Notifications health (`health.notifications`) reports local enablement,
+Notification Access, listener connection state, active count, status, and filter
+summary. Signals health (`health.signals`) reports local enablement, status,
+granted runtime permissions, and a compact summary of battery, network, and SIM
+state.

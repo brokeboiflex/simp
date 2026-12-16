@@ -776,3 +776,524 @@ test("a gateway that never answers times out", async () => {
     fetch: (request) => new Promise((_, reject) => request.signal.addEventListener("abort", () => reject(request.signal.reason))) });
   await expect(client.request("GET", "stats")).rejects.toThrow("cannot reach http://gw.invalid/: no answer within 0.05 s");
 });
+
+test("notifications and signals scopes, commands, and completed results round-trip over HTTP", async () => {
+  const f = await setup();
+  const enrolled = await f.cli([
+    "enroll",
+    "--scopes", "sms",
+    "--scopes", "notifications",
+    "--scopes", "signals",
+  ]);
+  expect(enrolled.code).toBe(0);
+
+  const phone = await f.enrollPhone(["sms", "notifications", "signals"]);
+  expect((await f.cli(["devices", "capabilities", phone.id])).json().grants).toEqual([
+    "sms",
+    "notifications",
+    "signals",
+  ]);
+  expect(
+    (await f.cli([
+      "devices", "scopes", phone.id,
+      "--scopes", "sms",
+      "--scopes", "voice",
+      "--scopes", "notifications",
+      "--scopes", "signals",
+    ])).json(),
+  ).toEqual({ grants: ["sms", "voice", "notifications", "signals"] });
+
+  const pullPending = async () => {
+    const res: any = await (
+      await fetch(new URL(`devices/${phone.id}/commands`, f.server.url), {
+        headers: { "x-api-key": phone.apiKey },
+      })
+    ).json();
+    return res.data.map((d: any) =>
+      JSON.parse(Buffer.from(d.payload, "base64url").toString()),
+    );
+  };
+  const complete = async (commandId: string, result: unknown) => {
+    const res = await fetch(new URL(`devices/${phone.id}/results`, f.server.url), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-api-key": phone.apiKey },
+      body: JSON.stringify({ commandId, status: "succeeded", result }),
+    });
+    expect(res.status).toBe(200);
+  };
+
+  // notifications list, dismiss, configure (including --allow-packages '[]' and --no-include-ongoing / --include-ongoing)
+  const nList = await f.cli([
+    "notifications", "list", phone.id,
+    "--package-name", "com.example.chat",
+    "--include-ongoing",
+    "--limit", "25",
+    "--idempotency-key", "n-list-1",
+  ]);
+  expect(nList.code).toBe(0);
+  expect(nList.stdout).not.toContain("com.example.chat");
+  const nDismiss = await f.cli([
+    "notifications", "dismiss", phone.id,
+    "--key", "0|com.example.chat|42|null|10001",
+    "--idempotency-key", "n-dismiss-1",
+  ]);
+  expect(nDismiss.code).toBe(0);
+  const nConfig = await f.cli([
+    "notifications", "configure", phone.id,
+    "--allow-packages", "[]",
+    "--deny-packages", "com.example.noisy",
+    "--deny-packages", "com.example.ads",
+    "--no-include-ongoing",
+    "--max-text-length", "256",
+    "--idempotency-key", "n-cfg-1",
+  ]);
+  expect(nConfig.code).toBe(0);
+  const nConfigOn = await f.cli([
+    "notifications", "configure", phone.id,
+    "--include-ongoing",
+    "--idempotency-key", "n-cfg-2",
+  ]);
+  expect(nConfigOn.code).toBe(0);
+
+  // signals status, call-log, sms-log
+  const sStatus = await f.cli([
+    "signals", "status", phone.id,
+    "--idempotency-key", "s-status-1",
+  ]);
+  expect(sStatus.code).toBe(0);
+  const sCallLog = await f.cli([
+    "signals", "call-log", phone.id,
+    "--since", "1760000000000",
+    "--until", "1760086400000",
+    "--after-id", "12",
+    "--type", "missed",
+    "--number", "+48123456789",
+    "--limit", "20",
+    "--order", "asc",
+    "--idempotency-key", "s-call-1",
+  ]);
+  expect(sCallLog.code).toBe(0);
+  const sSmsLog = await f.cli([
+    "signals", "sms-log", phone.id,
+    "--since", "1760000000000",
+    "--after-id", "99",
+    "--box", "inbox",
+    "--address", "+48123456789",
+    "--limit", "15",
+    "--order", "desc",
+    "--max-body-length", "0",
+    "--idempotency-key", "s-sms-1",
+  ]);
+  expect(sSmsLog.code).toBe(0);
+
+  const pending = await pullPending();
+  const byKey = Object.fromEntries(pending.map((c: any) => [c.idempotencyKey, c]));
+  expect(byKey["n-list-1"]).toMatchObject({
+    type: "notifications.list",
+    scope: "notifications",
+    params: { packageName: "com.example.chat", includeOngoing: true, limit: 25 },
+  });
+  expect(byKey["n-dismiss-1"]).toMatchObject({
+    type: "notifications.dismiss",
+    scope: "notifications",
+    params: { key: "0|com.example.chat|42|null|10001" },
+  });
+  expect(byKey["n-cfg-1"]).toMatchObject({
+    type: "notifications.configure",
+    scope: "notifications",
+    params: {
+      allowPackages: [],
+      denyPackages: ["com.example.noisy", "com.example.ads"],
+      includeOngoing: false,
+      maxTextLength: 256,
+    },
+  });
+  expect(byKey["n-cfg-2"]).toMatchObject({
+    type: "notifications.configure",
+    scope: "notifications",
+    params: { includeOngoing: true },
+  });
+  expect(byKey["s-status-1"]).toMatchObject({
+    type: "signals.status",
+    scope: "signals",
+    params: {},
+  });
+  expect(byKey["s-call-1"]).toMatchObject({
+    type: "signals.call_log",
+    scope: "signals",
+    params: {
+      since: 1760000000000,
+      until: 1760086400000,
+      afterId: 12,
+      type: "missed",
+      number: "+48123456789",
+      limit: 20,
+      order: "asc",
+    },
+  });
+  expect(byKey["s-sms-1"]).toMatchObject({
+    type: "signals.sms_log",
+    scope: "signals",
+    params: {
+      since: 1760000000000,
+      afterId: 99,
+      box: "inbox",
+      address: "+48123456789",
+      limit: 15,
+      order: "desc",
+      maxBodyLength: 0,
+    },
+  });
+
+  // Phone reports results and `commands get` reads them back without echoing params.
+  const listResult = {
+    notifications: [{ key: "0|com.example.chat|42|null|10001", packageName: "com.example.chat", id: 42, postTime: 1760000000000, ongoing: false, clearable: true }],
+    truncated: false,
+  };
+  await complete(nList.json().commandId, listResult);
+  const gotList = await f.cli(["commands", "get", phone.id, nList.json().commandId]);
+  expect(gotList.code).toBe(0);
+  expect(gotList.json()).toMatchObject({
+    id: nList.json().commandId,
+    type: "notifications.list",
+    status: "succeeded",
+    result: listResult,
+  });
+  expect(gotList.json().params).toBeUndefined();
+
+  const smsLogResult = {
+    entries: [{ id: 100, threadId: 5, address: "+48123456789", body: "", box: "inbox", date: 1760000001000, read: true, seen: true, bodyTruncated: true }],
+    hasMore: false,
+    truncated: false,
+    latestDate: 1760000001000,
+    latestId: 100,
+  };
+  await complete(sSmsLog.json().commandId, smsLogResult);
+  const gotSmsLog = await f.cli(["commands", "get", phone.id, sSmsLog.json().commandId]);
+  expect(gotSmsLog.code).toBe(0);
+  expect(gotSmsLog.json()).toMatchObject({
+    id: sSmsLog.json().commandId,
+    type: "signals.sms_log",
+    status: "succeeded",
+    result: smsLogResult,
+  });
+  expect(gotSmsLog.json().params).toBeUndefined();
+});
+
+test("devices events --type filters mixed event streams and preserves sequence", async () => {
+  const f = await setup();
+  const phone = await f.enrollPhone(["sms", "voice", "notifications", "signals"]);
+  const publish = async (type: string, data: Record<string, unknown>) => {
+    const res = await fetch(new URL(`devices/${phone.id}/events`, f.server.url), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-api-key": phone.apiKey },
+      body: JSON.stringify({ id: crypto.randomUUID(), type, data }),
+    });
+    expect(res.status).toBe(200);
+    return ((await res.json()) as any).data as { id: string; sequence: number; type: string };
+  };
+
+  const e1 = await publish("voice.call", { callId: "c1", state: "ringing", mode: "raw" });
+  const e2 = await publish("notifications.posted", {
+    key: "0|com.example.chat|1|null|10001",
+    packageName: "com.example.chat",
+    id: 1,
+    postTime: 1760000000000,
+    ongoing: false,
+    clearable: true,
+    title: "Hello",
+  });
+  const e3 = await publish("signals.status", {
+    collectedAt: 1760000001000,
+    reason: "initial",
+    battery: { level: 80, charging: true },
+    network: { connected: true, transport: "wifi" },
+    sims: [],
+  });
+  const e4 = await publish("notifications.posted", {
+    key: "0|com.example.mail|2|null|10002",
+    packageName: "com.example.mail",
+    id: 2,
+    postTime: 1760000002000,
+    ongoing: false,
+    clearable: true,
+    title: "Inbox",
+  });
+
+  const all = (await f.cli(["devices", "events", phone.id])).json();
+  expect(all.map((e: any) => [e.sequence, e.type])).toEqual([
+    [e1.sequence, "voice.call"],
+    [e2.sequence, "notifications.posted"],
+    [e3.sequence, "signals.status"],
+    [e4.sequence, "notifications.posted"],
+  ]);
+
+  const posted = (
+    await f.cli(["devices", "events", phone.id, "--type", "notifications.posted"])
+  ).json();
+  expect(posted.map((e: any) => [e.sequence, e.id, e.type])).toEqual([
+    [e2.sequence, e2.id, "notifications.posted"],
+    [e4.sequence, e4.id, "notifications.posted"],
+  ]);
+
+  const afterFirst = (
+    await f.cli([
+      "devices", "events", phone.id,
+      "--after", String(e2.sequence),
+      "--type", "notifications.posted",
+    ])
+  ).json();
+  expect(afterFirst.map((e: any) => [e.sequence, e.id])).toEqual([[e4.sequence, e4.id]]);
+
+  const signalsOnly = (
+    await f.cli(["devices", "events", phone.id, "--type", "signals.status"])
+  ).json();
+  expect(signalsOnly.map((e: any) => [e.sequence, e.type])).toEqual([
+    [e3.sequence, "signals.status"],
+  ]);
+});
+
+test("notifications and signals enforce grants, gateway rules, and strict CLI validation", async () => {
+  const f = await setup();
+  const smsOnly = await f.enrollPhone(["sms"]);
+
+  // Missing grants exit 1 with HTTP 403.
+  const noNotif = await f.cli([
+    "notifications", "list", smsOnly.id,
+    "--idempotency-key", "denied-n",
+  ]);
+  expect([noNotif.code, noNotif.stderr]).toEqual([
+    1,
+    "simp: HTTP 403: Device has no notifications grant",
+  ]);
+  const noSig = await f.cli([
+    "signals", "status", smsOnly.id,
+    "--idempotency-key", "denied-s",
+  ]);
+  expect([noSig.code, noSig.stderr]).toEqual([
+    1,
+    "simp: HTTP 403: Device has no signals grant",
+  ]);
+
+  // Gateway business rules exit 1 with HTTP 400.
+  const granted = await f.enrollPhone(["notifications", "signals"]);
+  const emptyCfg = await f.cli([
+    "notifications", "configure", granted.id,
+    "--idempotency-key", "empty-cfg",
+  ]);
+  expect([emptyCfg.code, emptyCfg.stderr]).toEqual([
+    1,
+    "simp: HTTP 400: notifications.configure requires at least one setting",
+  ]);
+  const dupAllow = await f.cli([
+    "notifications", "configure", granted.id,
+    "--allow-packages", "com.example.chat",
+    "--allow-packages", "com.example.chat",
+    "--idempotency-key", "dup-allow",
+  ]);
+  expect([dupAllow.code, dupAllow.stderr]).toEqual([
+    1,
+    "simp: HTTP 400: Duplicate package name in allowPackages",
+  ]);
+  const dupDeny = await f.cli([
+    "notifications", "configure", granted.id,
+    "--deny-packages", "com.example.ads",
+    "--deny-packages", "com.example.ads",
+    "--idempotency-key", "dup-deny",
+  ]);
+  expect([dupDeny.code, dupDeny.stderr]).toEqual([
+    1,
+    "simp: HTTP 400: Duplicate package name in denyPackages",
+  ]);
+  const badWindow = await f.cli([
+    "signals", "call-log", granted.id,
+    "--since", "2000",
+    "--until", "1000",
+    "--idempotency-key", "bad-win",
+  ]);
+  expect([badWindow.code, badWindow.stderr]).toEqual([
+    1,
+    "simp: HTTP 400: since must be <= until",
+  ]);
+  const pendingRes: any = await (
+    await fetch(new URL(`devices/${granted.id}/commands`, f.server.url), {
+      headers: { "x-api-key": granted.apiKey },
+    })
+  ).json();
+  expect(pendingRes.data).toEqual([]);
+
+  // Usage and strict --input errors exit 2 before sending any HTTP request.
+  const before = f.requests.length;
+  const usageCases: Array<[string[], string, string?]> = [
+    [["notifications", "list", granted.id, "--limit", "101", "--idempotency-key", "k"], "--limit:"],
+    [["notifications", "dismiss", granted.id, "--idempotency-key", "k"], "missing --key"],
+    [["notifications", "configure", granted.id, "--max-text-length", "32", "--idempotency-key", "k"], "--max-text-length:"],
+    [["notifications", "configure", granted.id, "--no-include-ongoing", "--include-ongoing", "--idempotency-key", "k"], "--include-ongoing given more than once"],
+    [["signals", "call-log", granted.id, "--type", "invalid", "--idempotency-key", "k"], "--type:"],
+    [["signals", "call-log", granted.id, "--since", "-1", "--idempotency-key", "k"], "--since:"],
+    [["signals", "sms-log", granted.id, "--box", "spam", "--idempotency-key", "k"], "--box:"],
+    [["signals", "sms-log", granted.id, "--max-body-length", "2001", "--idempotency-key", "k"], "--max-body-length:"],
+    [["devices", "events", granted.id, "--type", "unknown.event"], "--type:"],
+    [
+      ["notifications", "list", granted.id, "--input", "-"],
+      '--input: Unrecognized key: "package_name"',
+      JSON.stringify({ package_name: "com.example", idempotencyKey: "k" }),
+    ],
+    [
+      ["signals", "sms-log", granted.id, "--input", "-"],
+      '--input: Unrecognized key: "max_body_length"',
+      JSON.stringify({ max_body_length: 100, idempotencyKey: "k" }),
+    ],
+  ];
+  for (const [args, message, stdin] of usageCases) {
+    const res = await f.cli(args, stdin === undefined ? {} : { stdin });
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain(message);
+  }
+  expect(f.requests.length).toBe(before);
+});
+
+test("notifications action (button + inline reply) and device-event webhooks round-trip through the CLI", async () => {
+  const f = await setup();
+  const phone = await f.enrollPhone(["sms", "notifications", "signals"]);
+
+  // Button action (no --reply-text) and inline reply (with multi-line --reply-text).
+  const btn = await f.cli([
+    "notifications", "action", phone.id,
+    "--key", "0|com.example.chat|42|null|10001",
+    "--action-index", "0",
+    "--idempotency-key", "n-act-btn",
+  ]);
+  expect(btn.code).toBe(0);
+  expect(btn.json()).toMatchObject({ commandId: expect.any(String), status: "pending" });
+
+  const reply = await f.cli([
+    "notifications", "action", phone.id,
+    "--key", "0|com.example.chat|42|null|10001",
+    "--action-index", "1",
+    "--reply-text", "On my way\nSee you soon",
+    "--idempotency-key", "n-act-reply",
+  ]);
+  expect(reply.code).toBe(0);
+  expect(reply.json()).toMatchObject({ commandId: expect.any(String), status: "pending" });
+
+  // Verify exact queued command envelopes on the phone side.
+  const pendingRes: any = await (
+    await fetch(new URL(`devices/${phone.id}/commands`, f.server.url), {
+      headers: { "x-api-key": phone.apiKey },
+    })
+  ).json();
+  const envelopes = pendingRes.data.map((d: any) =>
+    JSON.parse(Buffer.from(d.payload, "base64url").toString()),
+  );
+  const byKey = Object.fromEntries(envelopes.map((c: any) => [c.idempotencyKey, c]));
+  expect(byKey["n-act-btn"]).toMatchObject({
+    type: "notifications.action",
+    scope: "notifications",
+    params: { key: "0|com.example.chat|42|null|10001", actionIndex: 0 },
+  });
+  expect(byKey["n-act-btn"].params.replyText).toBeUndefined();
+  expect(byKey["n-act-reply"]).toMatchObject({
+    type: "notifications.action",
+    scope: "notifications",
+    params: {
+      key: "0|com.example.chat|42|null|10001",
+      actionIndex: 1,
+      replyText: "On my way\nSee you soon",
+    },
+  });
+
+  // Phone completes action and `commands get` reads result without exposing params.
+  const complete = await fetch(new URL(`devices/${phone.id}/results`, f.server.url), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-api-key": phone.apiKey },
+    body: JSON.stringify({
+      commandId: reply.json().commandId,
+      status: "succeeded",
+      result: { invoked: true, key: "0|com.example.chat|42|null|10001", actionIndex: 1, replied: true },
+    }),
+  });
+  expect(complete.status).toBe(200);
+  const got = await f.cli(["commands", "get", phone.id, reply.json().commandId]);
+  expect(got.code).toBe(0);
+  expect(got.json()).toMatchObject({
+    id: reply.json().commandId,
+    type: "notifications.action",
+    status: "succeeded",
+    result: { invoked: true, key: "0|com.example.chat|42|null|10001", actionIndex: 1, replied: true },
+  });
+  expect(got.json().params).toBeUndefined();
+
+  // Blank replyText is rejected by the gateway (HTTP 400); missing grant is HTTP 403.
+  const blankReply = await f.cli([
+    "notifications", "action", phone.id,
+    "--key", "0|com.example.chat|42|null|10001",
+    "--action-index", "1",
+    "--reply-text", "   ",
+    "--idempotency-key", "n-act-blank",
+  ]);
+  expect([blankReply.code, blankReply.stderr]).toEqual([1, "simp: HTTP 400: Invalid replyText"]);
+
+  const smsOnly = await f.enrollPhone(["sms"]);
+  const noGrant = await f.cli([
+    "notifications", "action", smsOnly.id,
+    "--key", "0|com.example.chat|42|null|10001",
+    "--action-index", "0",
+    "--idempotency-key", "n-act-denied",
+  ]);
+  expect([noGrant.code, noGrant.stderr]).toEqual([1, "simp: HTTP 403: Device has no notifications grant"]);
+
+  // Device-event webhooks: create subscription for device control events and inspect enqueued notifications.
+  const hook = await f.cli([
+    "webhooks", "create",
+    "--delivery-url", "https://example.invalid/device-hook",
+    "--signing-secret", "0123456789abcdef",
+    "--events", "notifications.posted",
+    "--events", "signals.status",
+  ]);
+  expect(hook.code).toBe(0);
+  expect(hook.json().events).toEqual(["notifications.posted", "signals.status"]);
+
+  const eventId = crypto.randomUUID();
+  const postEvent = await fetch(new URL(`devices/${phone.id}/events`, f.server.url), {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "x-api-key": phone.apiKey },
+    body: JSON.stringify({
+      id: eventId,
+      type: "notifications.posted",
+      data: { key: "0|com.example.chat|42|null|10001", packageName: "com.example.chat", postTime: 1760000000000, title: "Ping" },
+    }),
+  });
+  expect(postEvent.status).toBe(200);
+  const postedEvent = ((await postEvent.json()) as any).data;
+
+  const notifs = await f.cli(["webhooks", "notifications", "--event", "notifications.posted"]);
+  expect(notifs.code).toBe(0);
+  expect(notifs.json().data).toHaveLength(1);
+  expect(notifs.json().data[0]).toMatchObject({
+    webhookSubscriptionId: hook.json().id,
+    event: "notifications.posted",
+    smsId: null,
+    payload: {
+      event: "notifications.posted",
+      deviceId: phone.id,
+      eventId,
+      sequence: postedEvent.sequence,
+      createdAt: postedEvent.createdAt,
+    },
+  });
+
+  // Usage validation errors exit 2 before sending any HTTP request.
+  const before = f.requests.length;
+  for (const [args, message] of [
+    [["notifications", "action", phone.id, "--key", "k", "--action-index", "20", "--idempotency-key", "k"], "--action-index:"],
+    [["notifications", "action", phone.id, "--key", "k", "--action-index", "-1", "--idempotency-key", "k"], "--action-index:"],
+    [["notifications", "action", phone.id, "--key", "k", "--idempotency-key", "k"], "missing --action-index"],
+    [["webhooks", "create", "--delivery-url", "https://example.invalid/h", "--signing-secret", "0123456789abcdef", "--events", "bogus.event"], "--events"],
+  ] as Array<[string[], string]>) {
+    const res = await f.cli(args);
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain(message);
+  }
+  expect(f.requests.length).toBe(before);
+});

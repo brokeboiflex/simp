@@ -1,5 +1,6 @@
 package com.vernu.sms.core;
 
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
@@ -48,5 +49,22 @@ public class ControlChannelTest {
     @Test public void theOnlineWindowOutlastsTheSocketlessPullInterval() {
         assertTrue(ControlChannel.HTTP_ONLINE_MS > ControlChannel.PULL_INTERVAL_MS);
         assertTrue(ControlChannel.SOCKET_RETRY_MS > ControlChannel.PULL_INTERVAL_MS);
+    }
+
+    @Test public void socketlessGrantTimeoutUsesHttpOnlineWindow() {
+        assertEquals(75_000L, ControlChannel.grantTimeoutMs(false));
+        assertEquals(ControlChannel.HTTP_ONLINE_MS, ControlChannel.grantTimeoutMs(true));
+        assertTrue(ControlChannel.grantTimeoutMs(true) > ControlChannel.PULL_INTERVAL_MS);
+    }
+
+    @Test public void reconnectBackoffDoublesAndCapsAtThirtySeconds() {
+        assertEquals(1L, ControlChannel.reconnectDelaySeconds(-1));
+        assertEquals(1L, ControlChannel.reconnectDelaySeconds(0));
+        assertEquals(2L, ControlChannel.reconnectDelaySeconds(1));
+        assertEquals(4L, ControlChannel.reconnectDelaySeconds(2));
+        assertEquals(8L, ControlChannel.reconnectDelaySeconds(3));
+        assertEquals(16L, ControlChannel.reconnectDelaySeconds(4));
+        assertEquals(30L, ControlChannel.reconnectDelaySeconds(5));
+        assertEquals(30L, ControlChannel.reconnectDelaySeconds(100));
     }
 }

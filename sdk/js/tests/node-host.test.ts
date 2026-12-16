@@ -3,7 +3,14 @@ import { afterEach, expect, test } from "bun:test";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocket, WebSocketServer } from "ws";
-import { createGateway, setupLink, type Stores } from "../src/index.js";
+import {
+  createGateway,
+  MAX_WS_PAYLOAD_BYTES,
+  setupLink,
+  type DeviceEvent,
+  type GatewayConfig,
+  type Stores,
+} from "../src/index.js";
 import { nodeListener, nodeUpgrade } from "../src/hosts/node.js";
 import { devicesFixture, memoryState } from "./fixtures.js";
 
@@ -13,17 +20,27 @@ afterEach(() => {
   cleanup.splice(0).forEach((fn) => fn());
 });
 
-async function setup() {
+async function setup(
+  extra: Partial<Pick<GatewayConfig, "onDeviceEvent">> & {
+    maxBodyBytes?: number;
+    wsMaxPayload?: number;
+  } = {},
+) {
+  const { wsMaxPayload = MAX_WS_PAYLOAD_BYTES, maxBodyBytes: _unused, ...gatewayExtra } = extra;
+  const bodyLimit = "maxBodyBytes" in extra ? extra.maxBodyBytes : 1024;
   const f = devicesFixture();
   const gateway = createGateway({
     stores: { devices: f.devices } as Stores,
     state: memoryState(),
     serverSecret: secret,
     fcm: { projectId: "test", clientEmail: "test", privateKey: "test" },
+    ...gatewayExtra,
   });
-  const wss = new WebSocketServer({ noServer: true });
+  const wss = new WebSocketServer({ noServer: true, maxPayload: wsMaxPayload });
   const upgrade = nodeUpgrade(gateway, wss);
-  const server = createServer(nodeListener(gateway, { maxBodyBytes: 1024 }));
+  const server = createServer(
+    nodeListener(gateway, bodyLimit === undefined ? {} : { maxBodyBytes: bodyLimit }),
+  );
   server.on("upgrade", (req, socket, head) => {
     if (!upgrade(req, socket, head)) socket.destroy();
   });
@@ -195,4 +212,113 @@ test("enrollment metadata reaches the host when the phone registers", async () =
   expect(response.status).toBe(201);
   const body: any = await response.json();
   expect(registered).toEqual([[body.data.id, { ownerId: "salon-1" }]]);
+});
+
+test("POST and GET /devices/{id}/events work over the Node host with auth, dedup, type filter, and onDeviceEvent", async () => {
+  const observed: Array<[string, DeviceEvent]> = [];
+  const f = await setup({
+    onDeviceEvent: (deviceId, event) => {
+      observed.push([deviceId, event]);
+    },
+  });
+  await f.gateway.control.grant(f.id, ["notifications", "signals"]);
+
+  const eventId = crypto.randomUUID().toUpperCase();
+  const notif = {
+    id: eventId,
+    type: "notifications.posted",
+    data: { key: "0|com.node|1", packageName: "com.node", postTime: 1000, title: "Ping" },
+  };
+  const sig = {
+    id: crypto.randomUUID(),
+    type: "signals.status",
+    data: { collectedAt: 2000, reason: "initial", battery: { level: 90 }, network: { connected: true }, sims: [] },
+  };
+
+  // Device-key-only auth: admin secret and wrong device rejected with 403.
+  expect((await f.request(`/devices/${f.id}/events`, "POST", notif)).status).toBe(403);
+  expect((await f.request(`/devices/${crypto.randomUUID()}/events`, "POST", notif, { "x-api-key": f.key })).status).toBe(403);
+
+  // Owning enabled device publishes over HTTP and replays case-insensitively over Node WebSocket.
+  const posted = await f.request(`/devices/${f.id}/events`, "POST", notif, { "x-api-key": f.key });
+  expect(posted.status).toBe(200);
+  const postedBody: any = await posted.json();
+  expect(postedBody.data).toMatchObject({ id: eventId.toLowerCase(), sequence: 1, type: "notifications.posted" });
+
+  const peer = socket(`${f.base}/devices/${f.id}/socket`, { "x-api-key": f.key });
+  await peer.opened;
+  peer.ws.send(JSON.stringify({ kind: "hello", capabilities: ["notifications", "signals"], health: {} }));
+  expect((await peer.next()).kind).toBe("ready");
+  peer.ws.send(JSON.stringify({ kind: "event", ...notif, id: eventId.toLowerCase() }));
+  expect(await peer.next()).toEqual({ kind: "event.ack", id: eventId.toLowerCase() });
+
+  const postedSig = await f.request(`/devices/${f.id}/events`, "POST", sig, { "x-api-key": f.key });
+  expect(postedSig.status).toBe(200);
+  expect(observed.map(([dev, ev]) => [dev, ev.type, ev.sequence])).toEqual([
+    [f.id, "notifications.posted", 1],
+    [f.id, "signals.status", 2],
+  ]);
+
+  // GET /devices/{id}/events?type=... filters exact type and rejects invalid type / non-decimal after with 400.
+  const filtered: any = await (await f.request(`/devices/${f.id}/events?after=0&type=signals.status`)).json();
+  expect(filtered.data.map((e: DeviceEvent) => e.sequence)).toEqual([2]);
+  for (const qs of [
+    "?type=", "?type=signals.*",
+    "?after=", "?after=%20", "?after=1e2", "?after=0x10", "?after=+1", "?after=1.0", "?after=-1", "?after=abc",
+  ]) {
+    expect((await f.request(`/devices/${f.id}/events${qs}`)).status).toBe(400);
+  }
+
+  // Disabled device cannot POST events (403).
+  await f.devices.update(f.id, { enabled: false });
+  expect((await f.request(`/devices/${f.id}/events`, "POST", { ...sig, id: crypto.randomUUID() }, { "x-api-key": f.key })).status).toBe(403);
+});
+
+test("Node host enforces exact 131072 / 131073 byte result limits over HTTP and WebSocket and caps oversized WS frames", async () => {
+  // Use default nodeListener body limit (MAX_REQUEST_BODY_BYTES) and omit ws maxPayload on server
+  // to verify both exact result boundaries and nodeUpgrade's own MAX_WS_PAYLOAD_BYTES guard.
+  const f = await setup({ maxBodyBytes: undefined, wsMaxPayload: 1024 * 1024 });
+  await f.gateway.control.grant(f.id, ["notifications", "signals"]);
+
+  const exactBody = (commandId: string, targetBytes: number) => {
+    const base = { commandId, status: "succeeded", result: { d: "" } };
+    const pad = targetBytes - Buffer.byteLength(JSON.stringify(base), "utf8");
+    return { ...base, result: { d: "x".repeat(pad) } };
+  };
+
+  // HTTP: exact 131072 bytes accepted, 131073 bytes rejected with 400.
+  const cmdHttpOk = await f.gateway.control.submit(f.id, { type: "notifications.list", params: {}, idempotencyKey: "node-http-ok" });
+  const okBody = exactBody(cmdHttpOk.id, 131_072);
+  expect(Buffer.byteLength(JSON.stringify(okBody), "utf8")).toBe(131_072);
+  expect((await f.request(`/devices/${f.id}/results`, "POST", okBody, { "x-api-key": f.key })).status).toBe(200);
+
+  const cmdHttpOver = await f.gateway.control.submit(f.id, { type: "notifications.list", params: {}, idempotencyKey: "node-http-over" });
+  const overBody = exactBody(cmdHttpOver.id, 131_073);
+  expect(Buffer.byteLength(JSON.stringify(overBody), "utf8")).toBe(131_073);
+  expect((await f.request(`/devices/${f.id}/results`, "POST", overBody, { "x-api-key": f.key })).status).toBe(400);
+
+  // WebSocket: exact 131072-byte result accepted & acked; 131073-byte result closes with 1008.
+  const cmdWsOk = await f.gateway.control.submit(f.id, { type: "signals.call_log", params: {}, idempotencyKey: "node-ws-ok" });
+  const peer = socket(`${f.base}/devices/${f.id}/socket`, { "x-api-key": f.key });
+  await peer.opened;
+  peer.ws.send(JSON.stringify({ kind: "hello", capabilities: ["notifications", "signals"], health: {} }));
+  expect((await peer.next()).kind).toBe("ready");
+  expect((await peer.next()).kind).toBe("command");
+  expect((await peer.next()).kind).toBe("command");
+
+  const wsOk = exactBody(cmdWsOk.id, 131_072);
+  peer.ws.send(JSON.stringify({ kind: "result", ...wsOk }));
+  expect(await peer.next()).toEqual({ kind: "result.ack", commandId: cmdWsOk.id });
+  expect((await f.gateway.control.command(f.id, cmdWsOk.id)).status).toBe("succeeded");
+
+  peer.ws.send(JSON.stringify({ kind: "result", ...exactBody(cmdHttpOver.id, 131_073) }));
+  expect(await peer.closed).toBe(1008);
+
+  // Oversized WS frame (> MAX_WS_PAYLOAD_BYTES) is closed with 1009 before UTF-8 decoding / JSON.parse.
+  const peer2 = socket(`${f.base}/devices/${f.id}/socket`, { "x-api-key": f.key });
+  await peer2.opened;
+  peer2.ws.send(JSON.stringify({ kind: "hello", capabilities: ["signals"], health: {} }));
+  expect((await peer2.next()).kind).toBe("ready");
+  peer2.ws.send("x".repeat(MAX_WS_PAYLOAD_BYTES + 1));
+  expect(await peer2.closed).toBe(1009);
 });

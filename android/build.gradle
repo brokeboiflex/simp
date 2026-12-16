@@ -12,8 +12,15 @@ task clean(type: Delete) {
 }
 
 import groovy.json.JsonSlurper
-ext.simpFeatures = (findProperty('simpFeatures') ?: 'sms,voice').toString().split(',').toList()
-if (!simpFeatures || !simpFeatures.every { it in ['sms', 'voice'] }) throw new GradleException('Features must be sms, voice, or sms,voice')
+def allowedFeatures = ['sms', 'voice', 'notifications', 'signals']
+def rawFeatures = hasProperty('simpFeatures') ? (findProperty('simpFeatures') ?: '').toString() : allowedFeatures.join(',')
+ext.simpFeatures = rawFeatures.split(',', -1).toList()
+if (!simpFeatures || !simpFeatures.every { it in allowedFeatures }) {
+    throw new GradleException("Features must be a non-empty comma-separated subset of ${allowedFeatures.join(', ')} (got '${rawFeatures}')")
+}
+if (simpFeatures.size() != simpFeatures.toSet().size()) {
+    throw new GradleException("Duplicate features in simpFeatures: ${rawFeatures}")
+}
 def brandName = (findProperty('simpBrand') ?: 'simp').toString()
 if (!(brandName ==~ /[a-zA-Z0-9_-]+/)) throw new GradleException('Invalid brand name')
 ext.simpBrand = new JsonSlurper().parse(file("branding/${brandName}.json"))

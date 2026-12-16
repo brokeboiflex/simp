@@ -1,6 +1,14 @@
-# Phase 0–1 validation
+# Phase 0–2 validation
 
-Updated 2026-10-29. A Flexisip 2.6.2 test instance runs on MergeDirect; the
+Updated 2026-12-16. Phase 2 (`notifications` and `signals`, SDK `0.3.0`, CLI/MCP
+`0.2.0`, Android `1.2.0` / `versionCode 3`) passed live acceptance on the same
+single-SIM Android 14 phone, covering local consent fail-closed, live health,
+`signals` snapshots/transitions and call/SMS log sync, notification mirroring,
+actions and filtering, device-event webhooks, socketless HTTP fallback with real
+FCM wake, `adb reboot` survival, and live `simp-mcp` stdio. See
+[Phase 2 acceptance](#phase-2-acceptance-2026-12-16).
+
+Phase 0–1 (2026-10-29): a Flexisip 2.6.2 test instance runs on MergeDirect; the
 reference control/SMS backend ran locally for these tests. An authorized SMS was
 delivered on the replacement SIM and confirmed by its recipient. After fixing
 outgoing audio startup and a G.722 buffer-ownership bug, the recipient accepted
@@ -28,11 +36,12 @@ replacement SIM has no credit, so outgoing calls now fail at the carrier. See
 | 0 | Modular Android core/providers/broker, SIMP naming, enrollment/scopes, signed durable commands, REST + WebSocket + FCM wake, transactional PostgreSQL/Firestore state, health/reconnect, branding/feature APK tooling |
 | 1 SMS | Send/receive/status provider, original SIM selection and SMS callbacks, OTP body-fetch compatibility and notifications, shared command dispatcher |
 | 1 voice | Local setup/consent, Shizuku audio broker and preflight, Telecom dialer/call lifecycle, SIP TLS + SRTP using MIT gsm2sip components, G.722/G.711, DTMF, raw PCM WSS, call cleanup |
-| Later phases | Not implemented |
+| 2 | Notifications & signals: local consent, `NotificationListenerService` mirroring/filtering/listing/dismissal/actions, battery/network/SIM/radio status snapshots and transitions, cursor-based call/SMS log sync, device-event webhooks, CLI/MCP commands |
+| Later phases | Phases 3 onward remain proposals |
 
 ## Verified locally
 
-- All five TypeScript workspaces pass `bun run typecheck`.
+- All four TypeScript workspaces pass `bun run typecheck`.
 - Fifteen backend tests cover enrollment/auth isolation, scopes, expiry, idempotency,
   reconnect/results/events, raw PCM routing and revocation. A PGlite PostgreSQL
   test runs the actual schema and adapters through SMS queue/status/receive,
@@ -67,8 +76,9 @@ replacement SIM has no credit, so outgoing calls now fail at the carrier. See
   responses come back as tool errors. Two
   config tests cover `SIMP_MCP_GATEWAY_URL` wrapper mode. A stdio run of
   `bin/simp-mcp.ts` in wrapper mode listed 30 tools and answered
-  `create_enrollment` and `get_health`. Neither the CLI nor the MCP wrapper has
-  yet been run against the live phone.
+  `create_enrollment` and `get_health`. (Both the CLI and `simp-mcp` stdio were
+  later exercised live against the phone; see [MMS](#mms-2026-11-11) and
+  [Phase 2 acceptance](#phase-2-acceptance-2026-12-16).)
 - Three Firestore adapter tests (17 assertions) in `simp-mcp/tests` repeat the
   state-store, one-use enrollment, concurrent-retry and SMS REST contracts
   against the Firestore emulator. They skip unless `FIRESTORE_EMULATOR_HOST` is
@@ -401,6 +411,35 @@ The first launch right after an install showed HyperOS's own splash (system
 background color, launcher icon) instead of the brand color; later cold starts
 used the brand launch screen.
 
+### Phase 2 acceptance, 2026-12-16
+
+Same Android 14 phone (`23129RN51X`, HyperOS, API 34, T-Mobile.pl SIM in slot 2,
+`com.vernu.sms.dev` `1.2.0-dev` / `versionCode 3`), local PGlite + Drizzle +
+`sdk/js/schema.sql` reference gateway over USB reverse (`tcp:3456` WS,
+`tcp:3457` socketless HTTP-only, and `tcp:3458` local HMAC webhook receiver),
+and real Firebase project `textbee-acd58` ADC for FCM wake. Versions under test:
+SDK `0.3.0`, CLI/MCP `0.2.0`, Android `1.2.0` (`versionCode 3`).
+
+| Check | Result |
+| --- | --- |
+| Automated checks | `bun run typecheck`, `cd sdk/js && bun run lint:spec` (0 errors), `bun run gen:types` (0 diff), `cd sdk/js && bun run build` (ESM/CJS), `bun test` (`104 pass, 5 skipped` without emulator, 0 fail; `5 pass, 0 fail, 66 assertions` in `simp-mcp/tests/firestore-flow.test.ts` against the real Firestore emulator via `firebase-tools 15.40.0` on JDK 27, including a Phase 2 device-event webhook HMAC delivery, backoff-scheduling & stats-tracking test), 156 Android JVM unit tests (`:app` 8, `:core` 53, `:providers:sms` 10, `:providers:voice` 21, `:providers:notifications` 38, `:providers:signals` 26), `:providers:notifications:lintDebug` and `:providers:signals:lintDebug` (0 errors), and multi-feature `aapt2` manifest permission isolation across `sms`, `voice`, `notifications`, `signals`, `notifications,signals`, and all-4 APKs |
+| Release build & signing (`1.2.0` / `versionCode 3`) | `tools/make-apk.sh --release` with a temporary 4096-bit RSA test keystore and temporary HTTPS brand passed `:app:lintVitalProdRelease`, `:app:assembleProdRelease` (6.8 MiB APK), `apksigner verify` (APK Signature Scheme v2), `versionCode='3'`, `versionName='1.2.0'`, `usesCleartextTraffic=false`, and non-debuggable manifest check; temporary keystore and brand were deleted afterward (production `SIMP_KEYSTORE` remains external) |
+| Local consent fail-closed | Before enabling toggles on the phone, all 6 commands failed closed with local-consent errors, `health.notifications` and `health.signals` reported `disabled` with zero battery/SIM/notification count leaks, and `devices events` stayed empty |
+| Presence & live `health` | After user-granted local switches, Notification Access, `READ_CALL_LOG`, and `READ_PHONE_NUMBERS` in the real UI, the phone reported `online: true`, `capabilities: ["sms","voice","notifications","signals"]`, `health.signals.status: "ready"`, and `health.notifications.status: "ready"` |
+| Defect fixed — 25 s initial health lag | Initial `hello` ran before `ready` populated grants, leaving `health` showing `"waiting_for_grant"` / `"grant_required"` until the next 25 s heartbeat. `GatewayRuntime.applyGrants` now returns whether grants changed and sends one immediate `heartbeat`; verified live reaching `"ready"` in ~4 s on cold start |
+| `signals.status` & live transitions | Live snapshot returned real battery (`100% full, usb, 25C, 4349 mV`), Wi-Fi (`rssi -65 dBm`), SIM 2 (`T-Mobile.pl LTE`, `signalLevel 3`, `-106 dBm`, `roaming: false`), uptime/storage/memory, and permissions. Emitted automatic `signals.status` events for `"initial"`, a live LTE signal transition (`reason: "sim"`, `-112 → -105 dBm`), and battery unplug/power-save transitions (`reason: "battery"`, `charging: false` / `powerSaveMode: true` and recovery) |
+| `signals.call_log` & `signals.sms_log` | Queried real Android `CallLog.Calls` and HyperOS `Telephony.Sms` (with `sub_id` → `simNumber: 2`), `--type outgoing`, `--box inbox`, `--max-body-length 0` / `12` / `20`, and lossless composite `(since, afterId)` pagination (`p1: [1, 2]`, `p2: [3, 4]`, zero duplicates) |
+| Notification mirroring, actions & filter | `notifications.list` returned active notifications (including real Android 14 `actions` metadata `[index:0, title:"Install", replyable:false]`) while excluding `com.vernu.sms.dev`. Posting a test notification emitted `notifications.posted`, appeared in `list`, was dismissed remotely via `notifications.dismiss`, and emitted `notifications.removed` (`reason: "listener_cancel"`). `notifications.action` rejected an action-less notification cleanly (`"Notification action not found"`). `notifications.configure` (`denyPackages: ["com.android.shell"]`) blocked `posted`, `list`, and `dismiss` until reset |
+| Partial scope revocation | Revoking only `notifications` blocked `notifications.list` (`403`) while `signals.status` continued succeeding live; restoring grants brought `notifications` back immediately |
+| Device-event webhooks | Subscribing via `simp webhooks create` for `notifications.posted`, `notifications.removed`, and `signals.status` delivered real HTTP POSTs verified against `X-Anytech-Signature` (HMAC-SHA256 over raw body), `X-Anytech-Event`, `smsId: null`, `deliveredAt != null`, `nextDeliveryAttemptAt == null`, and `successfulDeliveryCount == 3` with zero redeliveries. Caught and fixed Drizzle `listDueNotifications` (`deliveredAt IS NULL`), `deliverOne` (`nextDeliveryAttemptAt = null`), and Firestore delivery-counter bugs during testing |
+| Socketless HTTP fallback & real FCM wake | Against an HTTP-only host (`404` on `/socket`), `signals.status`, `notifications.posted`, and `notifications.removed` arrived via `POST /devices/{id}/events`. Queuing `signals.status` while idle triggered a real Firebase `textbee-acd58` `{simpWake:"1"}` push (`StickyNotificationService` woke in `logcat`) and completed `signals.status` via HTTP pull + `POST /results` in 2.3 s |
+| Defect fixed — cold-boot listener rebind race | Cold-booting against a queued `notifications.dismiss` initially failed with `"Notification listener is not connected"` (~300 ms before Android finished binding `SimpNotificationListenerService`). Added throttled `NotificationListenerService.requestRebind` and a bounded wait in `NotificationsEngine.requireConnectedListener()` that aborts promptly on disable/revocation/stop; re-tested live and succeeded on cold boot over socketless HTTP |
+| `adb reboot` survival | `adb reboot` completed boot in 64 s; without opening SIMP manually, `BootCompletedReceiver` started `StickyNotificationService` and the phone auto-reconnected by 93 s with `signals.status: "ready"`, `notifications.status: "ready"`, `listenerConnected: true` (while `voice` rightly waited on Shizuku). Post-reboot `signals.status`, `call_log`, `sms_log`, `notifications.posted` webhook, `notifications.dismiss`, and `notifications.removed` webhook all succeeded with zero `logcat` errors |
+| Live upgrade (`MY_PACKAGE_REPLACED`) | `am force-stop` + `adb install -r` without opening SIMP: `BootCompletedReceiver` (`exported="false"`) auto-started `StickyNotificationService` and reconnected `online: true` (`signals: ready`, `notifications: ready`) in 6 s |
+| Hardened `adb reboot` | `sys.boot_completed=1` at 55 s; `SimpNotificationListenerService` early boot bootstrap started `StickyNotificationService` at +8 s ahead of `BOOT_COMPLETED`, `BootCompletedReceiver` (`exported="false"`) fired on `BOOT_COMPLETED`, `DeviceBootSyncWorker` returned `SUCCESS`, `GatewayWatchdogWorker` was scheduled in `JobScheduler` (`RUN_ANY_IN_BACKGROUND allowed`), and the phone auto-reconnected `ready` by 68 s (+13 s post-boot, down from 93 s / +29 s) with zero crashes and verified post-reboot HMAC webhooks (`signals.status`, `notifications.posted`) |
+| Live `simp-mcp` stdio | `simp-mcp/bin/simp-mcp.ts` exposed all 38 tools (37 before `notifications_action`, 38 after) and executed `signals_status`, `command_result`, and filtered `device_events` live against the phone |
+| Cleanup | Phone's original `PREF.xml` restored byte-identical (SHA-256 verified) and USB reverse tunnels removed |
+
 ## Flexisip deployment and interoperability
 
 - The selected SIP service is Flexisip 2.6.2, installed as the isolated
@@ -432,8 +471,21 @@ used the brand launch screen.
 
 ## Not yet verified
 
-No Phase 1 acceptance item remains open on this phone. Other phone/vendor
-images have not passed live acceptance.
+No Phase 1 acceptance item remains open on this phone. Remaining gaps after
+Phase 2 live acceptance:
+
+- Dual-active-SIM hardware (only SIM 2 is inserted in this phone).
+- Other Android versions and OEM images (API 24–33; only this Android 14 /
+  HyperOS handset has passed live acceptance).
+- Live `notifications.action` button/`RemoteInput` execution against a real
+  third-party messaging app notification (blocked on a fresh helper APK by
+  Android 14 `POST_NOTIFICATIONS` without silent grant; Android 14 action
+  metadata extraction and the rejection path were verified live, and execution
+  is covered by JVM unit tests).
+- Production-keystore release signing (the `1.2.0` / `versionCode 3` release
+  build and APK Signature Scheme v2 verification passed with a temporary test
+  keystore; signing with the production `SIMP_KEYSTORE` remains external).
+- Unlocked-screen UI screenshots of the Phase 2 settings screens.
 
 Use [phone-gateway.md](phone-gateway.md) to supply these prerequisites and run
 the acceptance checks on each phone/vendor image. Do not label a device fully

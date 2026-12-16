@@ -5,7 +5,14 @@ import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { commands, createClient, runCli } from "@anytech/simp-cli";
 import { createGateway } from "@anytech/simp-server";
-import type { Stores } from "@brokeboiflex/simp";
+import type {
+  NewWebhookSubscription,
+  Stores,
+  WebhookStore,
+  WebhookSubscription,
+} from "@brokeboiflex/simp";
+import { FieldValue } from "firebase-admin/firestore";
+import { createWebhookStore } from "../src/firestore/webhook-store";
 import { buildServer } from "../src/server";
 import { devicesFixture, memoryState } from "../../sdk/js/tests/fixtures";
 
@@ -17,8 +24,46 @@ afterEach(async () => {
 
 async function setup() {
   const f = devicesFixture();
+  const subs = new Map<string, WebhookSubscription>();
+  const webhooks = {
+    createSubscription: async (input: NewWebhookSubscription) => {
+      const now = new Date();
+      const sub: WebhookSubscription = {
+        id: crypto.randomUUID(),
+        isActive: input.isActive ?? true,
+        events: input.events,
+        deliveryUrl: input.deliveryUrl,
+        signingSecret: input.signingSecret,
+        successfulDeliveryCount: 0,
+        deliveryFailureCount: 0,
+        deliveryAttemptCount: 0,
+        lastDeliveryAttemptAt: null,
+        lastDeliverySuccessAt: null,
+        lastDeliveryFailureAt: null,
+        createdAt: now,
+        updatedAt: now,
+      };
+      subs.set(sub.id, sub);
+      return sub;
+    },
+    listSubscriptions: async () => [...subs.values()],
+    getSubscription: async (id: string) => subs.get(id) ?? null,
+    updateSubscription: async (id: string, input: Partial<WebhookSubscription>) => {
+      const sub = subs.get(id);
+      if (!sub) return null;
+      Object.assign(sub, input, { updatedAt: new Date() });
+      return sub;
+    },
+    listActiveSubscriptionsForEvent: async (event: string) =>
+      [...subs.values()].filter((s) => s.isActive && s.events.includes(event)),
+    incrementSubscriptionDeliveryStats: async () => {},
+    createNotification: async (input: any) => ({ id: crypto.randomUUID(), ...input }),
+    listNotifications: async () => ({ meta: { page: 1, limit: 50, total: 0, totalPages: 0 }, data: [] }),
+    listDueNotifications: async () => [],
+    updateNotification: async () => {},
+  } as unknown as WebhookStore;
   const gateway = createGateway({
-    stores: { devices: f.devices } as Stores,
+    stores: { devices: f.devices, webhooks } as Stores,
     state: memoryState(),
     serverSecret: secret,
     fcm: { projectId: "test", clientEmail: "test", privateKey: "test" },
@@ -67,6 +112,7 @@ async function setup() {
 test("tools are exactly the CLI commands, keeping the earlier tool names", async () => {
   const f = await setup();
   const { tools } = await f.mcp.listTools();
+  expect(tools).toHaveLength(38);
   expect(tools.map((t) => t.name).sort()).toEqual(
     commands.map((c) => c.tool).sort(),
   );
@@ -105,6 +151,13 @@ test("tools are exactly the CLI commands, keeping the earlier tool names", async
     "voice_answer",
     "voice_hangup",
     "voice_dtmf",
+    "notifications_list",
+    "notifications_dismiss",
+    "notifications_action",
+    "notifications_configure",
+    "signals_status",
+    "signals_call_log",
+    "signals_sms_log",
   ])
     expect(names).toContain(name);
   const send = tools.find((t) => t.name === "send_sms")!;
@@ -165,4 +218,267 @@ test("a host that is not a SIMP API yields a tool error, not a protocol error", 
   const result: any = await mcp.callTool({ name: "get_stats", arguments: {} });
   expect(result.isError).toBe(true);
   expect(result.content[0].text).toContain("is not a SIMP API response");
+});
+
+test("notifications, signals, and filtered device_events tools match CLI output", async () => {
+  const f = await setup();
+  const scoped = await f.call("set_device_scopes", {
+    deviceId: f.id,
+    scopes: ["sms", "voice", "notifications", "signals"],
+  });
+  expect(scoped.isError).toBe(false);
+  expect(JSON.parse(scoped.text)).toEqual({
+    grants: ["sms", "voice", "notifications", "signals"],
+  });
+
+  // Each Phase 2 tool returns the same JSON as the matching CLI command (reusing idempotencyKey checks exact payload parity).
+  const cases: Array<[string, Record<string, unknown>, string[]]> = [
+    [
+      "notifications_list",
+      { deviceId: f.id, packageName: "com.example.chat", includeOngoing: true, limit: 10, idempotencyKey: "mcp-nl-1" },
+      ["notifications", "list", f.id, "--package-name", "com.example.chat", "--include-ongoing", "--limit", "10", "--idempotency-key", "mcp-nl-1"],
+    ],
+    [
+      "notifications_dismiss",
+      { deviceId: f.id, key: "0|com.example.chat|1|null|10001", idempotencyKey: "mcp-nd-1" },
+      ["notifications", "dismiss", f.id, "--key", "0|com.example.chat|1|null|10001", "--idempotency-key", "mcp-nd-1"],
+    ],
+    [
+      "notifications_action",
+      { deviceId: f.id, key: "0|com.example.chat|1|null|10001", actionIndex: 0, idempotencyKey: "mcp-na-btn" },
+      ["notifications", "action", f.id, "--key", "0|com.example.chat|1|null|10001", "--action-index", "0", "--idempotency-key", "mcp-na-btn"],
+    ],
+    [
+      "notifications_action",
+      { deviceId: f.id, key: "0|com.example.chat|1|null|10001", actionIndex: 1, replyText: "On it\nNow", idempotencyKey: "mcp-na-reply" },
+      ["notifications", "action", f.id, "--key", "0|com.example.chat|1|null|10001", "--action-index", "1", "--reply-text", "On it\nNow", "--idempotency-key", "mcp-na-reply"],
+    ],
+    [
+      "notifications_configure",
+      { deviceId: f.id, allowPackages: [], denyPackages: ["com.example.ads"], includeOngoing: false, maxTextLength: 300, idempotencyKey: "mcp-nc-1" },
+      ["notifications", "configure", f.id, "--allow-packages", "[]", "--deny-packages", "com.example.ads", "--no-include-ongoing", "--max-text-length", "300", "--idempotency-key", "mcp-nc-1"],
+    ],
+    [
+      "signals_status",
+      { deviceId: f.id, idempotencyKey: "mcp-ss-1" },
+      ["signals", "status", f.id, "--idempotency-key", "mcp-ss-1"],
+    ],
+    [
+      "signals_call_log",
+      { deviceId: f.id, since: 1760000000000, until: 1760086400000, afterId: 5, type: "missed", number: "+48123456789", limit: 25, order: "asc", idempotencyKey: "mcp-scl-1" },
+      ["signals", "call-log", f.id, "--since", "1760000000000", "--until", "1760086400000", "--after-id", "5", "--type", "missed", "--number", "+48123456789", "--limit", "25", "--order", "asc", "--idempotency-key", "mcp-scl-1"],
+    ],
+    [
+      "signals_sms_log",
+      { deviceId: f.id, since: 1760000000000, afterId: 7, box: "inbox", address: "+48123456789", limit: 20, order: "desc", maxBodyLength: 0, idempotencyKey: "mcp-ssl-1" },
+      ["signals", "sms-log", f.id, "--since", "1760000000000", "--after-id", "7", "--box", "inbox", "--address", "+48123456789", "--limit", "20", "--order", "desc", "--max-body-length", "0", "--idempotency-key", "mcp-ssl-1"],
+    ],
+  ];
+
+  for (const [toolName, args, cliArgs] of cases) {
+    const tool = await f.call(toolName, args);
+    expect(tool.isError).toBe(false);
+    expect(tool.text).toBe(await f.cli(cliArgs));
+    const { commandId, status } = JSON.parse(tool.text);
+    expect(status).toBe("pending");
+    expect((await f.call("command_result", { deviceId: f.id, commandId })).text).toBe(
+      await f.cli(["commands", "get", f.id, commandId]),
+    );
+  }
+
+  // Record mixed events and verify `device_events` filtering matches CLI output.
+  await f.gateway.control.event(f.id, {
+    id: crypto.randomUUID(),
+    type: "voice.call",
+    data: { callId: "c1", state: "ringing", mode: "raw" },
+  });
+  const posted = await f.gateway.control.event(f.id, {
+    id: crypto.randomUUID(),
+    type: "notifications.posted",
+    data: {
+      key: "0|com.example.chat|1|null|10001",
+      packageName: "com.example.chat",
+      id: 1,
+      postTime: 1760000000000,
+      ongoing: false,
+      clearable: true,
+    },
+  });
+  const signal = await f.gateway.control.event(f.id, {
+    id: crypto.randomUUID(),
+    type: "signals.status",
+    data: {
+      collectedAt: 1760000001000,
+      reason: "battery",
+      battery: { level: 50, charging: false },
+      network: { connected: true, transport: "cellular" },
+      sims: [],
+    },
+  });
+
+  const filteredNotif = await f.call("device_events", {
+    deviceId: f.id,
+    type: "notifications.posted",
+  });
+  expect(filteredNotif.isError).toBe(false);
+  expect(filteredNotif.text).toBe(
+    await f.cli(["devices", "events", f.id, "--type", "notifications.posted"]),
+  );
+  expect(JSON.parse(filteredNotif.text)).toEqual([posted]);
+
+  const filteredSig = await f.call("device_events", {
+    deviceId: f.id,
+    after: posted.sequence,
+    type: "signals.status",
+  });
+  expect(filteredSig.isError).toBe(false);
+  expect(filteredSig.text).toBe(
+    await f.cli([
+      "devices", "events", f.id,
+      "--after", String(posted.sequence),
+      "--type", "signals.status",
+    ]),
+  );
+  expect(JSON.parse(filteredSig.text)).toEqual([signal]);
+});
+
+test("notifications and signals schema and gateway errors come back as MCP tool errors", async () => {
+  const f = await setup();
+
+  // Missing grants surface as MCP tool errors.
+  const noNotif = await f.call("notifications_list", {
+    deviceId: f.id,
+    idempotencyKey: "e-1",
+  });
+  expect(noNotif).toEqual({
+    isError: true,
+    text: "HTTP 403: Device has no notifications grant",
+  });
+  const noSig = await f.call("signals_status", {
+    deviceId: f.id,
+    idempotencyKey: "e-2",
+  });
+  expect(noSig).toEqual({
+    isError: true,
+    text: "HTTP 403: Device has no signals grant",
+  });
+
+  // Gateway rule errors with grants enabled.
+  await f.gateway.control.grant(f.id, ["notifications", "signals"]);
+  const emptyCfg = await f.call("notifications_configure", {
+    deviceId: f.id,
+    idempotencyKey: "e-3",
+  });
+  expect(emptyCfg).toEqual({
+    isError: true,
+    text: "HTTP 400: notifications.configure requires at least one setting",
+  });
+  const badCallWindow = await f.call("signals_call_log", {
+    deviceId: f.id,
+    since: 5000,
+    until: 1000,
+    idempotencyKey: "e-4",
+  });
+  expect(badCallWindow).toEqual({
+    isError: true,
+    text: "HTTP 400: since must be <= until",
+  });
+  const badSmsWindow = await f.call("signals_sms_log", {
+    deviceId: f.id,
+    since: 5000,
+    until: 1000,
+    idempotencyKey: "e-5",
+  });
+  expect(badSmsWindow).toEqual({
+    isError: true,
+    text: "HTTP 400: since must be <= until",
+  });
+
+  // Schema validation errors (invalid enum, out-of-range int, strict unknown key, missing required key).
+  expect((await f.call("device_events", { deviceId: f.id, type: "bad.type" })).isError).toBe(true);
+  expect((await f.call("notifications_list", { deviceId: f.id, limit: 101, idempotencyKey: "e-6" })).isError).toBe(true);
+  expect((await f.call("notifications_dismiss", { deviceId: f.id, idempotencyKey: "e-7" })).isError).toBe(true);
+  const typo = await f.call("notifications_list", {
+    deviceId: f.id,
+    package_name: "com.example",
+    idempotencyKey: "e-8",
+  });
+  expect(typo.isError).toBe(true);
+  expect(typo.text).toContain("package_name");
+
+  // notifications_action errors: blank replyText (HTTP 400), out-of-range actionIndex (schema), unknown key.
+  const blankReply = await f.call("notifications_action", {
+    deviceId: f.id,
+    key: "0|com.example.chat|1",
+    actionIndex: 0,
+    replyText: "   ",
+    idempotencyKey: "e-9",
+  });
+  expect(blankReply).toEqual({ isError: true, text: "HTTP 400: Invalid replyText" });
+  expect((await f.call("notifications_action", {
+    deviceId: f.id,
+    key: "0|com.example.chat|1",
+    actionIndex: 20,
+    idempotencyKey: "e-10",
+  })).isError).toBe(true);
+});
+
+test("create_webhook accepts device control events and rejects unknown events", async () => {
+  const f = await setup();
+  const created = await f.call("create_webhook", {
+    deliveryUrl: "https://example.invalid/hook",
+    signingSecret: "0123456789abcdef",
+    events: [
+      "notifications.posted",
+      "notifications.removed",
+      "signals.status",
+      "voice.call",
+      "voice.health",
+    ],
+  });
+  expect(created.isError).toBe(false);
+  const parsed = JSON.parse(created.text);
+  expect(parsed.events).toEqual([
+    "notifications.posted",
+    "notifications.removed",
+    "signals.status",
+    "voice.call",
+    "voice.health",
+  ]);
+  expect(parsed.signingSecret).toBeUndefined();
+
+  const badEvent = await f.call("create_webhook", {
+    deliveryUrl: "https://example.invalid/hook",
+    signingSecret: "0123456789abcdef",
+    events: ["unknown.event"],
+  });
+  expect(badEvent.isError).toBe(true);
+});
+
+test("Firestore webhook store increments successfulDeliveryCount and deliveryFailureCount", async () => {
+  const writes: Array<{ id: string; patch: Record<string, unknown> }> = [];
+  const fakeFirestore = {
+    collection: () => ({
+      doc: (id: string) => ({
+        set: async (patch: Record<string, unknown>) => {
+          writes.push({ id, patch });
+        },
+      }),
+    }),
+  } as any;
+
+  const store = createWebhookStore(fakeFirestore);
+  await store.incrementSubscriptionDeliveryStats("sub-1", true);
+  await store.incrementSubscriptionDeliveryStats("sub-1", false);
+
+  expect(writes).toHaveLength(2);
+  expect(writes[0].patch.successfulDeliveryCount).toEqual(FieldValue.increment(1));
+  expect(writes[0].patch.deliveryFailureCount).toBeUndefined();
+  expect(writes[0].patch.deliveryAttemptCount).toEqual(FieldValue.increment(1));
+  expect(writes[0].patch.lastDeliverySuccessAt).toBeDefined();
+
+  expect(writes[1].patch.deliveryFailureCount).toEqual(FieldValue.increment(1));
+  expect(writes[1].patch.successfulDeliveryCount).toBeUndefined();
+  expect(writes[1].patch.deliveryAttemptCount).toEqual(FieldValue.increment(1));
+  expect(writes[1].patch.lastDeliveryFailureAt).toBeDefined();
 });

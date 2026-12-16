@@ -1,11 +1,12 @@
 # Use Android phones for SMS and VoIP
 
-The implementation covers roadmap Phases 0 and 1. **Outgoing SMS delivery is
-confirmed on the connected phone, and the recipient accepted prompt and echo
-quality on the latest short outgoing SIM/PBX call as "clear enough."** Incoming
-flows and long-duration stability remain unverified. Compilation, preflight and
-simulated protocol tests are not carrier or hardware certification.
-The current evidence is in [validation.md](validation.md).
+The implementation covers roadmap Phases 0–2: SMS/MMS, SIP and raw SIM voice,
+`notifications` mirroring and actions, `signals` status and call/SMS log sync,
+device-event webhooks, and `adb reboot` survival. All of these passed live
+acceptance on one single-SIM Android 14 phone (HyperOS); dual-active-SIM
+hardware and other Android/OEM images remain unverified. Compilation,
+preflight, and simulated protocol tests are not carrier or hardware
+certification. The current evidence is in [validation.md](validation.md).
 
 ## Device requirements
 
@@ -13,17 +14,20 @@ The current evidence is in [validation.md](validation.md).
 | --- | --- | --- |
 | SMS send/receive/status | Android 7+ (API 24), working SIM with SMS service, Google Play services/FCM, runtime SMS and phone-state permissions | Carrier restrictions, unavailable SIM, revoked permissions, vendor battery management |
 | MMS send/receive | As SMS, plus MMS service on the SIM, mobile data allowed for the carrier's MMS APN, `RECEIVE_MMS`, and a default SMS app that downloads MMS automatically | Mobile data off, carrier MMS size limit, default SMS app with auto-download disabled |
+| Notifications | Android 7+ (API 24), local Notification mirroring toggle, Android Notification Access granted in system settings, server `notifications` grant | Local toggle off, Notification Access revoked, missing `notifications` grant, `allowPackages`/`denyPackages` filtering, Android 14+ BAL on Activity-launching actions |
+| Signals & logs | Android 7+ (API 24), local Signals & logs toggle, server `signals` grant, plus `READ_PHONE_STATE`/`READ_PHONE_NUMBERS` (SIM/radio), `READ_CALL_LOG` (call log), `READ_SMS` (SMS log) as needed | Local toggle off, missing `signals` grant, denied log/phone permissions (missing log permissions fail only the corresponding log query) |
 | SIP or raw SIM audio | Android 11+ (API 30), all local voice consent steps below, usable telephony RX/TX or Android 13+ call-redirection implementation | Some vendor audio HALs expose routes but return silence or reject injection |
-| Shizuku privilege | Shizuku v13+ with working UserService startup, running as shell or root, SIMP explicitly authorized | Debugging disabled, Shizuku killed, incompatible vendor framework, or phone reboot; start Shizuku again after reboot |
-| Always-on operation | Gateway and background service enabled, network access to backend/PBX, vendor battery optimization exemption, continuous power | Force stop prevents wake delivery; Doze/OEM restrictions can interrupt sockets |
+| Shizuku privilege | Shizuku v13+ with working UserService startup, running as shell or root, SIMP explicitly authorized | Debugging disabled, Shizuku killed, incompatible vendor framework, or phone reboot; see [Reboot & unattended operation](#reboot--unattended-operation) |
+| Always-on operation | Gateway and background service enabled, network access to backend/PBX, vendor battery optimization exemption, continuous power | Force stop prevents broadcasts and wake delivery; PIN/BFU lock or Doze/OEM restrictions can block boot or sockets |
 | SIM selection | An active, enabled subscription; explicit one-based physical SIM slot or an unambiguous Android default | eSIM/carrier restrictions or ambiguous dual-SIM defaults |
 
-No model whitelist is used. SMS does not need Shizuku, root, or the default phone
+No model whitelist is used. SMS, notifications, and signals do not need Shizuku, root, or the default phone
 role. Voice uses a shell-attributed Shizuku UserService, tries Android 13+
 call-redirection audio, then direct telephony RX/TX routing. Later calls try the
 route that last started first, saving the failed attempt's startup time. It fails with a
 readiness/error message if the OS refuses. Ordinary microphone capture is not
-used as a substitute for call audio. Unrooted Android 10 and older are SMS-only.
+used as a substitute for call audio. Unrooted Android 10 and older cannot run
+voice (SMS, notifications, and signals require Android 7+).
 Devices without functioning Google Play services cannot complete the current
 FCM registration flow. Emulators are useful for UI/backend work, not SIM audio.
 
@@ -87,10 +91,13 @@ their own colors. Without `icon` or `splash` the app keeps its built-in icon.
 Firebase files at `app/google-services.json` and flavor-specific locations are
 gitignored. `googleServices` must point to a Firebase Android configuration with
 a client for the chosen package; debug appends `.dev` to the brand application ID.
-Use JDK 17, Android SDK 36, build-tools 36.0.0 and Bun.
+Use JDK 17, Android SDK 36, build-tools 36.0.0 and Bun. On macOS hosts with
+multiple JDKs installed (for example, Homebrew OpenJDK 27 alongside OpenJDK 17),
+set `JAVA_HOME=/opt/homebrew/opt/openjdk@17` for Gradle; `firebase-tools`'
+Firestore emulator separately requires JDK 21+.
 
 ```sh
-tools/make-apk.sh --brand simp --features sms,voice
+tools/make-apk.sh --brand simp --features sms,voice,notifications,signals
 adb install android/app/build/outputs/apk/dev/debug/app-dev-debug.apk
 ```
 
@@ -274,6 +281,121 @@ consumer/audio timeout ends the call. Browser clients need a trusted backend
 bridge because browser WebSocket APIs cannot supply these credential headers.
 The API does not encode Opus, implement WebRTC, or supply an AI agent itself.
 
+## Notifications, signals & webhooks
+
+Both Phase 2 providers are off by default and require explicit local consent on
+the phone plus the matching server scope grant; server grants never silently
+enable local toggles or Android permissions.
+
+1. **Notifications** ([spec](../spec/modules/notifications/README.md)): on
+   SIMP's main screen, tap **Set up** next to **Notification mirroring**, enable
+   the local switch, and grant Android **Notification Access** in system
+   settings. Grant `notifications` on the server
+   (`simp devices scopes "$DEVICE_ID" --scopes sms --scopes notifications`).
+2. **Signals & logs** ([spec](../spec/modules/signals/README.md)): tap **Set up**
+   next to **Signals & logs**, enable the local switch, and grant only the
+   runtime permissions you need (`READ_PHONE_STATE`/`READ_PHONE_NUMBERS` for
+   SIM/radio telemetry, `READ_CALL_LOG` for `signals.call_log`, `READ_SMS` for
+   `signals.sms_log`). Battery, network, and device status work without
+   dangerous permissions; missing log permissions fail only the corresponding
+   log command. Grant `signals` on the server
+   (`simp devices scopes "$DEVICE_ID" --scopes sms --scopes signals`).
+3. Confirm readiness in `GET /devices/{id}/capabilities`
+   (`simp devices capabilities`) and subscribe to push webhooks if needed:
+
+```sh
+simp signals status "$DEVICE_ID" --idempotency-key sig-001
+simp notifications list "$DEVICE_ID" --idempotency-key notif-001
+simp notifications configure "$DEVICE_ID" --deny-packages com.example.noisy --idempotency-key cfg-001
+simp webhooks create \
+  --delivery-url https://example.com/simp-hook \
+  --signing-secret "$HOOK_SECRET" \
+  --events notifications.posted --events notifications.removed --events signals.status
+```
+
+### Quirks & operational notes
+
+- **Shared 500-event ring buffer**: `GET /devices/{id}/events` retains at most
+  the latest 500 events per device across all five event types (`voice.call`,
+  `voice.health`, `notifications.posted`, `notifications.removed`,
+  `signals.status`), and adapters may compact older history sooner to stay
+  within `device_state` headroom (such as Firestore's 1 MiB document limit). On
+  noisy phones, subscribe via `POST /webhooks` — webhook fan-out enqueues on
+  ingest before ring eviction — and restrict mirrored apps with
+  `notifications.configure` (`allowPackages` / `denyPackages`).
+- **Webhook delivery loop**: Hosts must call `sender.startWebhookDelivery()` on
+  boot to deliver both SMS (`message.*`) and device-event webhooks
+  ([webhooks spec](../spec/webhooks.md)). The reference hosts
+  (`server/src/main.ts`, `sdk/js/example/server.ts`, and `simp-mcp` in host
+  mode) start this loop automatically.
+- **Android 14+ Background Activity Launch (BAL) on `notifications.action`**:
+  Inline replies (`RemoteInput`) and broadcast/service actions (such as "Mark as
+  read" or "Archive") execute reliably while SIMP is backgrounded. Button
+  actions whose `PendingIntent` launches a foreground `Activity` can be blocked
+  by Android 14+ BAL restrictions unless the target app opts in.
+
+## Reboot & unattended operation
+
+### In-app reboot hardening
+
+- **`BootCompletedReceiver`** (`android:exported="false"`) handles
+  `BOOT_COMPLETED`, `MY_PACKAGE_REPLACED` (app upgrades), and
+  `QUICKBOOT_POWERON`, restarting `StickyNotificationService` (or falling back
+  to `GatewayRuntime.connect()` if background foreground-service start is
+  blocked) whenever the gateway is enabled.
+- **`SimpNotificationListenerService.onListenerConnected()`** provides an early
+  boot bootstrap when Notification Access is enabled, starting
+  `GatewayRuntime` and `StickyNotificationService` as soon as Android binds the
+  listener after unlock (ahead of `BOOT_COMPLETED`).
+- **`GatewayRuntime` `ConnectivityManager.NetworkCallback`** resets backoff and
+  reconnects or pulls immediately when Wi-Fi or LTE comes up after boot.
+- **`DeviceBootSyncWorker`** runs via WorkManager (`NetworkType.CONNECTED`,
+  exponential backoff) to sync the refreshed FCM token and app version after
+  boot or app update once the network is available.
+- **`GatewayWatchdogWorker`** runs every 15 minutes as a WorkManager safety net
+  to revive an offline gateway after process kills; on Android 14+ it catches
+  `ForegroundServiceStartNotAllowedException` (`IllegalStateException` /
+  `SecurityException`) safely and falls back to `GatewayRuntime.connect()`.
+- **BFU-safe guards**: Boot receivers, workers, and the notification listener
+  check `SimpUtils.isUserUnlocked()` before touching credential-encrypted (`CE`)
+  `SharedPreferences` and do not set `directBootAware`, preventing CE-storage
+  crashes during Before First Unlock (BFU).
+
+### Required one-time OEM / Android 14 / HyperOS settings
+
+- **Screen Lock**: set to **None** or **Swipe** for unattended boots.
+  PIN/pattern/password-locked phones boot into BFU and withhold
+  `BOOT_COMPLETED`, CE `SharedPreferences`, `NotificationListenerService`, and
+  WorkManager until manually unlocked.
+- **OEM Background Autostart**: turn **Autostart** / **Background autostart**
+  **ON** for SIMP (required on HyperOS/MIUI and similar vendor ROMs).
+- **Battery & unused-app rules**: set Battery Saver to **No restrictions** and
+  disable **Pause app activity if unused**.
+- **Lock in Recents**: lock SIMP in the Recents switcher so memory cleaners do
+  not force-stop it. A force-stopped app receives zero broadcasts
+  (`BOOT_COMPLETED`, SMS) and zero FCM wakes until manually opened.
+
+### Voice + Shizuku across reboots (hard OS boundary)
+
+SMS, notifications, and signals recover automatically across reboots without
+Shizuku. On stock non-rooted Android 14, however, AOSP kills `shizuku_server`
+and resets `adb_wifi_enabled = 0` on reboot. Shizuku 13.6's Wi-Fi auto-start
+(`WRITE_SECURE_SETTINGS`) is best-effort (Wi-Fi-only and timing-sensitive) and
+is blocked on MediaTek devices by
+[upstream issue #1198](https://github.com/RikkaApps/Shizuku/issues/1198).
+
+The two 100% reliable ways to auto-start Voice after reboot are:
+
+1. **Rooted dedicated gateway phone** (Magisk / KernelSU): Shizuku starts
+   automatically offline on boot.
+2. **USB-tethered host watcher** (for non-rooted phones): run a host
+   `udev`/`systemd`/`launchd` watcher that runs `adb wait-for-device` after USB
+   reconnect and invokes the installed Shizuku version's documented start
+   command (`start.sh` on 13.5.4, `libshizuku.so` on 13.6+). SIMP's
+   `VoiceEngine` automatically detects Shizuku and restores `AudioBroker` + SIP
+   registration within ~25 seconds without restarting SIMP or re-granting
+   consent.
+
 ## Acceptance on each phone/vendor image
 
 | Check | Passing evidence |
@@ -283,13 +405,16 @@ The API does not encode Opus, implement WebRTC, or supply an AI agent itself.
 | MMS | One agreed test MMS with an image arrives intact and reports `sent`; an inbound MMS reaches the backend with its image and text |
 | Outgoing voice | PBX-to-SIM call has intelligible audio in both directions for at least 60 seconds; DTMF and hangup work |
 | Incoming voice | SIM-to-PBX call rings, answers only when the PBX answers, and has two-way audio |
-| Recovery | Repeat calls without stuck mute/audio; network interruption, Shizuku stop and gateway disable terminate owned calls and release resources |
+| Notifications | `notifications.list` mirrors active third-party notifications (excluding SIMP itself); `notifications.posted`/`removed` arrive via `/events` and webhooks; `dismiss`, `configure`, and non-BAL `action` behave as specified |
+| Signals & logs | `signals.status` returns real battery/network/SIM/device telemetry, live transitions emit `signals.status` events/webhooks, and `call_log`/`sms_log` paginate cleanly with `(since, afterId)` |
+| Webhooks & socketless wake | HMAC-signed webhook deliveries verify against `X-Anytech-Signature` with zero duplicate redeliveries; against an HTTP-only host, FCM `{simpWake:"1"}` wakes the idle phone and completes queued commands |
+| Reboot & recovery | `adb reboot` (with Screen Lock None/Swipe and OEM autostart) and `adb install -r` auto-reconnect `online: true` without opening SIMP; repeat calls do not stick mute/audio; network cut, Shizuku stop, and gateway disable clean up owned calls; restarting Shizuku restores Voice automatically |
 
-Also verify raw duplex audio if using that mode, screen-off behavior, a reboot
-followed by Shizuku restart, and dual-SIM routing if applicable. Record model,
-Android/build version, carrier, transport and audio method with each result.
-Do not use emergency numbers for testing. See [validation.md](validation.md)
-for the actual SMS attempts, hardware checks and remaining acceptance work.
+Also verify raw duplex audio if using that mode, screen-off behavior, and
+dual-SIM routing if applicable. Record model, Android/build version, carrier,
+transport and audio method with each result. Do not use emergency numbers for
+testing. See [validation.md](validation.md) for the actual SMS, voice, Phase 2,
+reboot, and hardware checks and remaining acceptance work.
 
 ## Troubleshooting
 
@@ -301,3 +426,8 @@ for the actual SMS attempts, hardware checks and remaining acceptance work.
 | Voice waiting for setup | Local enabled switch, default phone role, phone permissions, Shizuku running/authorized, server voice grant |
 | SIP registration fails | PBX hostname/certificate trust, TLS port, credentials, network and PBX contact/auth configuration |
 | Silent or one-way call | Actual vendor call routing, negotiated codec, SRTP, PBX RTP/NAT/firewall settings; route presence alone is insufficient |
+| Notifications missing or listener disconnected | Local Notification mirroring switch, Android Notification Access in system settings, server `notifications` grant, `allowPackages`/`denyPackages` filter, and SIMP's own-package exclusion |
+| `notifications.action` ignored in background | Android 14+ BAL can block `PendingIntent`s that launch a foreground `Activity`; prefer `RemoteInput` replies or broadcast/service actions |
+| Signals log queries fail or events missing | Local Signals & logs switch, server `signals` grant, and `READ_CALL_LOG`/`READ_SMS`/`READ_PHONE_STATE` permissions; if `/events` misses items on a noisy phone, subscribe via `/webhooks` (500-event ring buffer) and add `denyPackages` |
+| Webhooks never fire | Host calls `sender.startWebhookDelivery()` on boot, subscription `isActive: true`, exact event names match; inspect `GET /webhooks/notifications` (`simp webhooks notifications`) |
+| Offline after reboot | Screen Lock set to None/Swipe (not PIN/BFU), OEM Background Autostart ON, Battery Saver "No restrictions", and app not force-stopped; for Voice, restart Shizuku (or use root / USB host watcher) |

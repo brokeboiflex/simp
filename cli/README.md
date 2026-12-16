@@ -43,14 +43,14 @@ shell history or the process list.
 | Command | MCP tool | Route |
 | --- | --- | --- |
 | `health` | `get_health` | `GET /health` |
-| `enroll --scopes sms --scopes voice [--phone-url url]` | `create_enrollment` | `POST /enrollments` |
+| `enroll --scopes … [--phone-url url]` | `create_enrollment` | `POST /enrollments` |
 | `devices list` | `list_devices` | `GET /devices` |
 | `devices get <deviceId>` | `get_device` | `GET /devices/:id` |
 | `devices register --fcm-token …` | `register_device` | `POST /devices` |
 | `devices update <deviceId> [--no-enabled]` | `update_device` | `PATCH /devices/:id` |
 | `devices capabilities <deviceId>` | `device_capabilities` | `GET /devices/:id/capabilities` |
 | `devices scopes <deviceId> --scopes …` | `set_device_scopes` | `PATCH /devices/:id/capabilities` |
-| `devices events <deviceId> [--after n]` | `device_events` | `GET /devices/:id/events` |
+| `devices events <deviceId> [--after n] [--type …]` | `device_events` | `GET /devices/:id/events` |
 | `sms send <deviceId> --recipients … --message … [--attach file]` | `send_sms` | `POST /devices/:id/send-sms` |
 | `sms send-bulk <deviceId> --input file.json` | `send_bulk_sms` | `POST /devices/:id/send-bulk-sms` |
 | `sms receive <deviceId> --sender … --message … [--attach file]` | `receive_sms` | `POST /devices/:id/receive-sms` |
@@ -61,6 +61,8 @@ shell history or the process list.
 | `sms batch <deviceId> <batchId>` | `get_sms_batch` | `GET /devices/:id/sms-batch/:batchId` |
 | `sms media <deviceId> <mediaId> [--out file]` | `get_media` | `GET /devices/:id/media/:mediaId` |
 | `voice preflight\|configure\|dial\|answer\|hangup\|dtmf <deviceId> …` | `voice_<type>` | `POST /devices/:id/commands` |
+| `notifications list\|dismiss\|action\|configure <deviceId> …` | `notifications_<type>` | `POST /devices/:id/commands` |
+| `signals status\|call-log\|sms-log <deviceId> …` | `signals_status`, `signals_call_log`, `signals_sms_log` | `POST /devices/:id/commands` |
 | `commands get <deviceId> <commandId>` | `command_result` | `GET /devices/:id/commands/:commandId` |
 | `webhooks create\|list\|get\|update` | `create_webhook`, … | `/webhooks` |
 | `webhooks notifications [--event …]` | `list_notifications` | `GET /webhooks/notifications` |
@@ -91,12 +93,19 @@ attachments and 5 MiB; the phone also applies its carrier's limit. Each message'
 prints `path` instead of `data`. Files are read and written by the machine running
 `simp` or simp-mcp, so an MCP client can attach any file that process can read.
 
-The voice commands queue signed commands for the phone and print
-`{commandId, status}`. `--idempotency-key` is required: use a fresh key for
-each intended action and reuse it only to retry that same request. `voice dial`
-places a real SIM call. Read the outcome with `simp commands get` and call state
-with `simp devices events`. The command parameters, which can contain SIP
-credentials, are never printed.
+The `voice`, `notifications` and `signals` commands queue signed commands for
+the phone and print `{commandId, status}`. `--idempotency-key` is required: use
+a fresh key for each intended action and reuse it only to retry that same
+request. `voice dial` places a real SIM call. Read the outcome (including
+returned notification snapshots, device signals, and call/SMS logs) with
+`simp commands get`, and read retained device events (`voice.call`,
+`voice.health`, `notifications.posted`, `notifications.removed`,
+`signals.status`) with `simp devices events [--type …]` or subscribe to them
+with `simp webhooks create --events …` (alongside `message.*` SMS events).
+`notifications action` invokes an action button or inline reply (`--reply-text`)
+from a notification's `actions` list. The command parameters, which can contain
+SIP credentials, are never printed. Server grants (`sms`, `voice`,
+`notifications`, `signals`) require explicit Android local consent on the phone.
 
 Gateway rules the CLI relies on ([`../spec/`](../spec/)):
 
@@ -142,9 +151,17 @@ simp devices list | jq -r '.[].id'
 simp sms send "$DEVICE_ID" --recipients +48123456789 --message "Gateway test" --sim-number 1
 simp sms send "$DEVICE_ID" --recipients +48123456789 --subject "MMS test" --attach photo.jpg
 simp sms media "$DEVICE_ID" "$MEDIA_ID" --out received.jpg
-simp devices scopes "$DEVICE_ID" --scopes sms --scopes voice
+simp devices scopes "$DEVICE_ID" --scopes sms --scopes voice --scopes notifications --scopes signals
 simp voice configure "$DEVICE_ID" --idempotency-key sip-1 --input sip.json
 simp voice dial "$DEVICE_ID" --number +48123456789 --mode sip --sip-target 1000 --idempotency-key call-001
+simp notifications list "$DEVICE_ID" --limit 20 --idempotency-key notif-list-1
+simp notifications action "$DEVICE_ID" --key "$NOTIF_KEY" --action-index 0 --reply-text "On my way" --idempotency-key notif-act-1
+simp notifications configure "$DEVICE_ID" --deny-packages com.example.noisy --no-include-ongoing --idempotency-key notif-cfg-1
+simp signals status "$DEVICE_ID" --idempotency-key sig-status-1
+simp signals call-log "$DEVICE_ID" --type missed --limit 20 --idempotency-key call-log-1
+simp signals sms-log "$DEVICE_ID" --box inbox --max-body-length 500 --idempotency-key sms-log-1
+simp devices events "$DEVICE_ID" --after 0 --type notifications.posted
+simp webhooks create --delivery-url https://hooks.example/simp --events notifications.posted --events signals.status --input webhook-secret.json
 ```
 
 Replace the example numbers with a recipient who agreed to the test.

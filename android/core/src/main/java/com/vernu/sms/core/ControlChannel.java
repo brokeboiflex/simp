@@ -10,6 +10,13 @@ public final class ControlChannel {
     public static final long SOCKET_RETRY_MS = 60 * 60_000L;
     /** A successful HTTP control exchange keeps the phone online for this long. */
     public static final long HTTP_ONLINE_MS = 10 * 60_000L;
+    /** A live control socket loses its grants after this long without ready/heartbeat confirmation. */
+    public static final long SOCKET_GRANT_TIMEOUT_MS = 75_000L;
+
+    /** Maximum age of the last successful control confirmation before locally cached grants expire. */
+    public static long grantTimeoutMs(boolean socketless) {
+        return socketless ? HTTP_ONLINE_MS : SOCKET_GRANT_TIMEOUT_MS;
+    }
 
     /**
      * Whether the HTTP answer to the socket upgrade means the host serves no socket. Not reaching the host,
@@ -26,5 +33,11 @@ public final class ControlChannel {
     public static boolean online(boolean socketOpen, long lastHttpSuccess, long lastHttpFailure, long now) {
         if (socketOpen) return true;
         return lastHttpSuccess > 0 && lastHttpSuccess >= lastHttpFailure && now - lastHttpSuccess <= HTTP_ONLINE_MS;
+    }
+
+    /** Exponential WebSocket reconnect delay in seconds: 1, 2, 4, 8, 16, capped at 30. */
+    public static long reconnectDelaySeconds(int failures) {
+        int clamped = Math.max(0, Math.min(5, failures));
+        return Math.min(30L, 1L << clamped);
     }
 }

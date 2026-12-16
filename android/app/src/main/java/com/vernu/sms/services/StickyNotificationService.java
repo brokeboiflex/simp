@@ -1,79 +1,112 @@
 package com.vernu.sms.services;
 
-import android.app.*;
-import android.content.BroadcastReceiver;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
-import android.content.IntentFilter;
 import android.os.IBinder;
-import android.provider.Telephony;
 import android.util.Log;
-import android.widget.Toast;
 
 import androidx.core.app.NotificationCompat;
 
+import com.vernu.sms.AppConstants;
 import com.vernu.sms.R;
+import com.vernu.sms.SimpUtils;
 import com.vernu.sms.activities.MainActivity;
 import com.vernu.sms.core.GatewayRuntime;
-import com.vernu.sms.AppConstants;
 import com.vernu.sms.helpers.SharedPreferenceHelper;
+import com.vernu.sms.workers.GatewayWatchdogWorker;
 
 public class StickyNotificationService extends Service {
 
     private static final String TAG = "StickyNotificationService";
+    private static final int NOTIFICATION_ID = 1;
 
     @Override
     public IBinder onBind(Intent intent) {
-        Log.i(TAG, "Service onBind " + intent.getAction());
+        Log.i(TAG, "Service onBind " + (intent == null ? null : intent.getAction()));
         return null;
     }
 
     @Override
     public void onCreate() {
         super.onCreate();
-        GatewayRuntime.get(this).connect();
+        startForeground(NOTIFICATION_ID, createNotification());
         Log.i(TAG, "Service Started");
 
-        // Only show notification if enabled in preferences
-        boolean stickyNotificationEnabled = SharedPreferenceHelper.getSharedPreferenceBoolean(
-                getApplicationContext(),
-                AppConstants.SHARED_PREFS_STICKY_NOTIFICATION_ENABLED_KEY,
-                true
-        );
-
-        if (stickyNotificationEnabled) {
-            Notification notification = createNotification();
-            startForeground(1, notification);
-            Log.i(TAG, "Started foreground service with sticky notification");
-        } else {
-            Log.i(TAG, "Sticky notification disabled by user preference");
+        if (!shouldRun()) {
+            Log.i(TAG, "Gateway or sticky notification disabled; stopping service");
+            stopSelf();
+            return;
         }
+        GatewayRuntime.get(this).connect();
     }
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         Log.i(TAG, "Received start id " + startId + ": " + intent);
+        startForeground(NOTIFICATION_ID, createNotification());
+        if (!shouldRun()) {
+            Log.i(TAG, "Gateway or sticky notification disabled; stopping service");
+            stopSelf(startId);
+            return START_NOT_STICKY;
+        }
+        GatewayRuntime.get(this).connect();
+        GatewayWatchdogWorker.schedule(this);
         return START_STICKY;
+    }
+
+    static boolean shouldStopRuntimeOnDestroy(boolean userUnlocked, boolean gatewayEnabled) {
+        return userUnlocked && !gatewayEnabled;
     }
 
     @Override
     public void onDestroy() {
-        GatewayRuntime.get(this).stop();
+        boolean userUnlocked = SimpUtils.isUserUnlocked(this);
+        boolean gatewayEnabled = userUnlocked && SharedPreferenceHelper.getSharedPreferenceBoolean(
+                getApplicationContext(),
+                AppConstants.SHARED_PREFS_GATEWAY_ENABLED_KEY,
+                false
+        );
+        if (shouldStopRuntimeOnDestroy(userUnlocked, gatewayEnabled)) {
+            GatewayRuntime.get(this).stop();
+        }
         super.onDestroy();
 
         Log.i(TAG, "StickyNotificationService destroyed");
+    }
+
+    private boolean shouldRun() {
+        if (!SimpUtils.isUserUnlocked(this)) {
+            return false;
+        }
+        boolean gatewayEnabled = SharedPreferenceHelper.getSharedPreferenceBoolean(
+                getApplicationContext(),
+                AppConstants.SHARED_PREFS_GATEWAY_ENABLED_KEY,
+                false
+        );
+        boolean stickyNotificationEnabled = SharedPreferenceHelper.getSharedPreferenceBoolean(
+                getApplicationContext(),
+                AppConstants.SHARED_PREFS_STICKY_NOTIFICATION_ENABLED_KEY,
+                true
+        );
+        return gatewayEnabled && stickyNotificationEnabled;
     }
 
     private Notification createNotification() {
         String notificationChannelId = "stickyNotificationChannel";
 
         NotificationManager notificationManager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        NotificationChannel channel = null;
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-            channel = new NotificationChannel(notificationChannelId, notificationChannelId, NotificationManager.IMPORTANCE_HIGH);
-            channel.enableVibration(false);
-            channel.setShowBadge(false);
-            notificationManager.createNotificationChannel(channel);
+            if (notificationManager != null) {
+                NotificationChannel channel = new NotificationChannel(notificationChannelId, notificationChannelId, NotificationManager.IMPORTANCE_HIGH);
+                channel.enableVibration(false);
+                channel.setShowBadge(false);
+                notificationManager.createNotificationChannel(channel);
+            }
 
             Intent notificationIntent = new Intent(this, MainActivity.class);
             PendingIntent pendingIntent = PendingIntent.getActivity(this, 0, notificationIntent, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
@@ -93,6 +126,5 @@ public class StickyNotificationService extends Service {
                     .setSmallIcon(R.mipmap.ic_launcher)
                     .build();
         }
-
     }
 }

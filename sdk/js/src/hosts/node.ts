@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
-import { MAX_REQUEST_BODY_BYTES, type Gateway } from "../gateway/index.js";
+import { MAX_REQUEST_BODY_BYTES, MAX_WS_PAYLOAD_BYTES, type Gateway } from "../gateway/index.js";
 
 /** The parts of a `ws` WebSocketServer and WebSocket the gateway uses, typed structurally so the SDK needs no `ws` dependency. */
 export interface NodeWebSocket {
@@ -60,7 +60,8 @@ export function nodeListener(gateway: Gateway, options: NodeListenerOptions = {}
 }
 
 /**
- * Node `upgrade` handler for a gateway over a `ws` server created with `noServer: true`.
+ * Node `upgrade` handler for a gateway over a `ws` server created with
+ * `{ noServer: true, maxPayload: MAX_WS_PAYLOAD_BYTES }`.
  * Returns false for requests that are not SIMP sockets so the host can route them elsewhere.
  * The upgrade completes synchronously and the socket authorizes after opening, closing with 1008 on rejection.
  */
@@ -71,6 +72,13 @@ export function nodeUpgrade(gateway: Gateway, server: NodeWebSocketServer) {
     server.handleUpgrade(req, socket, head, ws => {
       session.open({ send: data => ws.send(data), close: (code, reason) => ws.close(code, reason), bufferedAmount: () => ws.bufferedAmount });
       ws.on("message", (data: Buffer | ArrayBuffer | Buffer[], isBinary: boolean) => {
+        const byteLength = Array.isArray(data)
+          ? data.reduce((sum, chunk) => sum + chunk.byteLength, 0)
+          : data.byteLength;
+        if (byteLength > MAX_WS_PAYLOAD_BYTES) {
+          ws.close(1009, "Message too big");
+          return;
+        }
         const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as ArrayBuffer);
         session.message(isBinary ? new Uint8Array(bytes) : bytes.toString("utf8"));
       });

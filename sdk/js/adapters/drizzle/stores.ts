@@ -407,6 +407,7 @@ export function createWebhookStore(db: DrizzleDb): WebhookStore {
       const now = new Date();
       const patch: Record<string, unknown> = {
         deliveryAttemptCount: sql`${webhookSubscriptionsTable.deliveryAttemptCount} + 1`,
+        lastDeliveryAttemptAt: now,
         updatedAt: now,
       };
       if (ok) {
@@ -484,6 +485,7 @@ export function createWebhookStore(db: DrizzleDb): WebhookStore {
           and(
             isNotNull(webhookNotificationsTable.nextDeliveryAttemptAt),
             lte(webhookNotificationsTable.nextDeliveryAttemptAt, new Date()),
+            sql`${webhookNotificationsTable.deliveredAt} IS NULL`,
             sql`${webhookNotificationsTable.deliveryAttemptAbortedAt} IS NULL`,
             inArray(
               webhookNotificationsTable.webhookSubscriptionId,

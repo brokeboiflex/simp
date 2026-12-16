@@ -4,6 +4,8 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
+import android.net.ConnectivityManager;
+import android.net.Network;
 import android.widget.LinearLayout;
 import android.util.Log;
 import com.google.gson.*;
@@ -27,38 +29,74 @@ public final class GatewayRuntime {
     private final OkHttpClient http = new OkHttpClient.Builder().pingInterval(25, TimeUnit.SECONDS).build();
     private final SharedPreferences journal;
     private volatile WebSocket socket;
+    private WebSocket pendingSocket;
+    private long socketAttempt;
+    private boolean socketReady = false;
     private long lastControlOk;
     /** HTTP pulls feed the online state; a socketless host is pulled on a timer (spec/core/transport.md, "Hosts without a socket"). */
     private volatile long lastPullOk, lastPullFailed;
     private boolean socketless;
+    private boolean httpEventBackoff = false;
     private long socketRetryAt, nextPullAt;
     private ScheduledFuture<?> retry;
     private boolean stopped = true, connecting = false;
+    private boolean networkCallbackRegistered = false;
     private int failures;
+    private final ConnectivityManager.NetworkCallback networkCallback = new ConnectivityManager.NetworkCallback() {
+        @Override public void onAvailable(Network network) {
+            work.execute(() -> {
+                if (stopped || !enabled()) return;
+                failures = 0;
+                httpEventBackoff = false;
+                nextPullAt = 0L;
+                if (retry != null) { retry.cancel(false); retry = null; }
+                if (socket == null && !connecting) connectNow();
+            });
+        }
+    };
     private String identity = "";
-    private Set<String> grants = new HashSet<>();
+    private volatile Set<String> grants = Collections.emptySet();
     private final Set<String> started = new HashSet<>();
     private final Map<String, Runnable> eventCallbacks = new HashMap<>();
+    static String providerClassName(String feature) {
+        switch (feature) {
+            case "sms": return "com.vernu.sms.providers.sms.SmsProvider";
+            case "voice": return "com.vernu.sms.providers.voice.VoiceProvider";
+            case "notifications": return "com.vernu.sms.providers.notifications.NotificationsProvider";
+            case "signals": return "com.vernu.sms.providers.signals.SignalsProvider";
+            default: throw new IllegalStateException("Unknown provider " + feature);
+        }
+    }
     private GatewayRuntime(Context context) {
         this.context = context;
         journal = context.getSharedPreferences("simp_journal", Context.MODE_PRIVATE);
-        for (String feature : BuildConfig.PROVIDERS.split(",")) {
+        for (String raw : BuildConfig.PROVIDERS.split(",")) {
+            String feature = raw.trim();
+            if (feature.isEmpty()) continue;
+            String cls = providerClassName(feature);
             try {
-                String cls = feature.equals("sms") ? "com.vernu.sms.providers.sms.SmsProvider" : "com.vernu.sms.providers.voice.VoiceProvider";
                 CapabilityProvider provider = (CapabilityProvider) Class.forName(cls).getDeclaredConstructor().newInstance();
                 providers.put(provider.name(), provider);
             } catch (Exception e) { throw new IllegalStateException("Missing compiled provider " + feature, e); }
         }
         work.scheduleAtFixedRate(() -> {
             if (stopped) return;
-            if (System.currentTimeMillis() - lastControlOk > 75000 && !grants.isEmpty()) {
-                grants.clear(); for (CapabilityProvider p : providers.values()) p.grantsChanged(false);
+            boolean controlTimedOut = System.currentTimeMillis() - lastControlOk > ControlChannel.grantTimeoutMs(socketless);
+            if (controlTimedOut) {
+                socketReady = false;
+                if (!grants.isEmpty()) {
+                    grants = Collections.emptySet();
+                    for (CapabilityProvider p : providers.values()) p.grantsChanged(false);
+                }
             }
             if (socket == null) {
                 if (socketless && System.currentTimeMillis() >= Math.min(nextPullAt, socketRetryAt)) connectNow();
                 return;
             }
-            try { send(hello("heartbeat")); replay(); } catch (Exception e) { Log.w("SIMP", "Heartbeat failed"); }
+            try {
+                send(hello("heartbeat"));
+                if (!controlTimedOut && socketReady) replay();
+            } catch (Exception e) { Log.w("SIMP", "Heartbeat failed"); }
         }, 25, 25, TimeUnit.SECONDS);
     }
     public Context context() { return context; }
@@ -66,6 +104,7 @@ public final class GatewayRuntime {
     public boolean hasControlConnection() { return socket != null; }
     /** Whether the phone shows itself online: an open socket or a recent successful HTTP pull. */
     public boolean isOnline() { return ControlChannel.online(socket != null, lastPullOk, lastPullFailed, System.currentTimeMillis()); }
+    public boolean hasGrant(String scope) { return scope != null && grants.contains(scope); }
     public String deviceId() { return pref(AppConstants.SHARED_PREFS_DEVICE_ID_KEY); }
     public String apiKey() { return pref(AppConstants.SHARED_PREFS_API_KEY_KEY); }
     private String pref(String key) { return SharedPreferenceHelper.getSharedPreferenceString(context, key, ""); }
@@ -76,7 +115,32 @@ public final class GatewayRuntime {
         if (!base.startsWith("https://") && (context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0) throw new SecurityException("HTTPS is required");
         return base + path;
     }
-    public void connect() { work.execute(() -> { stopped = false; connectNow(); }); }
+    public void connect() { work.execute(() -> { stopped = false; registerNetworkCallback(); connectNow(); }); }
+    private void registerNetworkCallback() {
+        if (networkCallbackRegistered) return;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) return;
+            cm.registerDefaultNetworkCallback(networkCallback);
+            networkCallbackRegistered = true;
+        } catch (SecurityException e) {
+            Log.w("SIMP", "Network callback permission unavailable");
+        } catch (RuntimeException e) {
+            Log.w("SIMP", "Network callback registration unavailable: " + e.getClass().getSimpleName());
+        }
+    }
+    private void unregisterNetworkCallback() {
+        if (!networkCallbackRegistered) return;
+        networkCallbackRegistered = false;
+        try {
+            ConnectivityManager cm = (ConnectivityManager) context.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm != null) cm.unregisterNetworkCallback(networkCallback);
+        } catch (SecurityException e) {
+            Log.w("SIMP", "Network callback unregister skipped");
+        } catch (RuntimeException e) {
+            Log.w("SIMP", "Network callback unregister failed: " + e.getClass().getSimpleName());
+        }
+    }
     private void startProviders() {
         for (CapabilityProvider p : providers.values()) if (started.add(p.name())) p.start(context, this);
     }
@@ -84,54 +148,59 @@ public final class GatewayRuntime {
         if (stopped || !enabled() || deviceId().isEmpty() || apiKey().isEmpty()) return;
         String nextIdentity = ApiManager.resolveBaseUrl(context) + "|" + deviceId() + "|" + apiKey();
         if (!identity.equals(nextIdentity)) {
-            if (socket != null) socket.cancel(); socket = null; connecting = false;
-            grants.clear(); identity = nextIdentity; resetChannel();
+            socketAttempt++;
+            if (pendingSocket != null) { pendingSocket.cancel(); pendingSocket = null; }
+            if (socket != null) socket.cancel();
+            socket = null; socketReady = false; connecting = false;
+            grants = Collections.emptySet(); eventCallbacks.clear();
+            identity = nextIdentity; resetChannel();
             for (CapabilityProvider p : providers.values()) p.grantsChanged(false);
         }
         if (socket != null || connecting) return;
         startProviders();
         if (socketless && System.currentTimeMillis() < socketRetryAt) { pullPending(); return; }
+        final long attemptId = ++socketAttempt;
         connecting = true;
         try {
             Request request = new Request.Builder().url(endpoint("devices/" + deviceId() + "/socket")).header("x-api-key", apiKey()).build();
-            http.newWebSocket(request, new WebSocketListener() {
+            pendingSocket = http.newWebSocket(request, new WebSocketListener() {
                 @Override public void onOpen(WebSocket ws, Response response) { work.execute(() -> {
-                    if (stopped || !nextIdentity.equals(identity)) { ws.close(1000, "Stopped"); return; }
-                    socket = ws; connecting = false; failures = 0; socketless = false;
+                    if (stopped || attemptId != socketAttempt || !nextIdentity.equals(identity)) { ws.close(1000, "Stopped"); return; }
+                    pendingSocket = null;
+                    socket = ws; socketReady = false; connecting = false; failures = 0; socketless = false; httpEventBackoff = false;
                     send(hello("hello"));
                 }); }
                 @Override public void onMessage(WebSocket ws, String text) { work.execute(() -> {
-                    if (socket != ws) return;
+                    if (attemptId != socketAttempt || socket != ws) return;
                     try { receive(JsonParser.parseString(text).getAsJsonObject()); }
                     catch (Exception e) { Log.w("SIMP", "Rejected command or invalid frame: " + e.getClass().getSimpleName()); }
                 }); }
-                @Override public void onClosed(WebSocket ws, int code, String reason) { lost(ws); }
+                @Override public void onClosed(WebSocket ws, int code, String reason) { lost(ws, attemptId, nextIdentity); }
                 @Override public void onClosing(WebSocket ws, int code, String reason) { ws.close(code, reason); }
                 @Override public void onFailure(WebSocket ws, Throwable t, Response response) {
-                    if (response != null && ControlChannel.refusesSocket(response.code())) refused(ws, nextIdentity); else lost(ws);
+                    if (response != null && ControlChannel.refusesSocket(response.code())) refused(ws, attemptId, nextIdentity); else lost(ws, attemptId, nextIdentity);
                 }
             });
-        } catch (Exception e) { connecting = false; scheduleReconnect(); }
+        } catch (Exception e) { pendingSocket = null; connecting = false; scheduleReconnect(); }
     }
-    private void lost(WebSocket ws) { work.execute(() -> {
-        if (socket != null && socket != ws) return;
-        socket = null; connecting = false;
-        if (!stopped) pullPending();
+    private void lost(WebSocket ws, long attemptId, String attempt) { work.execute(() -> {
+        if (attemptId != socketAttempt || (socket != null && socket != ws) || stopped || !attempt.equals(identity)) return;
+        pendingSocket = null; socket = null; socketReady = false; connecting = false;
+        pullPending();
         scheduleReconnect();
     }); }
     /** The host answered the upgrade with a client error, so it serves no socket: pull over HTTP and retry the socket rarely. */
-    private void refused(WebSocket ws, String attempt) { work.execute(() -> {
-        if (socket != null && socket != ws) return;
-        socket = null; connecting = false;
-        if (stopped || !attempt.equals(identity)) return;
+    private void refused(WebSocket ws, long attemptId, String attempt) { work.execute(() -> {
+        if (attemptId != socketAttempt || (socket != null && socket != ws) || stopped || !attempt.equals(identity)) return;
+        pendingSocket = null; socket = null; socketReady = false; connecting = false;
         socketless = true; failures = 0;
         socketRetryAt = System.currentTimeMillis() + ControlChannel.SOCKET_RETRY_MS;
         pullPending();
     }); }
-    private void resetChannel() { socketless = false; socketRetryAt = 0; nextPullAt = 0; lastPullOk = 0; lastPullFailed = 0; }
+    private void resetChannel() { socketless = false; httpEventBackoff = false; socketRetryAt = 0; nextPullAt = 0; lastPullOk = 0; lastPullFailed = 0; }
     private void scheduleReconnect() {
         if (stopped || (retry != null && !retry.isDone())) return;
-        long delay = Math.min(30, 1L << Math.min(5, failures++));
+        long delay = ControlChannel.reconnectDelaySeconds(failures++);
         retry = work.schedule(() -> { retry = null; connectNow(); }, delay, TimeUnit.SECONDS);
     }
     /** FCM wake and reconnect failures use the same durable HTTP queue. */
@@ -143,18 +212,28 @@ public final class GatewayRuntime {
             Request capabilities = new Request.Builder().url(endpoint("devices/" + deviceId() + "/capabilities")).header("x-api-key", apiKey()).build();
             try (Response response = http.newCall(capabilities).execute()) {
                 if (!response.isSuccessful() || response.body() == null) { lastPullFailed = System.currentTimeMillis(); return; }
-                JsonObject data = JsonParser.parseString(response.body().string()).getAsJsonObject().getAsJsonObject("data");
+                JsonElement root = JsonParser.parseString(response.body().string());
+                JsonElement dataEl = root.isJsonObject() ? root.getAsJsonObject().get("data") : null;
+                JsonElement grantsEl = dataEl != null && dataEl.isJsonObject() ? dataEl.getAsJsonObject().get("grants") : null;
+                if (grantsEl == null || !grantsEl.isJsonArray()) { lastPullFailed = System.currentTimeMillis(); return; }
                 lastControlOk = System.currentTimeMillis();
-                applyGrants(data.getAsJsonArray("grants"));
+                applyGrants(grantsEl.getAsJsonArray());
             }
             Request request = new Request.Builder().url(endpoint("devices/" + deviceId() + "/commands")).header("x-api-key", apiKey()).build();
             JsonArray commands;
             try (Response response = http.newCall(request).execute()) {
                 if (!response.isSuccessful() || response.body() == null) { lastPullFailed = System.currentTimeMillis(); return; }
-                commands = JsonParser.parseString(response.body().string()).getAsJsonObject().getAsJsonArray("data");
+                JsonElement root = JsonParser.parseString(response.body().string());
+                JsonElement dataEl = root.isJsonObject() ? root.getAsJsonObject().get("data") : null;
+                if (dataEl == null || !dataEl.isJsonArray()) { lastPullFailed = System.currentTimeMillis(); return; }
+                commands = dataEl.getAsJsonArray();
             }
-            pulled = true; lastPullOk = System.currentTimeMillis();
-            for (JsonElement delivery : commands) receive(delivery.getAsJsonObject());
+            pulled = true; lastPullOk = System.currentTimeMillis(); httpEventBackoff = false;
+            for (JsonElement delivery : commands) {
+                try {
+                    if (delivery != null && delivery.isJsonObject()) receive(delivery.getAsJsonObject());
+                } catch (Exception e) { Log.w("SIMP", "Rejected command or invalid frame: " + e.getClass().getSimpleName()); }
+            }
             replay();
         } catch (Exception e) {
             if (!pulled) lastPullFailed = System.currentTimeMillis();
@@ -168,19 +247,53 @@ public final class GatewayRuntime {
         frame.add("capabilities", caps); frame.add("health", health); return frame;
     }
     public void event(String type, JsonObject data) { event(type, data, null); }
-    public void event(String type, JsonObject data, Runnable acknowledged) { work.execute(() -> {
-        JsonObject frame = new JsonObject(); frame.addProperty("kind", "event"); frame.addProperty("id", UUID.randomUUID().toString());
-        frame.addProperty("type", type); frame.add("data", data.deepCopy());
-        long order = journal.getLong("eventOrder", 0) + 1;
-        frame.addProperty("order", order);
-        String key = prefix() + "event:" + frame.get("id").getAsString();
-        if (acknowledged != null) eventCallbacks.put(frame.get("id").getAsString(), acknowledged);
-        if (journal.edit().putLong("eventOrder", order).putString(key, frame.toString()).commit()) send(frame);
-    }); }
+    public void event(String type, JsonObject data, Runnable acknowledged) {
+        if (type == null || data == null) return;
+        JsonObject copy = data.deepCopy();
+        work.execute(() -> {
+            if (stopped || !enabled() || deviceId().isEmpty() || apiKey().isEmpty()) return;
+            String scope = EventJournal.eventScope(type);
+            if (scope == null || !grants.contains(scope)) return;
+            String id = UUID.randomUUID().toString();
+            JsonObject frame = new JsonObject(); frame.addProperty("kind", "event"); frame.addProperty("id", id);
+            frame.addProperty("type", type); frame.add("data", copy);
+            if (!EventJournal.isValidEvent(frame)) {
+                Log.w("SIMP", "Rejected invalid or oversized event: " + type);
+                return;
+            }
+            long order = journal.getLong("eventOrder", 0) + 1;
+            frame.addProperty("order", order);
+            String prefix = prefix();
+            String key = prefix + EventJournal.EVENT_SEGMENT + id;
+            List<String> evicted = EventJournal.overflowEventKeys(journal.getAll(), prefix, EventJournal.MAX_QUEUED_EVENTS - 1);
+            SharedPreferences.Editor edit = journal.edit().putLong("eventOrder", order).putString(key, frame.toString());
+            for (String oldKey : evicted) edit.remove(oldKey);
+            if (!edit.commit()) return;
+            for (String oldKey : evicted) {
+                String oldId = EventJournal.eventIdFromKey(oldKey, prefix);
+                if (oldId != null) eventCallbacks.remove(oldId);
+            }
+            if (acknowledged != null) eventCallbacks.put(id, acknowledged);
+            if (socket != null) {
+                if (socketReady) sendEvent(frame, key, false);
+            } else if (socketless && !httpEventBackoff) {
+                if (sendEvent(frame, key, true) == EventJournal.SendOutcome.FAILED_TRANSIENT) httpEventBackoff = true;
+            }
+        });
+    }
     private String prefix() { return "device:" + deviceId() + ":"; }
+    private void dropJournalEvent(String journalKey, String prefix) {
+        if (journalKey == null) return;
+        journal.edit().remove(journalKey).commit();
+        String eventId = EventJournal.eventIdFromKey(journalKey, prefix);
+        if (eventId == null) eventId = EventJournal.eventIdFromKey(journalKey);
+        if (eventId != null) eventCallbacks.remove(eventId);
+    }
     private void send(JsonObject frame) {
-        if (socket != null && socket.send(frame.toString())) return;
-        if (!"result".equals(frame.get("kind").getAsString())) return;
+        String kind = frame.has("kind") && frame.get("kind").isJsonPrimitive() ? frame.get("kind").getAsString() : "";
+        WebSocket ws = socket;
+        if (ws != null && ws.send(frame.toString())) return;
+        if (!"result".equals(kind) || deviceId().isEmpty() || apiKey().isEmpty()) return;
         try {
             Request request = new Request.Builder().url(endpoint("devices/" + deviceId() + "/results")).header("x-api-key", apiKey())
                 .post(RequestBody.create(frame.toString(), MediaType.get("application/json"))).build();
@@ -191,50 +304,178 @@ public final class GatewayRuntime {
             }
         } catch (Exception e) { Log.w("SIMP", "Result retained for retry"); }
     }
+    private EventJournal.SendOutcome sendEvent(JsonObject frame, String journalKey, boolean allowHttpFallback) {
+        WebSocket ws = socket;
+        if (ws != null) {
+            if (!socketReady) return EventJournal.SendOutcome.FAILED_TRANSIENT;
+            return ws.send(EventJournal.wsEventFrame(frame).toString())
+                    ? EventJournal.SendOutcome.DELIVERED
+                    : EventJournal.SendOutcome.FAILED_TRANSIENT;
+        }
+        if (!allowHttpFallback || stopped || !enabled() || deviceId().isEmpty() || apiKey().isEmpty()) {
+            return EventJournal.SendOutcome.FAILED_TRANSIENT;
+        }
+        JsonObject body = EventJournal.httpEventBody(frame);
+        try {
+            Request request = new Request.Builder().url(endpoint("devices/" + deviceId() + "/events")).header("x-api-key", apiKey())
+                .post(RequestBody.create(body.toString(), MediaType.get("application/json"))).build();
+            try (Response response = http.newCall(request).execute()) {
+                EventJournal.SendOutcome outcome = EventJournal.classifyHttpEventStatus(response.code());
+                if (outcome == EventJournal.SendOutcome.DELIVERED) {
+                    if (journalKey != null && journal.contains(journalKey)) journal.edit().remove(journalKey).commit();
+                    JsonObject ack = new JsonObject(); ack.addProperty("kind", "event.ack"); ack.add("id", body.get("id")); receive(ack);
+                } else if (outcome == EventJournal.SendOutcome.DROPPED_INVALID) {
+                    dropJournalEvent(journalKey, prefix());
+                    Log.w("SIMP", "Dropped invalid event (HTTP 400)");
+                }
+                return outcome;
+            }
+        } catch (Exception e) {
+            Log.w("SIMP", "Event retained for retry");
+            return EventJournal.SendOutcome.FAILED_TRANSIENT;
+        }
+    }
     private void replay() {
         long now = System.currentTimeMillis();
+        String prefix = prefix();
+        String eventPrefix = prefix + EventJournal.EVENT_SEGMENT;
+        String commandPrefix = prefix + "command:";
         List<Map.Entry<String, ?>> entries = new ArrayList<>(journal.getAll().entrySet());
-        entries.sort(java.util.Comparator.comparingLong(entry -> {
-            if (!(entry.getValue() instanceof String) || !entry.getKey().contains(":event:")) return 0;
-            JsonObject item = JsonParser.parseString((String) entry.getValue()).getAsJsonObject();
-            return item.has("order") ? item.get("order").getAsLong() : 0;
-        }));
+        entries.sort(java.util.Comparator
+                .comparingInt((Map.Entry<String, ?> entry) -> entry.getKey().startsWith(eventPrefix) ? 1 : 0)
+                .thenComparingLong(entry -> entry.getKey().startsWith(eventPrefix) ? EventJournal.eventOrder(entry.getValue()) : 0L)
+                .thenComparing(Map.Entry::getKey));
+        boolean stopEventReplay = false;
         for (Map.Entry<String, ?> entry : entries) {
-            if (!entry.getKey().startsWith(prefix()) || !(entry.getValue() instanceof String)) continue;
-            JsonObject record = JsonParser.parseString((String) entry.getValue()).getAsJsonObject();
-            if (entry.getKey().contains(":event:")) { send(record); continue; }
-            if (record.has("ack") && record.get("expiresAt").getAsLong() < now) { journal.edit().remove(entry.getKey()).commit(); continue; }
-            if (!record.has("frame")) {
-                JsonObject result = result(record.get("id").getAsString(), "indeterminate", "App restarted during execution; command was not repeated", null);
-                record.add("frame", result); journal.edit().putString(entry.getKey(), record.toString()).commit();
+            String key = entry.getKey();
+            if (!key.startsWith(prefix)) continue;
+            if (key.startsWith(eventPrefix)) {
+                if (stopEventReplay) continue;
+                try {
+                    if (!(entry.getValue() instanceof String)) {
+                        dropJournalEvent(key, prefix);
+                        Log.w("SIMP", "Dropped non-string journaled event");
+                        continue;
+                    }
+                    JsonElement parsed = JsonParser.parseString((String) entry.getValue());
+                    if (!parsed.isJsonObject()) {
+                        dropJournalEvent(key, prefix);
+                        Log.w("SIMP", "Dropped malformed journaled event");
+                        continue;
+                    }
+                    JsonObject record = parsed.getAsJsonObject();
+                    if (!EventJournal.isValidEvent(record)) {
+                        dropJournalEvent(key, prefix);
+                        Log.w("SIMP", "Dropped invalid or oversized journaled event");
+                        continue;
+                    }
+                    String scope = EventJournal.eventScope(record.get("type").getAsString());
+                    if (scope == null || !grants.contains(scope)) continue;
+                    boolean overHttp = socket == null;
+                    EventJournal.SendOutcome outcome = sendEvent(record, key, overHttp);
+                    if (outcome == EventJournal.SendOutcome.FAILED_TRANSIENT) {
+                        if (overHttp && socketless) httpEventBackoff = true;
+                        stopEventReplay = true;
+                    }
+                } catch (Exception e) {
+                    dropJournalEvent(key, prefix);
+                    Log.w("SIMP", "Dropped malformed journaled event");
+                }
+                continue;
             }
-            if (!record.has("ack")) send(record.getAsJsonObject("frame"));
+            if (!key.startsWith(commandPrefix)) continue;
+            try {
+                if (!(entry.getValue() instanceof String)) {
+                    journal.edit().remove(key).commit();
+                    Log.w("SIMP", "Dropped malformed journaled command");
+                    continue;
+                }
+                JsonElement parsed = JsonParser.parseString((String) entry.getValue());
+                if (!parsed.isJsonObject()) {
+                    journal.edit().remove(key).commit();
+                    Log.w("SIMP", "Dropped malformed journaled command");
+                    continue;
+                }
+                JsonObject record = parsed.getAsJsonObject();
+                String id = record.has("id") && record.get("id").isJsonPrimitive() && record.getAsJsonPrimitive("id").isString()
+                        ? record.get("id").getAsString() : null;
+                Long expiresAt = record.has("expiresAt") && record.get("expiresAt").isJsonPrimitive() && record.getAsJsonPrimitive("expiresAt").isNumber()
+                        ? record.get("expiresAt").getAsLong() : null;
+                if (id == null || expiresAt == null) {
+                    journal.edit().remove(key).commit();
+                    Log.w("SIMP", "Dropped incomplete journaled command");
+                    continue;
+                }
+                if (record.has("ack") && expiresAt < now) { journal.edit().remove(key).commit(); continue; }
+                if (!record.has("frame")) {
+                    JsonObject result = result(id, "indeterminate", "App restarted during execution; command was not repeated", null);
+                    record.add("frame", result); journal.edit().putString(key, record.toString()).commit();
+                } else if (!record.get("frame").isJsonObject()) {
+                    journal.edit().remove(key).commit();
+                    Log.w("SIMP", "Dropped journaled command with malformed frame");
+                    continue;
+                }
+                if (!record.has("ack")) send(record.getAsJsonObject("frame"));
+            } catch (Exception e) {
+                journal.edit().remove(key).commit();
+                Log.w("SIMP", "Dropped malformed journaled command");
+            }
         }
     }
     private void receive(JsonObject frame) throws Exception {
-        String kind = frame.get("kind").getAsString();
+        JsonElement kindEl = frame.get("kind");
+        if (kindEl == null || !kindEl.isJsonPrimitive() || !kindEl.getAsJsonPrimitive().isString()) return;
+        String kind = kindEl.getAsString();
         if (kind.equals("ready")) {
+            JsonElement grantsEl = frame.get("grants");
+            if (grantsEl == null || !grantsEl.isJsonArray()) throw new IllegalArgumentException("Missing grants array");
             lastControlOk = System.currentTimeMillis();
-            applyGrants(frame.getAsJsonArray("grants")); replay();
+            boolean changed = applyGrants(grantsEl.getAsJsonArray());
+            if (socket != null) socketReady = true;
+            replay();
+            if (changed && socket != null && socketReady) send(hello("heartbeat"));
         } else if (kind.equals("event.ack")) {
-            journal.edit().remove(prefix() + "event:" + frame.get("id").getAsString()).commit();
-            Runnable callback = eventCallbacks.remove(frame.get("id").getAsString());
-            if (callback != null) callback.run();
+            JsonElement idEl = frame.get("id");
+            if (idEl == null || !idEl.isJsonPrimitive() || !idEl.getAsJsonPrimitive().isString()) return;
+            String eventId = idEl.getAsString();
+            journal.edit().remove(prefix() + EventJournal.EVENT_SEGMENT + eventId).commit();
+            Runnable callback = eventCallbacks.remove(eventId);
+            if (callback != null) {
+                try { callback.run(); } catch (Exception e) { Log.w("SIMP", "Event callback failed"); }
+            }
         } else if (kind.equals("result.ack")) {
-            String key = prefix() + "command:" + frame.get("commandId").getAsString();
+            JsonElement idEl = frame.get("commandId");
+            if (idEl == null || !idEl.isJsonPrimitive() || !idEl.getAsJsonPrimitive().isString()) return;
+            String key = prefix() + "command:" + idEl.getAsString();
             if (journal.contains(key)) { JsonObject rec = JsonParser.parseString(journal.getString(key, "{}")).getAsJsonObject(); rec.addProperty("ack", true); journal.edit().putString(key, rec.toString()).commit(); }
         } else if (kind.equals("command")) {
             dispatch(CommandVerifier.verify(frame, deviceId(), apiKey()));
         }
     }
-    private void applyGrants(JsonArray values) {
-        grants.clear(); for (JsonElement scope : values) grants.add(scope.getAsString());
-        for (CapabilityProvider p : providers.values()) p.grantsChanged(grants.contains(p.name()));
-        if (!grants.contains("voice")) {
-            SharedPreferences.Editor edit = journal.edit();
-            for (String key : journal.getAll().keySet()) if (key.startsWith(prefix() + "event:")) edit.remove(key);
-            edit.commit(); eventCallbacks.clear();
+    private boolean applyGrants(JsonArray values) {
+        Set<String> next = new HashSet<>();
+        if (values != null) {
+            for (JsonElement scope : values) {
+                if (scope != null && scope.isJsonPrimitive() && scope.getAsJsonPrimitive().isString()) next.add(scope.getAsString());
+            }
         }
+        Set<String> previous = grants;
+        boolean changed = !previous.equals(next);
+        grants = Collections.unmodifiableSet(next);
+        for (CapabilityProvider p : providers.values()) p.grantsChanged(grants.contains(p.name()));
+        String prefix = prefix();
+        List<String> revokedKeys = EventJournal.revokedEventKeys(journal.getAll(), prefix, grants);
+        if (!revokedKeys.isEmpty()) {
+            SharedPreferences.Editor edit = journal.edit();
+            for (String key : revokedKeys) edit.remove(key);
+            if (edit.commit()) {
+                for (String key : revokedKeys) {
+                    String eventId = EventJournal.eventIdFromKey(key, prefix);
+                    if (eventId != null) eventCallbacks.remove(eventId);
+                }
+            }
+        }
+        return changed;
     }
     private static JsonObject result(String id, String status, String error, JsonObject output) {
         JsonObject result = new JsonObject(); result.addProperty("kind", "result"); result.addProperty("commandId", id); result.addProperty("status", status);
@@ -279,8 +520,13 @@ public final class GatewayRuntime {
         return null;
     }
     public void stop() { work.execute(() -> {
-        stopped = true; if (retry != null) retry.cancel(false); retry = null;
-        if (socket != null) socket.close(1000, "Gateway disabled"); socket = null; connecting = false; resetChannel();
-        for (CapabilityProvider p : providers.values()) p.stop(); started.clear(); grants.clear();
+        stopped = true; unregisterNetworkCallback();
+        if (retry != null) retry.cancel(false); retry = null;
+        socketAttempt++;
+        if (pendingSocket != null) { pendingSocket.cancel(); pendingSocket = null; }
+        if (socket != null) socket.close(1000, "Gateway disabled");
+        socket = null; socketReady = false; connecting = false; resetChannel();
+        for (CapabilityProvider p : providers.values()) p.stop();
+        started.clear(); grants = Collections.emptySet(); eventCallbacks.clear();
     }); }
 }

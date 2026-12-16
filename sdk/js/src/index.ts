@@ -15,6 +15,7 @@ export {
   updateWebhook,
   listNotifications,
   enqueueWebhook,
+  enqueueDeviceEventWebhook,
   startWebhookDelivery,
   type WebhookPayload,
 } from "./webhooks.js";
@@ -131,6 +132,7 @@ export {
   setupLink,
   publicData,
   MAX_REQUEST_BODY_BYTES,
+  MAX_WS_PAYLOAD_BYTES,
   type Gateway,
   type GatewayConfig,
   type GatewaySocket,

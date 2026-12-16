@@ -15,6 +15,10 @@ import retrofit2.Response;
 public class FCMService extends FirebaseMessagingService {
     private static final String TAG = "SIMP-FCM";
     @Override public void onMessageReceived(RemoteMessage message) {
+        if (!SimpUtils.isUserUnlocked(this)) {
+            Log.w(TAG, "Ignoring FCM message while device is locked");
+            return;
+        }
         GatewayRuntime runtime = GatewayRuntime.get(this);
         if ("1".equals(message.getData().get("simpWake"))) {
             keepAlive();
@@ -26,10 +30,14 @@ public class FCMService extends FirebaseMessagingService {
     }
     private void keepAlive() {
         try { SimpUtils.startStickyNotificationService(this); }
-        catch (IllegalStateException error) { Log.w(TAG, "Android deferred foreground startup; attempting pending delivery"); }
+        catch (IllegalStateException | SecurityException error) { Log.w(TAG, "Android deferred foreground startup; attempting pending delivery"); }
     }
     @Override
     public void onNewToken(String token) {
+        if (!SimpUtils.isUserUnlocked(this)) {
+            Log.w(TAG, "Deferring FCM token refresh while device is locked");
+            return;
+        }
         sendRegistrationToServer(token);
     }
 

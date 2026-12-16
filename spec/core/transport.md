@@ -7,14 +7,25 @@ are relative to the configured API base URL. The reference server also mounts
 
 ## Commands
 
-An envelope has `version: 1`, UUID `id`, `deviceId`, `type`, `scope` (`voice`
-for `voice.*` types, `sms` for `sms.*` and `mms.*`), object `params`, `idempotencyKey` (1–128 characters), and integer Unix
-millisecond `createdAt` and `expiresAt`. Commands expire after 120 seconds by
-default (maximum 300 seconds for voice, 24 hours for SMS and MMS). Reusing a key with
-different type/params is a 409. Each device executes a command at most once.
-The phone journals an execution claim before performing a side effect; if it
-crashes in that interval, it reports `indeterminate` instead of repeating a call
-or SMS. Delivery may repeat until a result is durably received.
+An envelope has `version: 1`, UUID `id`, `deviceId`, `type`, `scope` (`sms` for
+`sms.*` and `mms.*`, `voice` for `voice.*`, `notifications` for
+`notifications.*`, `signals` for `signals.*`), object `params`,
+`idempotencyKey` (1–128 characters), and integer Unix millisecond `createdAt`
+and `expiresAt`. Commands expire after 120 seconds (`120000` ms) by default
+(minimum `1000` ms / 1 second; maximum `300000` ms for `voice`, `notifications`,
+and `signals`; `86400000` ms / 24 hours for `sms` and `mms`). Reusing a key with
+different type/params is a 409. Each device executes a command at most once. The
+phone journals an execution claim before performing a side effect; if it crashes
+in that interval, it reports `indeterminate` instead of repeating a call or SMS.
+Delivery may repeat until a result is durably received.
+
+Payload size limits apply to the full serialized JSON UTF-8 wire payloads:
+command input `{type, params, idempotencyKey, ttlMs?}` `<= 32768` bytes
+(32 KiB), command result `{commandId, status, result?, error?}` `<= 131072`
+bytes (128 KiB), `health` object `<= 16384` bytes (16 KiB), and event
+`{id, type, data}` `<= 8192` bytes (8 KiB). Phones should budget inner payloads
+(such as `result` lists, `health.*` sections, and event `data`) with headroom
+for wrapper fields.
 
 Wire delivery is `{kind:"command",payload,signature}`. `payload` is base64url of
 the UTF-8 envelope JSON; `signature` is lowercase hex HMAC-SHA256 over that ASCII
@@ -36,17 +47,48 @@ or carrier delivery. SMS status remains on the existing status endpoint.
 
 `GET /devices/{id}/socket` upgrades to WebSocket using `x-api-key`. Server sends
 pending signed commands on connect and after each heartbeat. Phone sends
-`{kind:"hello",capabilities:["sms","voice"],health:{...}}`,
-`{kind:"heartbeat",capabilities:["sms","voice"],health:{...}}` every 25 seconds, `{kind:"result",...}` using
-the REST result fields, and `{kind:"event",id,type,data}` for call events.
-The server replies to hello/heartbeat with `{kind:"ready",grants,capabilities,health,lastSeenAt}`
-and results with `{kind:"result.ack",commandId}`. The server acknowledges events as `{kind:"event.ack",id}`. The phone persists
-unacknowledged events and replays them on reconnect after receiving current
-grants. Revoking voice discards unsent voice events and stops owned calls;
-manual calls made with voice disabled are not reported. Event IDs deduplicate.
-`GET /devices/{id}/events?after=0` returns retained events, each with increasing
-`sequence`, `id`, `type`, `data`, and `createdAt`. Retain the last 500 events and
-100 completed commands. Clients needing history archive these records themselves.
+`{kind:"hello",capabilities:["sms","voice","notifications","signals"],health:{...}}`
+(advertising the device's compiled/available subset of scopes),
+`{kind:"heartbeat",capabilities:[...],health:{...}}` every 25 seconds,
+`{kind:"result",...}` using the REST result fields, and
+`{kind:"event",id,type,data}` for device events (`voice.*` requires the `voice`
+grant, `notifications.*` requires `notifications`, and `signals.*` requires
+`signals`). Event `id` MUST be a UUID (matched case-insensitively per
+`../data-model.md`). The server replies to hello/heartbeat with
+`{kind:"ready",grants,capabilities,health,lastSeenAt}` and results with
+`{kind:"result.ack",commandId}`. The server acknowledges events as
+`{kind:"event.ack",id}`. The phone persists unacknowledged events and replays
+them on reconnect (or over HTTP) after receiving current grants. Revoking a
+scope discards unsent queued events belonging to that scope only without
+disturbing other scopes' events; revoking `voice` also stops owned calls, and
+manual calls made with voice disabled are not reported. Event deduplication by
+`id` spans both WebSocket `{kind:"event"}` frames and HTTP
+`POST /devices/{id}/events` against retained events, returning the originally
+stored event (preserving its original `sequence` and `createdAt`).
+
+`POST /devices/{id}/events` (device-key only) rejects disabled devices with
+`403`, accepts `{id, type, data}` with the same UUID `id`, scope grant checks
+(`voice.* -> voice`, `notifications.* -> notifications`,
+`signals.* -> signals`), payload validation, and 8 KiB (`8192`-byte) wire limit
+as WebSocket event frames, deduplicates by `id`, and returns
+`200 {data: event}`.
+`GET /devices/{id}/events?after=0&type=...` returns retained events with
+`sequence > after` in ascending `sequence` order, each with `sequence`, `id`,
+`type`, `data`, and `createdAt`. `sequence` is a single per-device monotonic
+counter shared across all event types (not per-type). When the optional `type`
+query parameter is supplied, it is an exact match against the five valid event
+types (`voice.call`, `voice.health`, `notifications.posted`,
+`notifications.removed`, `signals.status`); any unknown or invalid `type`
+(including empty or wildcard values) MUST return `400 Bad Request`. Filtering by
+`type` preserves each event's original `sequence` (callers advance `after` to
+the highest returned `sequence` and leave it unchanged when empty). Retain the
+last 500 events per device across all event types and 100 completed commands.
+When a device event is newly stored (over WebSocket `{kind:"event"}` or HTTP
+`POST /devices/{id}/events`, never on duplicate replay), it also fans out to
+active webhook subscriptions matching its `type` for durable push delivery
+independent of the 500-event ring buffer; webhook fan-out failures never fail or
+roll back the stored event (see [`webhooks.md`](../webhooks.md)).
+Clients needing history archive these records themselves.
 
 `GET /devices/{id}/capabilities` returns grants, advertised capabilities, health,
 and lastSeenAt. `PATCH` with `{scopes:[...]}` is admin-only. Advertisements never
@@ -72,7 +114,8 @@ host as socketless:
 
 - It pulls `GET /devices/{id}/capabilities` and then `GET /devices/{id}/commands`
   on every FCM wake, and every 5 minutes as a check for wakes FCM did not deliver.
-- It sends results with `POST /devices/{id}/results`.
+- It sends results with `POST /devices/{id}/results` and publishes queued device
+  events with `POST /devices/{id}/events`.
 - It tries the socket again once an hour, and at once when its server URL or
   credential changes or the gateway is restarted, so a host that adds the socket
   later is picked up.
@@ -107,7 +150,8 @@ No database imports belong in SDK core.
 
 ## Enrollment
 
-`POST /enrollments` (admin) accepts `{scopes:["sms","voice"]}` and returns a
+`POST /enrollments` (admin) accepts `{scopes:[...]}` (any non-duplicate subset
+of `sms`, `voice`, `notifications`, `signals`) and returns a
 one-use opaque token, valid for 15 minutes. A host MAY supply the token: at least
 32 random bytes, or a keyed hash under a secret only it holds of a value unique to
 the enrollment, so it can return the same token to a retried request without storing it. `POST /devices` requires that token

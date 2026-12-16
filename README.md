@@ -1,17 +1,24 @@
 # SIMP
 
-SIMP (Shizuku-Integrated Mobile Proxy) turns an Android phone into an SMS and
-SIM-to-VoIP gateway. Phase 0 provides enrollment, signed commands, REST,
-WebSockets and FCM wake. Phase 1 provides Sender SMS, a SIP/TLS + SRTP bridge,
-and raw call audio over WSS. Later roadmap phases are not implemented.
+SIMP (Shizuku-Integrated Mobile Proxy) turns an Android phone into an SMS,
+SIM-to-VoIP, notifications, and device-signals gateway. Phase 0 provides
+enrollment, signed commands, REST, WebSockets and FCM wake. Phase 1 provides
+Sender SMS, a SIP/TLS + SRTP bridge, and raw call audio over WSS. Phase 2 adds
+`notifications` mirroring, filtering, dismissal and `notifications.action`,
+SIM/device `signals`, call/SMS log sync, and device-event webhooks (SDK `0.3.0`,
+CLI/MCP `0.2.0`, Android `1.2.0` / `versionCode 3`). Phases 3 onward are not
+implemented.
 
 **Start with [phone setup and requirements](docs/phone-gateway.md).** SMS supports
 Android 7+. Voice requires Android 11+, Shizuku, the default dialer role, and a
 vendor image that permits two-way telephony audio. A passing preflight is not a
-successful call test. On the connected Android 14 phone, SMS in both directions,
-incoming and outgoing SIM calls bridged to SIP (80 s, DTMF, hangup), raw call
-audio, and recovery from reboot, Doze, network loss and Shizuku stops have
-passed live tests. See [validation status](docs/validation.md).
+successful call test. On the connected single-SIM Android 14 phone, SMS/MMS in
+both directions, incoming and outgoing SIM calls bridged to SIP (80 s, DTMF,
+hangup), raw call audio, Phase 2 `notifications`/`signals` (including
+`notifications.action`, device-event webhooks, live FCM wake on socketless HTTP
+pull, and `adb reboot` survival), and recovery from reboot, Doze, network loss
+and Shizuku stops have passed live tests; dual-active-SIM hardware and other
+Android/OEM images remain unverified. See [validation status](docs/validation.md).
 
 This repo builds the phone apps per brand and feature set, the protocol and the
 SDKs; it is not a hosted service. `server/` and `simp-mcp/` are reference hosts
@@ -22,18 +29,20 @@ digest authentication and encrypted-media relay.
 ## Layout
 
 ```text
-android/app/             app shell, registration, settings, FCM and foreground service
-android/core/            transport, auth, command journal and provider interface
-android/providers/sms/   SMS send/receive/status
-android/providers/voice/ SIP, call lifecycle and PCM/SRTP media
-android/privileged/      Shizuku UserService audio broker
-android/branding/        APK identity, colors, Firebase config and assets
-server/                 reference REST/WebSocket/FCM control plane (PostgreSQL)
-simp-mcp/               same control plane with Firestore; its MCP tools wrap the CLI
-cli/                    simp, the admin CLI over the HTTP API
-sdk/js/                @brokeboiflex/simp: protocol core, framework-neutral gateway, Bun/Node hosts, storage adapters
-spec/                   authoritative, language-neutral protocol
-tools/                  APK build and read-only device preflight
+android/app/                     app shell, registration, settings, FCM and foreground service
+android/core/                    transport, auth, command journal and provider interface
+android/providers/sms/           SMS send/receive/status
+android/providers/voice/         SIP, call lifecycle and PCM/SRTP media
+android/providers/notifications/ notification mirroring, filtering, dismissal and actions
+android/providers/signals/       battery, network, SIM/radio status and call/SMS log sync
+android/privileged/              Shizuku UserService audio broker
+android/branding/                APK identity, colors, Firebase config and assets
+server/                          reference REST/WebSocket/FCM control plane (PostgreSQL)
+simp-mcp/                        same control plane with Firestore; its MCP tools wrap the CLI
+cli/                             simp, the admin CLI over the HTTP API
+sdk/js/                          @brokeboiflex/simp: protocol core, framework-neutral gateway, Bun/Node hosts, storage adapters
+spec/                            authoritative, language-neutral protocol
+tools/                           APK build and read-only device preflight
 ```
 
 ## Local development
@@ -72,8 +81,8 @@ Administer either host with the [`simp` CLI](cli/README.md)
 Build a configured Android APK:
 
 ```sh
-tools/make-apk.sh --brand simp --features sms,voice
-# Also supported: --features sms, --features voice, --release
+tools/make-apk.sh --brand simp --features sms,voice,notifications,signals
+# Any non-empty subset is supported, e.g. --features sms, --features notifications, --features signals, or --release
 ```
 
 The wrapper requires your Firebase Android config. Direct Gradle debug builds
@@ -90,7 +99,9 @@ Never put the server secret into the phone.
 ## Protocol and integrations
 
 Read [spec/README.md](spec/README.md), [transport](spec/core/transport.md),
-[SMS](spec/modules/sms/README.md), and [voice](spec/modules/voice/README.md).
+[SMS](spec/modules/sms/README.md), [voice](spec/modules/voice/README.md),
+[notifications](spec/modules/notifications/README.md), and
+[signals](spec/modules/signals/README.md).
 The SDK core has no database imports. PostgreSQL and Firestore implement the
 same transactional state contract. Existing SMS HTTP routes, status callbacks
 and webhooks remain available; old `smsData` FCM hosts remain supported.

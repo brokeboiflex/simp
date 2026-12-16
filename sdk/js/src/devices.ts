@@ -1,6 +1,6 @@
 import type { DeviceStore } from "./abstractions.js";
 import type { Device } from "./domain.js";
-import { generateApiKey, hashApiKey, isUuid, pickDefined } from "./utils.js";
+import { canonicalId, generateApiKey, hashApiKey, isUuid, pickDefined } from "./utils.js";
 import { badRequest, HttpError, notFound } from "./errors.js";
 
 export interface RegisterDeviceInput {
@@ -77,6 +77,7 @@ export async function updateDevice(
   input: UpdateDeviceInput,
 ): Promise<Device> {
   if (!isUuid(deviceId)) throw badRequest("Invalid device id");
+  deviceId = canonicalId(deviceId);
   if (input.enabled === true) {
     // A revoked device must not receive pushes it can no longer authenticate for.
     const current = await stores.getById(deviceId);
@@ -94,6 +95,7 @@ export async function revokeDevice(
   deviceId: string,
 ): Promise<Device> {
   if (!isUuid(deviceId)) throw badRequest("Invalid device id");
+  deviceId = canonicalId(deviceId);
   const updated = await stores.update(deviceId, { enabled: false, apiKeyHash: null });
   if (!updated) throw notFound("Device not found");
   return updated;
@@ -104,7 +106,7 @@ export async function getDevice(
   deviceId: string,
 ): Promise<Device | null> {
   if (!isUuid(deviceId)) return null;
-  return stores.getById(deviceId);
+  return stores.getById(canonicalId(deviceId));
 }
 
 export async function getDevices(stores: DeviceStore): Promise<Device[]> {

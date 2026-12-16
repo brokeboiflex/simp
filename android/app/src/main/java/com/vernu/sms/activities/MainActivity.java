@@ -43,6 +43,7 @@ import com.vernu.sms.dtos.RegisterDeviceInputDTO;
 import com.vernu.sms.dtos.RegisterDeviceResponseDTO;
 import com.vernu.sms.helpers.SharedPreferenceHelper;
 import com.vernu.sms.helpers.VersionTracker;
+import com.vernu.sms.workers.GatewayWatchdogWorker;
 import com.google.firebase.crashlytics.FirebaseCrashlytics;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -118,15 +119,20 @@ public class MainActivity extends AppCompatActivity {
             crashlytics.setCustomKey("app_version_code", BuildConfig.VERSION_CODE);
         }
 
-        // Start sticky notification service if enabled
-        if (gatewayEnabled() && stickyNotificationEnabled()) {
-            SimpUtils.startStickyNotificationService(mContext);
-            Log.d(TAG, "Starting sticky notification service on app start");
+        // Start gateway service/runtime and schedule watchdog if enabled
+        if (gatewayEnabled()) {
+            if (stickyNotificationEnabled()) {
+                SimpUtils.startStickyNotificationService(mContext);
+                Log.d(TAG, "Starting sticky notification service on app start");
+            } else {
+                GatewayRuntime.get(mContext).connect();
+            }
+            GatewayWatchdogWorker.schedule(mContext);
         }
 
         buildSetupSteps();
         bindSwitches();
-        // Capability providers (voice) add their entry at the end of the main content.
+        // Capability providers (voice, notifications, signals) add their entries at the end of the main content.
         LinearLayout content = findViewById(R.id.mainContent);
         int before = content.getChildCount();
         GatewayRuntime.get(this).attachSettings(this);
@@ -145,6 +151,9 @@ public class MainActivity extends AppCompatActivity {
     @Override
     protected void onResume() {
         super.onResume();
+        if (gatewayEnabled()) {
+            GatewayWatchdogWorker.schedule(mContext);
+        }
         SetupAlerts.addListener(setupAlertsChanged);
         renderSetupAlerts();
         render();
@@ -223,7 +232,10 @@ public class MainActivity extends AppCompatActivity {
                 connecting ? "Connecting…" : "Scan QR code", view -> startScan());
         SetupStep.action(connectStep).setEnabled(!connecting);
         connectButton.setEnabled(!connecting);
-        SetupStep.bind(accessStep, 2, com.vernu.sms.core.BuildConfig.SMS_ENABLED ? "Allow SMS access" : "Allow phone access", null,
+        String accessTitle = com.vernu.sms.core.BuildConfig.SMS_ENABLED ? "Allow SMS access"
+                : com.vernu.sms.core.BuildConfig.PHONE_STATE_ENABLED ? "Allow phone access"
+                : "App permissions";
+        SetupStep.bind(accessStep, 2, accessTitle, null,
                 state(done, 1, current), permissionsBlocked ? "Open app settings" : "Allow", view -> requestAccess());
         SetupStep.bind(backgroundStep, 3, "Keep running in the background", null, state(done, 2, current),
                 "Allow", view -> requestBackground());
@@ -351,6 +363,7 @@ public class MainActivity extends AppCompatActivity {
                     VersionTracker.updateStoredVersion(mContext);
                     if (stickyNotificationEnabled()) SimpUtils.startStickyNotificationService(mContext);
                     GatewayRuntime.get(mContext).connect();
+                    GatewayWatchdogWorker.schedule(mContext);
                     setupCodeEditText.setText("");
                     setConnecting(false);
                     Snackbar.make(anchor, "Connected", Snackbar.LENGTH_SHORT).show();
@@ -484,8 +497,11 @@ public class MainActivity extends AppCompatActivity {
                     if (enabled) {
                         if (stickyNotificationEnabled()) SimpUtils.startStickyNotificationService(mContext);
                         GatewayRuntime.get(mContext).connect();
+                        GatewayWatchdogWorker.schedule(mContext);
                     } else {
+                        GatewayWatchdogWorker.cancel(mContext);
                         SimpUtils.stopStickyNotificationService(mContext);
+                        GatewayRuntime.get(mContext).stop();
                     }
                     renderReady();
                     renderStatus();
@@ -510,6 +526,7 @@ public class MainActivity extends AppCompatActivity {
 
     /** The SIM choice appears only on phones with more than one active SIM. */
     private void renderAvailableSimOptions() {
+        if (!com.vernu.sms.core.BuildConfig.SMS_ENABLED) { simSection.setVisibility(View.GONE); return; }
         try {
             List<android.telephony.SubscriptionInfo> sims = hasRequiredPermissions() ? SimpUtils.getAvailableSimSlots(mContext) : new ArrayList<>();
             simSection.setVisibility(sims.size() > 1 ? View.VISIBLE : View.GONE);

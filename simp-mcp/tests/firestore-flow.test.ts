@@ -3,9 +3,10 @@
 // only against the Firestore emulator:
 //   FIRESTORE_EMULATOR_HOST=127.0.0.1:8085 bun test simp-mcp/tests
 import { afterAll, beforeEach, expect, test } from "bun:test";
+import { createHmac } from "node:crypto";
 import { initializeApp, deleteApp } from "firebase-admin/app";
 import { getFirestore } from "firebase-admin/firestore";
-import { ControlPlane, MAX_MMS_BYTES } from "@brokeboiflex/simp";
+import { ControlPlane, MAX_MMS_BYTES, startWebhookDelivery } from "@brokeboiflex/simp";
 import { createGateway, MAX_REQUEST_BODY_BYTES } from "@anytech/simp-server";
 import { createStores } from "../src/firestore";
 import { createStateStore } from "../src/firestore/state-store";
@@ -305,6 +306,214 @@ test.skipIf(!emulator)(
     } finally {
       gateway.stop();
       await server.stop(true);
+    }
+  },
+  60000,
+);
+
+test.skipIf(!emulator)(
+  "Phase 2 device events fan out to Firestore webhooks with HMAC delivery and stats tracking",
+  async () => {
+    const stores = createStores(db!);
+    const gateway = createGateway({
+      stores,
+      state: createStateStore(db!),
+      serverSecret: "test-server",
+      fcm: { projectId: "test", clientEmail: "test", privateKey: "test" },
+    });
+    gateway.control.onQueued = async () => {};
+    const received: Array<{ event: string | null; sig: string | null; raw: string; body: any }> = [];
+    let failMode = false;
+    const receiver = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      async fetch(req) {
+        const raw = await req.text();
+        if (failMode) {
+          return new Response("boom", { status: 500 });
+        }
+        received.push({
+          event: req.headers.get("x-anytech-event"),
+          sig: req.headers.get("x-anytech-signature"),
+          raw,
+          body: JSON.parse(raw),
+        });
+        return new Response("ok", { status: 200 });
+      },
+    });
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: gateway.fetch,
+      websocket: gateway.websocket,
+    });
+    const request = (path: string, method = "GET", body?: unknown, key?: string) =>
+      fetch(new URL(path, server.url), {
+        method,
+        headers: {
+          "Content-Type": "application/json",
+          ...(key ? { "x-api-key": key } : { "x-server-secret": "test-server" }),
+        },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+    const stopDelivery = startWebhookDelivery(stores.webhooks, 50);
+    try {
+      const enroll: any = (
+        (await (await request("/enrollments", "POST", { scopes: ["notifications", "signals"] })).json()) as any
+      ).data;
+      const deviceRes = await fetch(new URL("/devices", server.url), {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-enrollment-token": enroll.token,
+        },
+        body: JSON.stringify({ enabled: true, fcmToken: "fake-token" }),
+      });
+      expect(deviceRes.status).toBe(201);
+      const device = ((await deviceRes.json()) as any).data;
+
+      const secret = "fs-webhook-secret-123456";
+      const subRes = await request("/webhooks", "POST", {
+        deliveryUrl: receiver.url.toString(),
+        events: ["notifications.posted", "signals.status"],
+        signingSecret: secret,
+        isActive: true,
+      });
+      expect(subRes.status).toBe(201);
+      const sub = ((await subRes.json()) as any).data;
+
+      const ev1Id = crypto.randomUUID();
+      const ev1 = await request(
+        `/devices/${device.id}/events`,
+        "POST",
+        {
+          id: ev1Id,
+          type: "notifications.posted",
+          data: {
+            key: "0|com.example.chat|1|null|1000",
+            packageName: "com.example.chat",
+            title: "Alice",
+            text: "Ping",
+            postTime: 1700000000000,
+            ongoing: false,
+            clearable: true,
+            actions: [{ index: 0, title: "Reply", replyable: true, replyLabel: "Message" }],
+          },
+        },
+        device.apiKey,
+      );
+      expect(ev1.status).toBe(200);
+
+      const ev2Id = crypto.randomUUID();
+      const ev2 = await request(
+        `/devices/${device.id}/events`,
+        "POST",
+        {
+          id: ev2Id,
+          type: "signals.status",
+          data: {
+            collectedAt: 1700000001000,
+            reason: "battery",
+            battery: { level: 92, charging: false },
+            network: { connected: true, transport: "wifi" },
+            sims: [],
+          },
+        },
+        device.apiKey,
+      );
+      expect(ev2.status).toBe(200);
+
+      // Filtered events query over HTTP
+      const filtered: any = (
+        (await (await request(`/devices/${device.id}/events?after=0&type=notifications.posted`)).json()) as any
+      ).data;
+      expect(filtered).toHaveLength(1);
+      expect(filtered[0].id).toBe(ev1Id);
+
+      // Wait for webhook delivery loop to deliver both events
+      const deadline = Date.now() + 10000;
+      while (received.length < 2 && Date.now() < deadline) {
+        await Bun.sleep(50);
+      }
+      expect(received).toHaveLength(2);
+      for (const item of received) {
+        const expectedSig = createHmac("sha256", secret).update(item.raw).digest("hex");
+        expect(item.sig).toBe(expectedSig);
+        expect(item.event).toBe(item.body.event);
+        expect(item.body.deviceId).toBe(device.id);
+      }
+
+      // Verify Firestore cleared nextDeliveryAttemptAt, recorded stats, and produces zero due rows
+      const deliveredRows = await stores.webhooks.listNotifications({
+        webhookSubscriptionId: sub.id,
+      });
+      expect(deliveredRows.meta.total).toBe(2);
+      for (const row of deliveredRows.data) {
+        expect(row.smsId).toBeNull();
+        expect(row.deliveredAt).toBeInstanceOf(Date);
+        expect(row.nextDeliveryAttemptAt).toBeNull();
+      }
+      expect(await stores.webhooks.listDueNotifications(10)).toHaveLength(0);
+
+      const filteredNotifs = await stores.webhooks.listNotifications({
+        webhookSubscriptionId: sub.id,
+        event: "notifications.posted",
+      });
+      expect(filteredNotifs.meta.total).toBe(1);
+
+      const afterOk = await stores.webhooks.getSubscription(sub.id);
+      expect(afterOk?.successfulDeliveryCount).toBe(2);
+      expect(afterOk?.deliveryFailureCount).toBe(0);
+      expect(afterOk?.deliveryAttemptCount).toBe(2);
+      expect(afterOk?.lastDeliverySuccessAt).toBeInstanceOf(Date);
+      expect(afterOk?.lastDeliveryAttemptAt).toBeInstanceOf(Date);
+
+      // Verify failure path updates deliveryFailureCount and schedules retry
+      failMode = true;
+      const ev3Id = crypto.randomUUID();
+      const ev3 = await request(
+        `/devices/${device.id}/events`,
+        "POST",
+        {
+          id: ev3Id,
+          type: "signals.status",
+          data: {
+            collectedAt: 1700000002000,
+            reason: "network",
+            battery: { level: 91, charging: false },
+            network: { connected: true, transport: "wifi" },
+            sims: [],
+          },
+        },
+        device.apiKey,
+      );
+      expect(ev3.status).toBe(200);
+      const failDeadline = Date.now() + 10000;
+      let afterFail = await stores.webhooks.getSubscription(sub.id);
+      while ((afterFail?.deliveryFailureCount ?? 0) < 1 && Date.now() < failDeadline) {
+        await Bun.sleep(50);
+        afterFail = await stores.webhooks.getSubscription(sub.id);
+      }
+      expect(afterFail?.successfulDeliveryCount).toBe(2);
+      expect(afterFail?.deliveryFailureCount).toBe(1);
+      expect(afterFail?.deliveryAttemptCount).toBe(3);
+      expect(afterFail?.lastDeliveryFailureAt).toBeInstanceOf(Date);
+
+      const allNotifs = await stores.webhooks.listNotifications({
+        webhookSubscriptionId: sub.id,
+      });
+      const failedRow = allNotifs.data.find((n) => (n.payload as any)?.eventId === ev3Id);
+      expect(failedRow).toBeDefined();
+      expect(failedRow?.deliveredAt).toBeNull();
+      expect(failedRow?.deliveryAttemptCount).toBe(1);
+      expect(failedRow?.nextDeliveryAttemptAt).toBeInstanceOf(Date);
+      expect(failedRow!.nextDeliveryAttemptAt!.getTime()).toBeGreaterThan(Date.now());
+      expect(await stores.webhooks.listDueNotifications(10)).toHaveLength(0);
+    } finally {
+      stopDelivery();
+      gateway.stop();
+      await server.stop(true);
+      await receiver.stop(true);
     }
   },
   60000,

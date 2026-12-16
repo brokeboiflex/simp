@@ -1,8 +1,10 @@
 # SIMP protocol specification
 
 Read [core/transport.md](core/transport.md), [core/auth.md](core/auth.md),
-[Sender SMS](modules/sms/README.md) and [voice](modules/voice/README.md) first
-for the Phase 0–1 control plane. Existing SMS contracts below remain in force.
+[Sender SMS](modules/sms/README.md), [voice](modules/voice/README.md),
+[notifications](modules/notifications/README.md) and
+[signals](modules/signals/README.md) first for the Phase 0–2 control plane.
+Existing SMS contracts below remain in force.
 
 This directory is the **authoritative source of truth** for the Anytech Sender
 protocol. Every backend SDK (`sdk/js/`, future `sdk/python/`, `sdk/go/`, …)

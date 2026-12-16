@@ -27,5 +27,6 @@ dependencies {
 android.defaultConfig {
     buildConfigField 'String', 'DEFAULT_SERVER_URL', groovy.json.JsonOutput.toJson(rootProject.simpBrand.defaultServerUrl)
     buildConfigField 'boolean', 'SMS_ENABLED', rootProject.simpFeatures.contains('sms').toString()
+    buildConfigField 'boolean', 'PHONE_STATE_ENABLED', (rootProject.simpFeatures.any { it in ['sms', 'voice'] }).toString()
     buildConfigField 'String', 'PROVIDERS', groovy.json.JsonOutput.toJson(rootProject.simpFeatures.join(','))
 }

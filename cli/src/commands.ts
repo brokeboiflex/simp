@@ -48,8 +48,8 @@ function setupLink(url: string, credential: Record<string, string>): string {
 // Any 8-4-4-4-12 hex, any case: the gateway's own check (spec/data-model.md, `id`).
 const deviceId = z.guid().describe("Device id.");
 const scopes = z
-  .array(z.enum(["sms", "voice"]))
-  .describe("Capability scopes: sms, voice.");
+  .array(z.enum(["sms", "voice", "notifications", "signals"]))
+  .describe("Capability scopes: sms, voice, notifications, signals.");
 const phoneUrl = z
   .url({ protocol: /^https?$/ })
   .optional()
@@ -132,6 +132,11 @@ const webhookEvents = z.enum([
   "message.delivered",
   "message.failed",
   "message.status",
+  "notifications.posted",
+  "notifications.removed",
+  "signals.status",
+  "voice.call",
+  "voice.health",
 ]);
 /** Device info fields; `PATCH /devices/:id` also takes null to clear one. */
 function deviceInfo(clearable: boolean) {
@@ -153,16 +158,20 @@ function deviceInfo(clearable: boolean) {
   };
 }
 
-/** voice.* commands share one route; the result omits params, which can hold SIP credentials. */
-function voice(
+/**
+ * Queued device commands (`voice.*`, `notifications.*`, `signals.*`) share one
+ * route; the result omits params, which can hold SIP credentials or filters.
+ */
+function deviceCommand(
+  scope: "voice" | "notifications" | "signals",
   name: string,
   description: string,
   params: z.ZodRawShape,
   fixed: Record<string, unknown> = {},
 ) {
   return define({
-    path: ["voice", name],
-    tool: `voice_${name}`,
+    path: [scope, name.replaceAll("_", "-")],
+    tool: `${scope}_${name}`,
     description: `${description} Returns the queued command id; read its outcome with command_result (simp commands get).`,
     positional: ["deviceId"],
     input: z.object({ deviceId, ...params, idempotencyKey }),
@@ -176,7 +185,7 @@ function voice(
         route("devices", deviceId, "commands"),
         {
           body: {
-            type: `voice.${name}`,
+            type: `${scope}.${name}`,
             params: { ...rest, ...fixed },
             idempotencyKey,
           },
@@ -186,6 +195,59 @@ function voice(
     },
   });
 }
+
+const voice = (
+  name: string,
+  description: string,
+  params: z.ZodRawShape,
+  fixed?: Record<string, unknown>,
+) => deviceCommand("voice", name, description, params, fixed);
+const notifications = (
+  name: string,
+  description: string,
+  params: z.ZodRawShape,
+) => deviceCommand("notifications", name, description, params);
+const signals = (
+  name: string,
+  description: string,
+  params: z.ZodRawShape,
+) => deviceCommand("signals", name, description, params);
+
+const logCursor = {
+  since: z
+    .number()
+    .int()
+    .nonnegative()
+    .optional()
+    .describe(
+      "Inclusive start timestamp in Unix milliseconds (or exclusive date boundary when combined with afterId).",
+    ),
+  until: z
+    .number()
+    .int()
+    .nonnegative()
+    .optional()
+    .describe("Inclusive end timestamp in Unix milliseconds."),
+  afterId: z
+    .number()
+    .int()
+    .nonnegative()
+    .optional()
+    .describe("Log entry id cursor for lossless pagination."),
+};
+const logPage = {
+  limit: z
+    .number()
+    .int()
+    .min(1)
+    .max(100)
+    .optional()
+    .describe("Page size (1-100, default 50)."),
+  order: z
+    .enum(["asc", "desc"])
+    .optional()
+    .describe("Sort order by (date, id): asc or desc (default desc)."),
+};
 
 export const commands: Command[] = [
   define({
@@ -200,7 +262,7 @@ export const commands: Command[] = [
     path: ["enroll"],
     tool: "create_enrollment",
     description:
-      "Create a one-use 15-minute phone enrollment token. Returns it with setupLink, a credential that SIMP on the phone scans as a QR code to set its server URL and register.",
+      "Create a one-use 15-minute phone enrollment token for capability scopes (sms, voice, notifications, signals). Explicit Android local consent is also required. Returns it with setupLink, a credential that SIMP on the phone scans as a QR code to set its server URL and register.",
     input: z.object({ scopes, phoneUrl }),
     async run({ client }, { scopes, phoneUrl }) {
       const enrollment = (await client.request("POST", "enrollments", {
@@ -278,7 +340,7 @@ export const commands: Command[] = [
     path: ["devices", "capabilities"],
     tool: "device_capabilities",
     description:
-      "Read phone capabilities, grants, last heartbeat, online state and voice preflight health.",
+      "Read phone capabilities, grants, last heartbeat, online state, and provider health (SMS, voice, notifications, signals).",
     positional: ["deviceId"],
     input: z.object({ deviceId }),
     run: ({ client }, { deviceId }) =>
@@ -288,11 +350,13 @@ export const commands: Command[] = [
     path: ["devices", "scopes"],
     tool: "set_device_scopes",
     description:
-      "Grant or revoke a device's SMS/voice capabilities. Android local consent is also required.",
+      "Grant or revoke a device's capability scopes (sms, voice, notifications, signals). Explicit Android local consent is also required.",
     positional: ["deviceId"],
     input: z.object({
       deviceId,
-      scopes: scopes.describe("Capability scopes: sms, voice. Pass [] to revoke all."),
+      scopes: scopes.describe(
+        "Capability scopes: sms, voice, notifications, signals. Pass [] to revoke all.",
+      ),
     }),
     run: ({ client }, { deviceId, scopes }) =>
       client.request("PATCH", route("devices", deviceId, "capabilities"), {
@@ -303,7 +367,7 @@ export const commands: Command[] = [
     path: ["devices", "events"],
     tool: "device_events",
     description:
-      "Read call/health events after a sequence number. Archive them externally for long-term history.",
+      "Read device events (voice, notifications, signals) after a sequence number. Archive them externally for long-term history.",
     positional: ["deviceId"],
     input: z.object({
       deviceId,
@@ -313,10 +377,20 @@ export const commands: Command[] = [
         .nonnegative()
         .default(0)
         .describe("Return events with a higher sequence number."),
+      type: z
+        .enum([
+          "voice.call",
+          "voice.health",
+          "notifications.posted",
+          "notifications.removed",
+          "signals.status",
+        ])
+        .optional()
+        .describe("Filter to one event type."),
     }),
-    run: ({ client }, { deviceId, after }) =>
+    run: ({ client }, { deviceId, after, type }) =>
       client.request("GET", route("devices", deviceId, "events"), {
-        query: { after },
+        query: { after, type },
       }),
   }),
 
@@ -578,11 +652,162 @@ export const commands: Command[] = [
     callId: z.string().describe("callId of the current call."),
     digit: z.string().describe("One of 0-9, *, #, A-D."),
   }),
+
+  notifications(
+    "list",
+    "Queue a request for active status-bar notifications on the phone.",
+    {
+      packageName: z
+        .string()
+        .min(1)
+        .max(256)
+        .optional()
+        .describe(
+          "Filter to a single Android package name (intersected with persisted allow/deny filters).",
+        ),
+      includeOngoing: z
+        .boolean()
+        .optional()
+        .describe("Include ongoing/foreground notifications. Defaults to false."),
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(100)
+        .optional()
+        .describe("Maximum notifications to return (1-100, default 50)."),
+    },
+  ),
+  notifications(
+    "dismiss",
+    "Queue dismissal of an active clearable notification on the phone.",
+    {
+      key: z
+        .string()
+        .min(1)
+        .max(512)
+        .describe(
+          "Notification key from notifications.list or notifications.posted.",
+        ),
+    },
+  ),
+  notifications(
+    "action",
+    "Queue invocation of an action button or inline reply on an active notification on the phone.",
+    {
+      key: z
+        .string()
+        .min(1)
+        .max(512)
+        .describe(
+          "Notification key from notifications.list or notifications.posted.",
+        ),
+      actionIndex: z
+        .number()
+        .int()
+        .min(0)
+        .max(19)
+        .describe(
+          "0-based action index from the notification's actions array.",
+        ),
+      replyText: z
+        .string()
+        .min(1)
+        .max(2000)
+        .optional()
+        .describe(
+          "Inline reply text for replyable actions (omit for button actions).",
+        ),
+    },
+  ),
+  notifications(
+    "configure",
+    "Queue notification mirroring filter settings for the phone.",
+    {
+      allowPackages: z
+        .array(z.string().min(1).max(256))
+        .max(100)
+        .optional()
+        .describe(
+          "Allowlist of Android package names to mirror; empty array allows all non-denied packages.",
+        ),
+      denyPackages: z
+        .array(z.string().min(1).max(256))
+        .max(100)
+        .optional()
+        .describe(
+          "Denylist of Android package names to exclude. SIMP's own package is always excluded.",
+        ),
+      includeOngoing: z
+        .boolean()
+        .optional()
+        .describe("Whether to mirror ongoing notifications (default false)."),
+      maxTextLength: z
+        .number()
+        .int()
+        .min(64)
+        .max(2000)
+        .optional()
+        .describe(
+          "Maximum character length for mirrored text fields (64-2000, default 500).",
+        ),
+    },
+  ),
+
+  signals(
+    "status",
+    "Queue a live device signals snapshot (battery, network, SIM/radio, resources, permissions).",
+    {},
+  ),
+  signals("call_log", "Queue a cursor-based Android call-log query on the phone.", {
+    ...logCursor,
+    type: z
+      .enum([
+        "incoming",
+        "outgoing",
+        "missed",
+        "rejected",
+        "blocked",
+        "voicemail",
+        "all",
+      ])
+      .optional()
+      .describe("Call type filter (default all)."),
+    number: z
+      .string()
+      .min(1)
+      .max(64)
+      .optional()
+      .describe("Filter by phone number."),
+    ...logPage,
+  }),
+  signals("sms_log", "Queue a cursor-based Android SMS-log query on the phone.", {
+    ...logCursor,
+    box: z
+      .enum(["inbox", "sent", "draft", "outbox", "failed", "all"])
+      .optional()
+      .describe("SMS box filter (default all)."),
+    address: z
+      .string()
+      .min(1)
+      .max(64)
+      .optional()
+      .describe("Filter by sender/recipient address."),
+    ...logPage,
+    maxBodyLength: z
+      .number()
+      .int()
+      .min(0)
+      .max(2000)
+      .optional()
+      .describe("Max characters per message body (0-2000, default 1000)."),
+  }),
+
   define({
     path: ["commands", "get"],
     tool: "command_result",
     description:
-      "Read the dispatch outcome of a queued command. Carrier delivery and call end are separate events.",
+      "Read the outcome of a queued command (status, result, or error). Carrier delivery and call end are separate events.",
     positional: ["deviceId", "commandId"],
     input: z.object({ deviceId, commandId: z.guid() }),
     async run({ client }, { deviceId, commandId }) {

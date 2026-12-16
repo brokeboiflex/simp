@@ -12,6 +12,7 @@ import {
   object,
   wakeMessage,
   type CommandInput,
+  type DeviceEvent,
   type ResultInput,
   type Scope,
   type StateStore,
@@ -21,6 +22,7 @@ import { FcmClient, type FcmConfig } from "../fcm.js";
 import { MAX_MMS_BYTES } from "../mms.js";
 import { createSender, type Sender, type SenderConfig } from "../sender.js";
 import { canonicalId } from "../utils.js";
+import { enqueueDeviceEventWebhook } from "../webhooks.js";
 import { publicData, smsRoutes } from "./sms-routes.js";
 
 export { publicData };
@@ -32,6 +34,13 @@ export interface GatewayConfig {
   fcm: FcmConfig;
   onEvent?: SenderConfig["onEvent"];
   /**
+   * In-process observer for newly stored device events (`voice.*`, `notifications.*`,
+   * `signals.*`). Fires once per newly stored event over WebSocket or HTTP; never on
+   * duplicate replay. Observer errors are logged and isolated so the durable commit
+   * and device acknowledgement still succeed.
+   */
+  onDeviceEvent?: (deviceId: string, event: DeviceEvent) => Promise<void> | void;
+  /**
    * Runs after a phone registers, with the metadata of the enrollment it used (null for a
    * server-secret registration). A throw fails the registration response.
    */
@@ -40,6 +49,9 @@ export interface GatewayConfig {
 
 /** Request body limit for hosts: base64 of the largest MMS (5 MiB decoded) plus 128 KiB for the rest of the JSON. */
 export const MAX_REQUEST_BODY_BYTES = Math.ceil(MAX_MMS_BYTES / 3) * 4 + 131072;
+
+/** WebSocket payload limit for hosts: fits a max-size 128 KiB command result plus framing overhead. */
+export const MAX_WS_PAYLOAD_BYTES = 262144;
 
 /** The host's WebSocket connection, whatever library provides it. */
 export interface SocketPeer {
@@ -82,6 +94,12 @@ interface Session {
 }
 
 const HEARTBEAT_MS = 75000;
+const resultInput = (body: Record<string, any>): ResultInput => ({
+  commandId: body.commandId,
+  status: body.status,
+  ...(body.result !== undefined ? { result: body.result } : {}),
+  ...(body.error !== undefined ? { error: body.error } : {}),
+});
 const json = (data: unknown, status = 200) =>
   Response.json({ data }, { status });
 const errorResponse = (error: unknown) => {
@@ -114,6 +132,21 @@ function routeParts(request: Request) {
 export function createGateway(config: GatewayConfig): Gateway {
   if (!config.serverSecret) throw new Error("SERVER_SECRET is required");
   const control = new ControlPlane(config.stores.devices, config.state);
+  control.onEvent = async (deviceId, event) => {
+    if (config.stores.webhooks) {
+      try {
+        await enqueueDeviceEventWebhook(config.stores.webhooks, deviceId, event);
+      } catch (error) {
+        console.error(
+          "SIMP webhook fan-out failed:",
+          error instanceof Error ? error.name : "unknown",
+        );
+      }
+    }
+    if (config.onDeviceEvent) {
+      await config.onDeviceEvent(deviceId, event);
+    }
+  };
   const fcm = new FcmClient(config.fcm);
   const sockets = new Map<string, Session>();
   const activeCalls = new Map<string, { callId: string; mode: string }>();
@@ -153,12 +186,13 @@ export function createGateway(config: GatewayConfig): Gateway {
     pair?.device?.peer?.close(1000, "Call ended");
     pair?.consumer?.peer?.close(1000, "Call ended");
   }
-  control.onGrantsChanged = (deviceId) => {
+  control.onGrantsChanged = (deviceId, grants) => {
+    deviceId = canonicalId(deviceId);
     const session = sockets.get(deviceId);
     session?.peer?.send(
       JSON.stringify({
         kind: "ready",
-        grants: [],
+        grants,
         capabilities: [],
         health: {},
         lastSeenAt: Date.now(),
@@ -176,13 +210,13 @@ export function createGateway(config: GatewayConfig): Gateway {
   const updateDevice = sender.updateDevice;
   sender.updateDevice = async (deviceId, input) => {
     const device = await updateDevice(deviceId, input);
-    if (!device.enabled) control.onGrantsChanged(deviceId);
+    if (!device.enabled) control.onGrantsChanged(deviceId, []);
     return device;
   };
   const revokeDevice = sender.revokeDevice;
   sender.revokeDevice = async (deviceId) => {
     const device = await revokeDevice(deviceId);
-    control.onGrantsChanged(deviceId);
+    control.onGrantsChanged(deviceId, []);
     return device;
   };
   const timer = setInterval(() => {
@@ -203,6 +237,8 @@ export function createGateway(config: GatewayConfig): Gateway {
       throw new HttpError(403, "Key revoked");
     if (typeof message !== "string")
       throw new HttpError(400, "Control messages must be JSON");
+    if (Buffer.byteLength(message, "utf8") > MAX_WS_PAYLOAD_BYTES)
+      throw new HttpError(400, "Control frame too large");
     const frame = JSON.parse(message);
     object(frame);
     session.lastSeen = Date.now();
@@ -220,7 +256,7 @@ export function createGateway(config: GatewayConfig): Gateway {
       );
       await deliver(session.deviceId);
     } else if (frame.kind === "result") {
-      await control.complete(session.deviceId, frame as ResultInput);
+      await control.complete(session.deviceId, resultInput(frame));
       peer.send(
         JSON.stringify({ kind: "result.ack", commandId: frame.commandId }),
       );
@@ -478,20 +514,37 @@ export function createGateway(config: GatewayConfig): Gateway {
             method === "POST"
           ) {
             await deviceAuth(req, deviceId);
-            return json(
-              await control.complete(
-                deviceId,
-                (await req.json()) as ResultInput,
-              ),
-            );
+            const body = await req.json();
+            object(body);
+            return json(await control.complete(deviceId, resultInput(body)));
           }
-          if (resource === "events" && parts.length === 3 && method === "GET")
-            return json(
-              await control.events(
-                deviceId,
-                Number(url.searchParams.get("after") ?? 0),
-              ),
-            );
+          if (resource === "events" && parts.length === 3) {
+            if (method === "GET") {
+              const afterParam = url.searchParams.get("after");
+              const after =
+                afterParam === null
+                  ? 0
+                  : /^\d+$/.test(afterParam)
+                    ? Number(afterParam)
+                    : Number.NaN;
+              const type = url.searchParams.has("type")
+                ? url.searchParams.get("type")!
+                : undefined;
+              return json(await control.events(deviceId, after, type));
+            }
+            if (method === "POST") {
+              await deviceAuth(req, deviceId);
+              const body = await req.json();
+              object(body);
+              return json(
+                await control.event(deviceId, {
+                  id: body.id,
+                  type: body.type,
+                  data: body.data,
+                }),
+              );
+            }
+          }
           if (resource === "capabilities" && parts.length === 3) {
             if (method === "GET") {
               if (!verifyServerSecret(req, config.serverSecret))

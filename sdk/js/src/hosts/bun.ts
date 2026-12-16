@@ -1,4 +1,4 @@
-import type { Gateway, GatewaySocket } from "../gateway/index.js";
+import { MAX_WS_PAYLOAD_BYTES, type Gateway, type GatewaySocket } from "../gateway/index.js";
 
 /** The parts of Bun's ServerWebSocket and Server the gateway uses, typed structurally so the SDK needs no Bun types. */
 interface BunSocket {
@@ -23,7 +23,7 @@ export function bunHandlers(gateway: Gateway) {
       return Response.json({ success: false, error: "Upgrade failed" }, { status: 400 });
     },
     websocket: {
-      maxPayloadLength: 65536,
+      maxPayloadLength: MAX_WS_PAYLOAD_BYTES,
       idleTimeout: 90,
       backpressureLimit: 65536,
       open(ws: BunSocket) {

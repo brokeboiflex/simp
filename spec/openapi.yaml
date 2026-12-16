@@ -2,8 +2,8 @@ openapi: 3.1.0
 
 info:
   title: SIMP HTTP API
-  version: 0.2.0
-  summary: SMS and voice control between the SIMP Android app and backend hosts.
+  version: 0.3.0
+  summary: SMS, voice, notifications, and signals control between the SIMP Android app and backend hosts.
   description: |
     This document is the source of truth for the HTTP surface of the SIMP protocol. Every backend SDK (`sdk/js/`, future `sdk/python/`,
     `sdk/go/`, ...) MUST serve these routes with these shapes.
@@ -38,7 +38,7 @@ tags:
   - name: Stats
     description: Aggregate counts across all devices.
   - name: Webhooks
-    description: Event subscriptions and the delivery queue (admin).
+    description: Event subscriptions (SMS and device control events) and the delivery queue (admin).
 
 # ──────────────────────────────────────────────────────────────────────────
 # Security schemes
@@ -549,6 +549,13 @@ paths:
     post:
       tags: [Webhooks]
       summary: Create a webhook subscription
+      description: |
+        Subscribes `deliveryUrl` to one or more exact event names — SMS events
+        (`message.received`, `message.sent`, `message.delivered`,
+        `message.failed`, `message.status`) and/or SIMP device control events
+        (`notifications.posted`, `notifications.removed`, `signals.status`,
+        `voice.call`, `voice.health`). See `webhooks.md` for payload shapes,
+        HMAC-SHA256 signing, and retry behavior.
       security:
         - ServerSecret: []
       requestBody:
@@ -562,6 +569,7 @@ paths:
                 events:
                   type: array
                   minItems: 1
+                  description: Exact event names from `webhooks.md` (SMS and/or device control events).
                   items: { type: string }
                 deliveryUrl: { type: string, format: uri }
                 signingSecret: { type: string }
@@ -599,6 +607,10 @@ paths:
     patch:
       tags: [Webhooks]
       summary: Update a subscription
+      description: |
+        Updates a subscription's active flag, subscribed `events` (SMS and/or
+        device control event names per `webhooks.md`), `deliveryUrl`, or
+        `signingSecret`.
       security:
         - ServerSecret: []
       requestBody:
@@ -611,6 +623,7 @@ paths:
                 isActive: { type: boolean }
                 events:
                   type: array
+                  description: Exact event names from `webhooks.md` (SMS and/or device control events).
                   items: { type: string }
                 deliveryUrl: { type: string, format: uri }
                 signingSecret: { type: string }
@@ -657,7 +670,7 @@ paths:
       tags: [Devices]
       operationId: createEnrollment
       summary: Create one-use enrollment
-      description: See core/transport.md and modules/voice/README.md for wire shapes and lifecycle.
+      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals) for wire shapes and lifecycle.
       security:
         - ServerSecret: []
       requestBody:
@@ -691,7 +704,7 @@ paths:
       tags: [Devices]
       operationId: submitCommand
       summary: Queue a signed capability command
-      description: See core/transport.md and modules/voice/README.md for wire shapes and lifecycle.
+      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals) for wire shapes and lifecycle.
       security:
         - ServerSecret: []
       requestBody:
@@ -717,7 +730,7 @@ paths:
       tags: [Devices]
       operationId: pendingCommands
       summary: Pull pending signed commands
-      description: See core/transport.md and modules/voice/README.md for wire shapes and lifecycle.
+      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals) for wire shapes and lifecycle.
       security:
         - DeviceApiKey: []
       responses:
@@ -747,7 +760,7 @@ paths:
       tags: [Devices]
       operationId: getCommand
       summary: Read command outcome
-      description: See core/transport.md and modules/voice/README.md for wire shapes and lifecycle.
+      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals) for wire shapes and lifecycle.
       security:
         - ServerSecret: []
         - DeviceApiKey: []
@@ -772,7 +785,7 @@ paths:
       tags: [Devices]
       operationId: completeCommand
       summary: Acknowledge command execution
-      description: See core/transport.md and modules/voice/README.md for wire shapes and lifecycle.
+      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals) for wire shapes and lifecycle.
       security:
         - DeviceApiKey: []
       requestBody:
@@ -802,7 +815,7 @@ paths:
       tags: [Devices]
       operationId: listDeviceEvents
       summary: Replay retained events
-      description: See core/transport.md and modules/voice/README.md for wire shapes and lifecycle.
+      description: See core/transport.md and module specs (modules/voice, modules/notifications, modules/signals) for wire shapes and lifecycle.
       security:
         - ServerSecret: []
         - DeviceApiKey: []
@@ -810,6 +823,17 @@ paths:
         - in: query
           name: after
           schema: { type: integer, minimum: 0, default: 0 }
+        - in: query
+          name: type
+          description: Optional exact event type filter.
+          schema:
+            type: string
+            enum:
+              - voice.call
+              - voice.health
+              - notifications.posted
+              - notifications.removed
+              - signals.status
       responses:
         "200":
           description: Successful response.
@@ -825,6 +849,32 @@ paths:
                       $ref: "./schemas/control.json#/$defs/Event"
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
+    post:
+      tags: [Devices]
+      operationId: publishDeviceEvent
+      summary: Publish a device event
+      description: See core/transport.md, webhooks.md, and module specs (modules/voice, modules/notifications, modules/signals) for wire shapes, webhook fan-out, and lifecycle. Deduplicates by event id.
+      security:
+        - DeviceApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: "./schemas/control.json#/$defs/EventInput"
+      responses:
+        "200":
+          description: Event recorded or deduplicated.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "./schemas/control.json#/$defs/Event"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
 
   /devices/{deviceId}/capabilities:
     parameters:
@@ -833,7 +883,7 @@ paths:
       tags: [Devices]
       operationId: getDeviceCapabilities
       summary: Read device capabilities and health
-      description: See core/transport.md and modules/voice/README.md for wire shapes and lifecycle.
+      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals) for wire shapes and lifecycle.
       security:
         - ServerSecret: []
         - DeviceApiKey: []
@@ -854,7 +904,7 @@ paths:
       tags: [Devices]
       operationId: setDeviceScopes
       summary: Set capability grants
-      description: See core/transport.md and modules/voice/README.md for wire shapes and lifecycle.
+      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals) for wire shapes and lifecycle.
       security:
         - ServerSecret: []
       requestBody:
@@ -878,7 +928,9 @@ paths:
                     properties:
                       grants:
                         type: array
-                        items: { enum: [sms, voice] }
+                        maxItems: 4
+                        uniqueItems: true
+                        items: { enum: [sms, voice, notifications, signals] }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
@@ -889,7 +941,7 @@ paths:
       tags: [Devices]
       operationId: openDeviceSocket
       summary: Upgrade the device control WebSocket
-      description: See core/transport.md and modules/voice/README.md for wire shapes and lifecycle.
+      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals) for wire shapes and lifecycle.
       security:
         - DeviceApiKey: []
       responses:

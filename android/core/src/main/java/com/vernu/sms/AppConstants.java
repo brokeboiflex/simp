@@ -14,7 +14,9 @@ public class AppConstants {
 
     public static final String[] requiredPermissions = com.vernu.sms.core.BuildConfig.SMS_ENABLED
             ? new String[]{Manifest.permission.SEND_SMS, Manifest.permission.READ_SMS, Manifest.permission.RECEIVE_SMS, Manifest.permission.RECEIVE_MMS, Manifest.permission.READ_PHONE_STATE}
-            : new String[]{Manifest.permission.READ_PHONE_STATE};
+            : com.vernu.sms.core.BuildConfig.PHONE_STATE_ENABLED
+            ? new String[]{Manifest.permission.READ_PHONE_STATE}
+            : new String[]{};
 
     public static final String SHARED_PREFS_DEVICE_ID_KEY = "DEVICE_ID";
     public static final String SHARED_PREFS_API_KEY_KEY = "API_KEY";

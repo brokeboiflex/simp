@@ -12,7 +12,21 @@ export interface StateStore {
   /** Loads the object without locking or persisting it; `view` must not rely on changing it. */
   read<T>(key: string, view: (state: Record<string, any>) => T): Promise<T>;
 }
-export type Scope = "sms" | "voice";
+export const ALL_SCOPES = ["sms", "voice", "notifications", "signals"] as const;
+export type Scope = (typeof ALL_SCOPES)[number];
+export const EVENT_TYPES = [
+  "voice.call",
+  "voice.health",
+  "notifications.posted",
+  "notifications.removed",
+  "signals.status",
+] as const;
+export type DeviceEventType = (typeof EVENT_TYPES)[number];
+export const MAX_COMMAND_BYTES = 32768;
+export const MAX_RESULT_BYTES = 131072;
+export const MAX_HEALTH_BYTES = 16384;
+export const MAX_EVENT_BYTES = 8192;
+const MAX_PENDING_BYTES = 700000;
 export interface Command {
   version: 1; id: string; deviceId: string; type: string; scope: Scope;
   params: Record<string, any>; idempotencyKey: string; createdAt: number; expiresAt: number;
@@ -30,28 +44,71 @@ export interface CommandInput {
 export interface ResultInput {
   commandId: string; status: "succeeded" | "failed" | "indeterminate"; result?: unknown; error?: string;
 }
+const isPlainObject = (value: unknown): value is Record<string, any> =>
+  Boolean(value) && typeof value === "object" && !Array.isArray(value);
 export function object(value: unknown): asserts value is Record<string, any> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw badRequest("Expected object");
+  if (!isPlainObject(value)) throw badRequest("Expected object");
 }
+const scopeSet = new Set<string>(ALL_SCOPES);
 export function scopes(value: unknown): Scope[] {
-  if (!Array.isArray(value) || value.some(v => v !== "sms" && v !== "voice"))
-    throw badRequest("scopes must contain only sms and/or voice");
+  if (!Array.isArray(value) || value.some(v => typeof v !== "string" || !scopeSet.has(v)))
+    throw badRequest("scopes must contain only sms, voice, notifications, and/or signals");
   if (new Set(value).size !== value.length) throw badRequest("scopes must not repeat a scope");
-  return [...value];
+  return [...value] as Scope[];
 }
-const types = new Set(["sms.send", "mms.send", "voice.preflight", "voice.configure", "voice.dial", "voice.answer", "voice.hangup", "voice.dtmf"]);
+export function scopeOf(type: string): Scope | undefined {
+  // mms.send runs under the sms scope (spec/modules/sms/README.md, MMS).
+  if (type.startsWith("sms.") || type.startsWith("mms.")) return "sms";
+  if (type.startsWith("voice.")) return "voice";
+  if (type.startsWith("notifications.")) return "notifications";
+  if (type.startsWith("signals.")) return "signals";
+  return undefined;
+}
+const commandTypes = new Set([
+  "sms.send", "mms.send",
+  "voice.preflight", "voice.configure", "voice.dial", "voice.answer", "voice.hangup", "voice.dtmf",
+  "notifications.list", "notifications.dismiss", "notifications.action", "notifications.configure",
+  "signals.status", "signals.call_log", "signals.sms_log",
+]);
+const eventTypes = new Set<string>(EVENT_TYPES);
+const PACKAGE_RE = /^[a-zA-Z0-9._-]{1,256}$/;
+const CALL_LOG_TYPES = new Set(["incoming", "outgoing", "missed", "rejected", "blocked", "voicemail", "all"]);
+const SMS_LOG_BOXES = new Set(["inbox", "sent", "draft", "outbox", "failed", "all"]);
+const NOTIFICATION_REMOVED_REASONS = new Set(["click", "cancel", "cancel_all", "app_cancel", "timeout", "listener_cancel", "other"]);
+const SIGNAL_STATUS_REASONS = new Set(["initial", "battery", "network", "sim", "periodic"]);
+const isPackageName = (v: unknown): v is string => typeof v === "string" && PACKAGE_RE.test(v);
+const isCleanString = (v: unknown, min: number, max: number): v is string =>
+  typeof v === "string" && v.length >= min && v.length <= max && !/[\r\n\0]/.test(v);
+const isNonBlankCleanString = (v: unknown, max: number): v is string =>
+  isCleanString(v, 1, max) && v.trim().length > 0;
+const isNonNegInt = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
+const isIntInRange = (v: unknown, min: number, max: number): v is number =>
+  Number.isInteger(v) && (v as number) >= min && (v as number) <= max;
+const utf8Bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "utf8");
+function allowedKeys(obj: Record<string, any>, keys: readonly string[], label: string) {
+  const allowed = new Set(keys);
+  for (const key of Object.keys(obj)) if (!allowed.has(key)) throw badRequest(`Unknown ${label} parameter: ${key}`);
+}
+function validateLogWindow(p: Record<string, any>) {
+  if (p.since !== undefined && !isNonNegInt(p.since)) throw badRequest("Invalid since");
+  if (p.until !== undefined && !isNonNegInt(p.until)) throw badRequest("Invalid until");
+  if (p.since !== undefined && p.until !== undefined && p.since > p.until) throw badRequest("since must be <= until");
+  if (p.afterId !== undefined && !isNonNegInt(p.afterId)) throw badRequest("Invalid afterId");
+  if (p.limit !== undefined && !isIntInRange(p.limit, 1, 100)) throw badRequest("Invalid limit");
+  if (p.order !== undefined && p.order !== "asc" && p.order !== "desc") throw badRequest("Invalid order");
+}
 export function validateCommand(input: CommandInput): Scope {
   object(input); object(input.params);
-  if (!types.has(input.type)) throw badRequest("Unknown command type");
+  if (!commandTypes.has(input.type)) throw badRequest("Unknown command type");
   if (typeof input.idempotencyKey !== "string" || !input.idempotencyKey.length || input.idempotencyKey.length > 128)
     throw badRequest("idempotencyKey is required (1-128 characters)");
-  // mms.send runs under the sms scope (spec/modules/sms/README.md, MMS).
-  const scope: Scope = input.type.startsWith("voice.") ? "voice" : "sms";
-  if (input.ttlMs !== undefined && (!Number.isInteger(input.ttlMs) || input.ttlMs < 1000 || input.ttlMs > (scope === "voice" ? 300000 : 86400000)))
+  const scope = scopeOf(input.type)!;
+  const maxTtl = scope === "sms" ? 86400000 : 300000;
+  if (input.ttlMs !== undefined && (!Number.isInteger(input.ttlMs) || input.ttlMs < 1000 || input.ttlMs > maxTtl))
     throw badRequest("Invalid command TTL");
   const p = input.params;
   const text = (key: string, max = 256) => {
-    if (typeof p[key] !== "string" || !p[key].length || p[key].length > max || /[\r\n\0]/.test(p[key])) throw badRequest(`Invalid ${key}`);
+    if (!isCleanString(p[key], 1, max)) throw badRequest(`Invalid ${key}`);
   };
   if (p.simNumber !== undefined && (!Number.isInteger(p.simNumber) || p.simNumber < 1 || p.simNumber > MAX_SIM_NUMBER)) throw badRequest("Invalid SIM slot");
   if (input.type === "voice.dial") {
@@ -81,7 +138,63 @@ export function validateCommand(input: CommandInput): Scope {
         !Array.isArray(p.attachments) || !p.attachments.length || p.attachments.length > MAX_MMS_ATTACHMENTS ||
         !p.attachments.every(isAttachmentMetadata)) throw badRequest("Invalid MMS command");
   }
-  if (JSON.stringify(input).length > 32768) throw badRequest("Command too large");
+  if (input.type === "notifications.list") {
+    allowedKeys(p, ["packageName", "includeOngoing", "limit"], input.type);
+    if (p.packageName !== undefined && !isPackageName(p.packageName)) throw badRequest("Invalid packageName");
+    if (p.includeOngoing !== undefined && typeof p.includeOngoing !== "boolean") throw badRequest("Invalid includeOngoing");
+    if (p.limit !== undefined && !isIntInRange(p.limit, 1, 100)) throw badRequest("Invalid limit");
+  }
+  if (input.type === "notifications.dismiss") {
+    allowedKeys(p, ["key"], input.type);
+    if (!isNonBlankCleanString(p.key, 512)) throw badRequest("Invalid key");
+  }
+  if (input.type === "notifications.action") {
+    allowedKeys(p, ["key", "actionIndex", "replyText"], input.type);
+    if (!isNonBlankCleanString(p.key, 512)) throw badRequest("Invalid key");
+    if (!isIntInRange(p.actionIndex, 0, 19)) throw badRequest("Invalid actionIndex");
+    if (
+      p.replyText !== undefined &&
+      (typeof p.replyText !== "string" ||
+        p.replyText.length < 1 ||
+        p.replyText.length > 2000 ||
+        p.replyText.trim().length === 0 ||
+        /\0/.test(p.replyText))
+    ) {
+      throw badRequest("Invalid replyText");
+    }
+  }
+  if (input.type === "notifications.configure") {
+    allowedKeys(p, ["allowPackages", "denyPackages", "includeOngoing", "maxTextLength"], input.type);
+    if (p.allowPackages === undefined && p.denyPackages === undefined && p.includeOngoing === undefined && p.maxTextLength === undefined)
+      throw badRequest("notifications.configure requires at least one setting");
+    for (const field of ["allowPackages", "denyPackages"] as const) {
+      if (p[field] !== undefined) {
+        if (!Array.isArray(p[field]) || p[field].length > 100 || !p[field].every(isPackageName))
+          throw badRequest(`Invalid ${field}`);
+        if (new Set(p[field]).size !== p[field].length)
+          throw badRequest(`Duplicate package name in ${field}`);
+      }
+    }
+    if (p.includeOngoing !== undefined && typeof p.includeOngoing !== "boolean") throw badRequest("Invalid includeOngoing");
+    if (p.maxTextLength !== undefined && !isIntInRange(p.maxTextLength, 64, 2000)) throw badRequest("Invalid maxTextLength");
+  }
+  if (input.type === "signals.status") {
+    allowedKeys(p, [], input.type);
+  }
+  if (input.type === "signals.call_log") {
+    allowedKeys(p, ["since", "until", "afterId", "type", "number", "limit", "order"], input.type);
+    validateLogWindow(p);
+    if (p.type !== undefined && (typeof p.type !== "string" || !CALL_LOG_TYPES.has(p.type))) throw badRequest("Invalid call log type");
+    if (p.number !== undefined && !isCleanString(p.number, 1, 64)) throw badRequest("Invalid number");
+  }
+  if (input.type === "signals.sms_log") {
+    allowedKeys(p, ["since", "until", "afterId", "box", "address", "limit", "order", "maxBodyLength"], input.type);
+    validateLogWindow(p);
+    if (p.box !== undefined && (typeof p.box !== "string" || !SMS_LOG_BOXES.has(p.box))) throw badRequest("Invalid SMS log box");
+    if (p.address !== undefined && !isCleanString(p.address, 1, 64)) throw badRequest("Invalid address");
+    if (p.maxBodyLength !== undefined && !isIntInRange(p.maxBodyLength, 0, 2000)) throw badRequest("Invalid maxBodyLength");
+  }
+  if (utf8Bytes(input) > MAX_COMMAND_BYTES) throw badRequest("Command too large");
   return scope;
 }
 function canonical(value: any): string {
@@ -104,19 +217,31 @@ export function wakeMessage(fcmToken: string): FcmMessage {
 }
 export class ControlPlane {
   onQueued: (deviceId: string) => Promise<void> = async () => {};
-  onGrantsChanged: (deviceId: string) => void = () => {};
+  onGrantsChanged: (deviceId: string, grants: Scope[]) => void = () => {};
+  onEvent: (deviceId: string, event: DeviceEvent) => Promise<void> | void = () => {};
   constructor(readonly devices: DeviceStore, readonly store: StateStore, private now = Date.now) {}
-  private tx<T>(deviceId: string, fn: (s: ReturnType<typeof stateDefaults>) => T) {
+  private tx<T>(deviceId: string, fn: (s: ReturnType<typeof stateDefaults>) => T, preserve?: { commandId?: string; eventId?: string }) {
     if (!isUuid(deviceId)) throw badRequest("Invalid device id");
     // State keys use the lowercase id, so case never selects a different device state.
     return this.store.transact(`device:${canonicalId(deviceId)}`, raw => {
       const s = stateDefaults(raw); const result = fn(s);
       s.events = s.events.slice(-500);
-      const done = s.commands.filter(c => c.status !== "pending").slice(-100);
+      const doneAll = s.commands.filter(c => c.status !== "pending");
+      const done = preserve?.commandId
+        ? [...doneAll.filter(c => c.id !== preserve.commandId).slice(-99), ...doneAll.filter(c => c.id === preserve.commandId)]
+        : doneAll.slice(-100);
       s.commands = [...done, ...s.commands.filter(c => c.status === "pending")];
-      const size = () => Buffer.byteLength(JSON.stringify(s));
-      while (size() > 700000 && s.events.length) s.events.shift();
-      while (size() > 800000 && s.commands.some(c => c.status !== "pending")) s.commands.splice(s.commands.findIndex(c => c.status !== "pending"), 1);
+      const size = () => Buffer.byteLength(JSON.stringify(s), "utf8");
+      while (size() > 700000) {
+        const idx = s.events.findIndex(e => e.id !== preserve?.eventId);
+        if (idx === -1) break;
+        s.events.splice(idx, 1);
+      }
+      while (size() > 800000) {
+        const idx = s.commands.findIndex(c => c.status !== "pending" && c.id !== preserve?.commandId);
+        if (idx === -1) break;
+        s.commands.splice(idx, 1);
+      }
       if (size() > 900000) throw new HttpError(429, "Device queue is full");
       return result;
     });
@@ -158,8 +283,11 @@ export class ControlPlane {
       for (const c of s.commands) if (c.status === "pending" && c.expiresAt <= now) c.status = "expired";
       const pending = s.commands.filter(c => c.status === "pending");
       if (pending.length >= 500) throw new HttpError(429, "Device queue is full");
-      s.commands = [...s.commands.filter(c => c.status !== "pending").slice(-100), ...pending];
       const command: CommandRecord = { ...envelope, status: envelope.expiresAt <= now ? "expired" : "pending" };
+      const nextPending = command.status === "pending" ? [...pending, command] : pending;
+      // Reserve headroom below the 900 KB state cap for a 128 KiB command result and 16 KiB health update.
+      if (utf8Bytes(nextPending) > MAX_PENDING_BYTES) throw new HttpError(429, "Device queue is full");
+      s.commands = [...s.commands.filter(c => c.status !== "pending").slice(-100), ...pending];
       s.commands.push(command); return command;
     });
     // A failed wake must never roll back the durable queue or cause a duplicate send.
@@ -185,23 +313,24 @@ export class ControlPlane {
     deviceId = canonicalId(deviceId);
     object(input);
     if (!["succeeded", "failed", "indeterminate"].includes(input.status) || !isUuid(input.commandId)) throw badRequest("Invalid command result");
-    if (JSON.stringify(input).length > 32768) throw badRequest("Result too large");
+    if (utf8Bytes(input) > MAX_RESULT_BYTES) throw badRequest("Result too large");
     const now = this.now();
+    const commandId = canonicalId(input.commandId);
     return this.tx(deviceId, s => {
-      const c = s.commands.find(c => c.id === canonicalId(input.commandId));
+      const c = s.commands.find(c => c.id === commandId);
       if (!c) throw notFound("Command not found");
       if (c.status !== "pending") return c;
       c.status = input.status; c.finishedAt = now;
       if (input.result !== undefined) c.result = input.result;
       if (typeof input.error === "string") c.error = input.error.slice(0, 1000);
       return c;
-    });
+    }, { commandId });
   }
   async presence(deviceId: string, capabilities: unknown, health: unknown) {
     deviceId = canonicalId(deviceId);
     const caps = capabilities === undefined ? undefined : scopes(capabilities);
     object(health);
-    if (JSON.stringify(health).length > 8192) throw badRequest("Health too large");
+    if (utf8Bytes(health) > MAX_HEALTH_BYTES) throw badRequest("Health too large");
     const now = this.now();
     return this.tx(deviceId, s => { if (caps) s.capabilities = caps; s.health = health; s.lastSeenAt = now; });
   }
@@ -213,26 +342,53 @@ export class ControlPlane {
     deviceId = canonicalId(deviceId);
     const grants = scopes(value); await this.requireEnabled(deviceId);
     const result = await this.tx(deviceId, s => { s.grants = grants; return { grants }; });
-    this.onGrantsChanged(deviceId); return result;
+    this.onGrantsChanged(deviceId, grants); return result;
   }
   async event(deviceId: string, event: { id: string; type: string; data: Record<string, any> }) {
     deviceId = canonicalId(deviceId);
     object(event); object(event.data);
-    if (!isUuid(event.id) || !["voice.call", "voice.health"].includes(event.type) || JSON.stringify(event).length > 8192) throw badRequest("Invalid event");
-    if (event.type === "voice.call" && (typeof event.data.callId !== "string" || event.data.callId.length > 128 ||
-        !["ringing", "dialing", "active", "ended", "failed"].includes(event.data.state) || !["sip", "raw"].includes(event.data.mode))) throw badRequest("Invalid call event");
+    if (!isUuid(event.id) || typeof event.type !== "string" || !eventTypes.has(event.type)) throw badRequest("Invalid event");
+    const id = canonicalId(event.id);
+    if (utf8Bytes({ id, type: event.type, data: event.data }) > MAX_EVENT_BYTES) throw badRequest("Event too large");
+    const d = event.data;
+    if (event.type === "voice.call" && (typeof d.callId !== "string" || !d.callId.length || d.callId.length > 128 ||
+        !["ringing", "dialing", "active", "ended", "failed"].includes(d.state) || !["sip", "raw"].includes(d.mode)))
+      throw badRequest("Invalid call event");
+    if (event.type === "notifications.posted" && (!isNonBlankCleanString(d.key, 512) || !isPackageName(d.packageName) || !isNonNegInt(d.postTime)))
+      throw badRequest("Invalid notification event");
+    if (event.type === "notifications.removed" && (!isNonBlankCleanString(d.key, 512) || !isPackageName(d.packageName) || !isNonNegInt(d.removedAt) ||
+        (d.reason !== undefined && (typeof d.reason !== "string" || !NOTIFICATION_REMOVED_REASONS.has(d.reason)))))
+      throw badRequest("Invalid notification event");
+    if (event.type === "signals.status" && (!isNonNegInt(d.collectedAt) || typeof d.reason !== "string" || !SIGNAL_STATUS_REASONS.has(d.reason) ||
+        !isPlainObject(d.battery) || !isPlainObject(d.network) || !Array.isArray(d.sims)))
+      throw badRequest("Invalid signal event");
+    const scope = scopeOf(event.type)!;
     const now = this.now();
-    return this.tx(deviceId, s => {
-      if (!s.grants.includes("voice")) throw forbidden("Voice is not granted");
-      const prior = s.events.find(e => e.id === event.id); if (prior) return prior;
-      const item = { ...event, sequence: ++s.sequence, createdAt: now };
-      s.events.push(item); s.events = s.events.slice(-500); return item;
-    });
+    const { item, created } = await this.tx(deviceId, s => {
+      if (!s.grants.includes(scope)) throw forbidden(`Device has no ${scope} grant`);
+      const prior = s.events.find(e => canonicalId(e.id) === id);
+      if (prior) return { item: prior, created: false };
+      const next: DeviceEvent = { id, type: event.type, data: structuredClone(event.data), sequence: ++s.sequence, createdAt: now };
+      s.events.push(next); s.events = s.events.slice(-500);
+      return { item: next, created: true };
+    }, { eventId: id });
+    if (created) {
+      try {
+        await this.onEvent(deviceId, item);
+      } catch (error) {
+        console.error(
+          "SIMP event observer failed:",
+          error instanceof Error ? error.name : "unknown",
+        );
+      }
+    }
+    return item;
   }
-  async events(deviceId: string, after = 0) {
+  async events(deviceId: string, after = 0, type?: string) {
     deviceId = canonicalId(deviceId);
     if (!Number.isSafeInteger(after) || after < 0) throw badRequest("Invalid event cursor");
-    return this.view(deviceId, s => s.events.filter(e => e.sequence > after));
+    if (type !== undefined && (typeof type !== "string" || !eventTypes.has(type))) throw badRequest("Invalid event type");
+    return this.view(deviceId, s => s.events.filter(e => e.sequence > after && (type === undefined || e.type === type)));
   }
   /**
    * `metadata` is host data handed back when the phone registers with this token, such as who it belongs to.

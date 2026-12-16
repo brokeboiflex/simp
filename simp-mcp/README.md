@@ -1,9 +1,10 @@
 # simp-mcp
 
-The SIMP SMS and voice control plane, packaged as a [Model Context Protocol][mcp]
-server. Storage and messaging both live in Firebase (Firestore + FCM), so
-one Firebase project provides backend storage and wake notifications. SIP voice
-also needs a PBX; raw audio uses the embedded WebSocket server.
+The SIMP SMS, voice, notifications, and signals control plane, packaged as a
+[Model Context Protocol][mcp] server. Storage and messaging both live in
+Firebase (Firestore + FCM), so one Firebase project provides backend storage
+and wake notifications. SIP voice also needs a PBX; raw audio uses the
+embedded WebSocket server.
 
 ```
 ┌──────────────┐    stdio (JSON-RPC)    ┌─────────────┐
@@ -188,12 +189,14 @@ route table.
 | Tool | Maps to |
 |---|---|
 | `get_health` | `GET /health` |
-| `create_enrollment` | One-use token with SMS/voice scopes |
-| `device_capabilities` | Phone health and grants |
-| `set_device_scopes` | Grant/revoke SMS/voice |
+| `create_enrollment` | One-use token with `sms`, `voice`, `notifications`, `signals` scopes |
+| `device_capabilities` | Phone capabilities, grants, heartbeat, online state, and provider health |
+| `set_device_scopes` | Grant/revoke `sms`, `voice`, `notifications`, `signals` (explicit Android local consent still required) |
 | `voice_preflight`, `voice_configure`, `voice_dial`, `voice_answer`, `voice_hangup`, `voice_dtmf` | Queue that `voice.*` command (`POST /devices/:id/commands`) |
-| `command_result` | Read durable execution result |
-| `device_events` | Read call events after a sequence |
+| `notifications_list`, `notifications_dismiss`, `notifications_action`, `notifications_configure` | Queue that `notifications.*` command (`POST /devices/:id/commands`) |
+| `signals_status`, `signals_call_log`, `signals_sms_log` | Queue that `signals.*` command (`POST /devices/:id/commands`) |
+| `command_result` | Read durable execution result (`status`, `result`, `error`) |
+| `device_events` | Read device events (`voice.*`, `notifications.*`, `signals.status`) after a sequence, with optional `type` filter |
 | `register_device` | `POST /devices` |
 | `list_devices` | `GET /devices` |
 | `get_device` | `GET /devices/:id` |
@@ -207,7 +210,7 @@ route table.
 | `get_message` | `GET /devices/:id/sms/:smsId` |
 | `get_sms_batch` | `GET /devices/:id/sms-batch/:batchId` |
 | `get_media` | `GET /devices/:id/media/:mediaId` (MMS attachment; `out` writes it to a file) |
-| `create_webhook` | `POST /webhooks` |
+| `create_webhook` | `POST /webhooks` (SMS `message.*` and device control `notifications.*`, `signals.status`, `voice.*` events) |
 | `list_webhooks` | `GET /webhooks` |
 | `get_webhook` | `GET /webhooks/:id` |
 | `update_webhook` | `PATCH /webhooks/:id` |

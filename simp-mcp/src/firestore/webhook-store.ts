@@ -147,10 +147,10 @@ export function createWebhookStore(firestore: Firestore): WebhookStore {
       updatedAt: now,
     };
     if (ok) {
-      successfulDeliveryCount: FieldValue.increment(1);
+      patch.successfulDeliveryCount = FieldValue.increment(1);
       patch.lastDeliverySuccessAt = now;
     } else {
-      deliveryFailureCount: FieldValue.increment(1);
+      patch.deliveryFailureCount = FieldValue.increment(1);
       patch.lastDeliveryFailureAt = now;
     }
     await subCol.doc(id).set(patch, { merge: true });

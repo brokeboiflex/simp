@@ -142,10 +142,11 @@ parsers so it reads the raw body:
 
 ```ts
 import { WebSocketServer } from 'ws'
+import { MAX_WS_PAYLOAD_BYTES } from '@brokeboiflex/simp'
 import { nodeListener, nodeUpgrade } from '@brokeboiflex/simp/node'
 
 app.use('/api/v1/sender', nodeListener(gateway))
-const upgrade = nodeUpgrade(gateway, new WebSocketServer({ noServer: true }))
+const upgrade = nodeUpgrade(gateway, new WebSocketServer({ noServer: true, maxPayload: MAX_WS_PAYLOAD_BYTES }))
 server.on('upgrade', (req, socket, head) => { if (!upgrade(req, socket, head)) socket.destroy() })
 ```
 

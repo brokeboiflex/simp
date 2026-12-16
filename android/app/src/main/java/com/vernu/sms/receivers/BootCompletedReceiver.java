@@ -1,101 +1,81 @@
 package com.vernu.sms.receivers;
 
-import android.Manifest;
 import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.os.Build;
 import android.util.Log;
 
-import com.google.firebase.messaging.FirebaseMessaging;
-import com.vernu.sms.ApiManager;
 import com.vernu.sms.AppConstants;
-import com.vernu.sms.BuildConfig;
 import com.vernu.sms.SimpUtils;
-import com.vernu.sms.dtos.RegisterDeviceInputDTO;
-import com.vernu.sms.dtos.RegisterDeviceResponseDTO;
+import com.vernu.sms.core.GatewayRuntime;
 import com.vernu.sms.helpers.SharedPreferenceHelper;
-import com.vernu.sms.services.StickyNotificationService;
-
-import retrofit2.Call;
-import retrofit2.Callback;
-import retrofit2.Response;
+import com.vernu.sms.workers.DeviceBootSyncWorker;
+import com.vernu.sms.workers.GatewayWatchdogWorker;
 
 public class BootCompletedReceiver extends BroadcastReceiver {
     private static final String TAG = "BootCompletedReceiver";
+    public static final String ACTION_QUICKBOOT_POWERON = "android.intent.action.QUICKBOOT_POWERON";
+
+    public static boolean isHandledAction(String action) {
+        return Intent.ACTION_BOOT_COMPLETED.equals(action)
+                || Intent.ACTION_MY_PACKAGE_REPLACED.equals(action)
+                || ACTION_QUICKBOOT_POWERON.equals(action);
+    }
 
     @Override
     public void onReceive(Context context, Intent intent) {
-        if (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
-            boolean stickyNotificationEnabled = SharedPreferenceHelper.getSharedPreferenceBoolean(
-                            context,
-                            AppConstants.SHARED_PREFS_STICKY_NOTIFICATION_ENABLED_KEY,
-                            true
-                        );
+        String action = intent == null ? null : intent.getAction();
+        if (!isHandledAction(action)) {
+            return;
+        }
+        if (!SimpUtils.isUserUnlocked(context)) {
+            Log.w(TAG, "Ignoring " + action + " while device is locked");
+            return;
+        }
 
-            if(stickyNotificationEnabled){
-                Log.i(TAG, "Device booted, starting sticky notification service");
+        boolean gatewayEnabled = SharedPreferenceHelper.getSharedPreferenceBoolean(
+                context,
+                AppConstants.SHARED_PREFS_GATEWAY_ENABLED_KEY,
+                false
+        );
+        if (!gatewayEnabled) {
+            Log.i(TAG, "Gateway disabled, skipping startup for " + action);
+            return;
+        }
+
+        boolean stickyNotificationEnabled = SharedPreferenceHelper.getSharedPreferenceBoolean(
+                context,
+                AppConstants.SHARED_PREFS_STICKY_NOTIFICATION_ENABLED_KEY,
+                true
+        );
+
+        if (stickyNotificationEnabled) {
+            Log.i(TAG, "Starting sticky notification service after " + action);
+            try {
                 SimpUtils.startStickyNotificationService(context);
+            } catch (IllegalStateException | SecurityException e) {
+                Log.w(TAG, "Foreground service start blocked after " + action + "; connecting runtime directly", e);
+                GatewayRuntime.get(context).connect();
             }
+        } else {
+            Log.i(TAG, "Sticky notification disabled; connecting gateway runtime directly after " + action);
+            GatewayRuntime.get(context).connect();
+        }
 
-            // Report device info to server if device is registered
-            String deviceId = SharedPreferenceHelper.getSharedPreferenceString(
+        GatewayWatchdogWorker.schedule(context);
+
+        String deviceId = SharedPreferenceHelper.getSharedPreferenceString(
                 context,
                 AppConstants.SHARED_PREFS_DEVICE_ID_KEY,
                 ""
-            );
-
-            String apiKey = SharedPreferenceHelper.getSharedPreferenceString(
+        );
+        String apiKey = SharedPreferenceHelper.getSharedPreferenceString(
                 context,
                 AppConstants.SHARED_PREFS_API_KEY_KEY,
                 ""
-            );
-
-            // Only proceed if both device ID and API key are available
-            if (!deviceId.isEmpty() && !apiKey.isEmpty()) {
-                updateDeviceInfo(context, deviceId, apiKey);
-            }
+        );
+        if (deviceId != null && !deviceId.isEmpty() && apiKey != null && !apiKey.isEmpty()) {
+            DeviceBootSyncWorker.enqueue(context);
         }
-    }
-
-    /**
-     * Updates device information on the server after boot
-     */
-    private void updateDeviceInfo(Context context, String deviceId, String apiKey) {
-        if (com.google.firebase.FirebaseApp.getApps(context).isEmpty()) return;
-        FirebaseMessaging.getInstance().getToken()
-            .addOnCompleteListener(task -> {
-                if (!task.isSuccessful()) {
-                    Log.e(TAG, "Failed to obtain FCM token after boot");
-                    return;
-                }
-
-                String token = task.getResult();
-
-                RegisterDeviceInputDTO updateInput = new RegisterDeviceInputDTO();
-                updateInput.setFcmToken(token);
-                updateInput.setAppVersionCode(BuildConfig.VERSION_CODE);
-                updateInput.setAppVersionName(BuildConfig.VERSION_NAME);
-
-                Log.d(TAG, "Updating device info after boot - deviceId: " + deviceId);
-
-                ApiManager.getApiService(context)
-                    .updateDevice(deviceId, apiKey, updateInput)
-                    .enqueue(new Callback<RegisterDeviceResponseDTO>() {
-                        @Override
-                        public void onResponse(Call<RegisterDeviceResponseDTO> call, Response<RegisterDeviceResponseDTO> response) {
-                            if (response.isSuccessful()) {
-                                Log.d(TAG, "Device info updated successfully after boot");
-                            } else {
-                                Log.e(TAG, "Failed to update device info after boot. Response code: " + response.code());
-                            }
-                        }
-
-                        @Override
-                        public void onFailure(Call<RegisterDeviceResponseDTO> call, Throwable t) {
-                            Log.e(TAG, "Error updating device info after boot: " + t.getMessage());
-                        }
-                    });
-            });
     }
 }

@@ -44,7 +44,9 @@ the SIM; its audio devices can only be prepared once the SIM is active.
 
 `voice.call` events carry `{callId,state,direction,number?,mode}`. States:
 `ringing`, `dialing`, `active`, `ended`, `failed`. Readiness is included in hello/heartbeat `health.voice`; `voice.health` is also
-an accepted event shape for providers that emit readiness changes.
+an accepted event shape for providers that emit readiness changes. Newly stored
+`voice.call` and `voice.health` events also fan out to active webhook
+subscriptions matching those event names (see [`webhooks.md`](../../webhooks.md)).
 Call IDs identify a specific call; stale answer/hangup/DTMF is rejected.
 
 Raw audio: `/devices/{id}/audio/{callId}` upgrades with owning `x-api-key` for

@@ -48,6 +48,7 @@ class VoiceEngine private constructor(private val context: Context) {
     private var service: GatewayInCallService? = null
     @Volatile private var session: Session? = null
     private var mediaStarting = false
+    private var networkCallbackRegistered = false
     private val healthLoop = object : Runnable { override fun run() { if (running) { refresh(); main.postDelayed(this, 15000) } } }
     // A returning network gets a fresh SIP client at once instead of waiting out
     // the outage's backoff. A registered client or an active call is left alone.
@@ -70,7 +71,16 @@ class VoiceEngine private constructor(private val context: Context) {
             running = true
             Shizuku.addBinderReceivedListenerSticky(bindReceived); Shizuku.addBinderDeadListener(bindDied)
             Shizuku.addRequestPermissionResultListener(permission); main.post(healthLoop)
-            context.getSystemService(ConnectivityManager::class.java).registerDefaultNetworkCallback(networkReturned)
+            if (!networkCallbackRegistered) {
+                try {
+                    val cm = context.getSystemService(ConnectivityManager::class.java)
+                    if (cm != null) {
+                        cm.registerDefaultNetworkCallback(networkReturned)
+                        networkCallbackRegistered = true
+                    }
+                } catch (_: Exception) {
+                }
+            }
         }
     }
     fun grants(granted: Boolean) = onMain {
@@ -370,6 +380,10 @@ class VoiceEngine private constructor(private val context: Context) {
     fun callLabel(): String = onMain { session?.let { "${it.number}\n${it.state}" } ?: "No active call" }
     fun stop() = onMain {
         running = false; granted = false; main.removeCallbacks(healthLoop); end("Gateway stopped"); stopSip(); broker.close(); shizukuGuide.update(null)
+        if (networkCallbackRegistered) {
+            try { context.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkReturned) } catch (_: Exception) {}
+            networkCallbackRegistered = false
+        }
         Shizuku.removeBinderReceivedListener(bindReceived); Shizuku.removeBinderDeadListener(bindDied); Shizuku.removeRequestPermissionResultListener(permission)
     }
 }

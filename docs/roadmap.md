@@ -2,9 +2,11 @@
 
 **SIMP** = **S**hizuku-**I**ntegrated **M**obile **P**roxy.
 
-Status: **Phase 0–1 implemented and accepted live on one Android 14 phone.**
-Updated 2026-10-29. See [setup and requirements](phone-gateway.md) and
-[validation evidence](validation.md). Phases 2 onward remain proposals.
+Status: **Phases 0–2 implemented and accepted live on one single-SIM Android 14
+phone** (SDK `0.3.0`, CLI/MCP `0.2.0`, Android `1.2.0` / `versionCode 3`;
+updated 2026-12-16; dual-active-SIM hardware and other Android/OEM images
+remain unverified). See [setup and requirements](phone-gateway.md) and
+[validation evidence](validation.md). Phases 3 onward remain proposals.
 
 Scope: this repo ships the phone apps (built per brand and feature set), the
 protocol in `spec/` and SDKs. It does not operate a hosted service; `server/`
@@ -91,7 +93,8 @@ simp/
     modules/
       sms/                    # today's sms + fcm + webhook specs, moved here
       voice/                  # NEW — SIP trunk + raw audio stream
-      notifications/          # future
+      notifications/          # notification mirroring, filtering, dismissal and actions
+      signals/                # battery, network, SIM/radio status and call/SMS log sync
       ui-automation/          # future
       screen/                 # future
       device-data/            # future
@@ -173,10 +176,19 @@ tool, so later phases add a command once and get both. See
 - Not planned: ICE/TURN NAT traversal for SIP. A PBX reachable from the phone,
   with symmetric RTP and media anchored at the PBX, covers the supported setup.
 
-### Phase 2 — Signals & notifications · ~2–3 weeks
-Notification mirroring (`NotificationListenerService`), call-log / SMS-log sync,
-SIM & device status (signal, carrier, dual-SIM, battery/health). Low privilege,
-high value, a good warm-up before heavy automation.
+### Phase 2 — Signals & notifications · live-accepted on one Android 14 phone (2026-12-16)
+Split into two low-privilege, explicit-consent capability modules (no root or Shizuku),
+shipped in SDK `0.3.0`, CLI/MCP `0.2.0`, and Android `1.2.0` (`versionCode 3`):
+- **`notifications`** ([spec](../spec/modules/notifications/README.md)): notification
+  mirroring (`NotificationListenerService`), allow/deny package filtering, active
+  listing, dismissal, and `notifications.action` execution, plus device-event webhooks.
+- **`signals`** ([spec](../spec/modules/signals/README.md)): battery, network,
+  SIM/radio, and device status snapshots/transitions plus cursor-based call-log and
+  SMS-log sync.
+Live acceptance on one single-SIM Android 14 phone covered both modules, device-event
+webhooks, live FCM wake on socketless HTTP pull, `adb reboot` survival, and live
+`simp-mcp` stdio (dual-active-SIM hardware and other Android/OEM images remain
+unverified; see [validation evidence](validation.md#phase-2-acceptance-2026-12-16)).
 
 ### Phase 3 — UI automation · ~3–4 weeks
 `AccessibilityService` provider: read the on-screen element tree; tap, type,
