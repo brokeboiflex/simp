@@ -120,7 +120,7 @@ not implement it.
   the SDK does not retry internally. Add your own retry policy on top
   if you need one.
 - **The phone-side code path for sending the SMS.** That's an Android
-  detail; see `../android/app/src/main/java/com/vernu/sms/services/FCMService.java`.
+  detail; see `../android/app/src/main/java/com/anytech/simp/services/FCMService.java`.
 
 ## Changing this contract
 

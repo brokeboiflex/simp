@@ -6,7 +6,7 @@ plugins {
 }
 
 android {
-    namespace 'com.vernu.sms'
+    namespace 'com.anytech.simp'
     compileSdk 36
     buildToolsVersion '36.0.0'
     buildFeatures { buildConfig true }

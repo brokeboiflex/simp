@@ -149,8 +149,8 @@ Relevant files:
   route), `spec/auth.md` (key format)
 - SDK: `sdk/js/src/devices.ts`, `sdk/js/src/auth.ts`
 - Adapter: `sdk/js/adapters/drizzle/stores.ts`
-- Android: `android/app/src/main/java/com/vernu/sms/activities/MainActivity.java`,
-  `android/app/src/main/java/com/vernu/sms/services/FCMService.java`
+- Android: `android/app/src/main/java/com/anytech/simp/activities/MainActivity.java`,
+  `android/app/src/main/java/com/anytech/simp/services/FCMService.java`
 
 ### Send SMS (server → phone)
 
@@ -169,9 +169,9 @@ Relevant files:
 - Spec: `spec/fcm.md`, `spec/data-model.md`, `spec/openapi.yaml`
 - SDK: `sdk/js/src/sms.ts`, `sdk/js/src/fcm.ts`
 - Adapter: `sdk/js/adapters/drizzle/stores.ts`
-- Android: `android/app/src/main/java/com/vernu/sms/services/FCMService.java`,
-  `android/providers/sms/src/main/java/com/vernu/sms/helpers/SMSHelper.java`,
-  `android/providers/sms/src/main/java/com/vernu/sms/receivers/SMSStatusReceiver.java`
+- Android: `android/app/src/main/java/com/anytech/simp/services/FCMService.java`,
+  `android/providers/sms/src/main/java/com/anytech/simp/helpers/SMSHelper.java`,
+  `android/providers/sms/src/main/java/com/anytech/simp/receivers/SMSStatusReceiver.java`
 
 ### Receive SMS (phone → server)
 
@@ -187,8 +187,8 @@ Relevant files:
 - Spec: `spec/webhooks.md`, `spec/openapi.yaml`
 - SDK: `sdk/js/src/sms.ts`, `sdk/js/src/webhooks.ts`
 - Adapter: `sdk/js/adapters/drizzle/stores.ts`
-- Android: `android/providers/sms/src/main/java/com/vernu/sms/receivers/SMSBroadcastReceiver.java`,
-  `android/providers/sms/src/main/java/com/vernu/sms/workers/SMSReceivedWorker.java`
+- Android: `android/providers/sms/src/main/java/com/anytech/simp/receivers/SMSBroadcastReceiver.java`,
+  `android/providers/sms/src/main/java/com/anytech/simp/workers/SMSReceivedWorker.java`
 
 ## Code conventions
 

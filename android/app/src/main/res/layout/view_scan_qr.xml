@@ -9,7 +9,7 @@
 
     <view
         android:id="@+id/zxing_viewfinder_view"
-        class="com.vernu.sms.activities.ScanQrActivity$Viewfinder"
+        class="com.anytech.simp.activities.ScanQrActivity$Viewfinder"
         android:layout_width="match_parent"
         android:layout_height="match_parent" />
 

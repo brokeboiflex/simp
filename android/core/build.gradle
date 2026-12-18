@@ -3,7 +3,7 @@ plugins {
     id 'org.jetbrains.kotlin.android'
 }
 android {
-    namespace 'com.vernu.sms.core'
+    namespace 'com.anytech.simp.core'
     compileSdk 36
     buildToolsVersion '36.0.0'
     defaultConfig { minSdk 24 }

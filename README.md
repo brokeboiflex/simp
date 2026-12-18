@@ -88,7 +88,7 @@ tools/make-apk.sh --brand simp --features sms,voice,notifications,signals
 The wrapper requires your Firebase Android config. Direct Gradle debug builds
 can compile without it for development, but cannot register or receive FCM.
 Release builds require HTTPS branding and your release signing keystore. Dev
-uses `com.vernu.sms.dev`; prod preserves `com.vernu.sms` and existing app data.
+uses `com.anytech.simp.dev`; prod uses `com.anytech.simp`.
 Do not replace an installed production app with a differently signed APK.
 
 The app's Settings screen overrides the brand's default API URL. Root paths,
@@ -108,6 +108,6 @@ and webhooks remain available; old `smsData` FCM hosts remain supported.
 
 The SIP/RTP implementation includes MIT-licensed code from
 [gsm2sip](https://github.com/pulpoff/gsm2sip); provenance and license are in the
-[voice vendor directory](android/providers/voice/src/main/java/com/vernu/sms/providers/voice/vendor/README.md).
+[voice vendor directory](android/providers/voice/src/main/java/com/anytech/simp/providers/voice/vendor/README.md).
 This project originated from [textbee.dev](https://textbee.dev) and was previously
 named Anytech Sender. Sender is now the SMS capability inside SIMP.

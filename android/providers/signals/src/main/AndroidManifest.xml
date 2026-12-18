@@ -8,7 +8,7 @@
 
     <application>
         <activity
-            android:name="com.vernu.sms.providers.signals.SignalsSettingsActivity"
+            android:name="com.anytech.simp.providers.signals.SignalsSettingsActivity"
             android:exported="false"
             android:label="Signals &amp; logs" />
     </application>

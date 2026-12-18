@@ -1,7 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
         <service
-            android:name="com.vernu.sms.providers.notifications.SimpNotificationListenerService"
+            android:name="com.anytech.simp.providers.notifications.SimpNotificationListenerService"
             android:exported="true"
             android:label="SIMP notification mirroring"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
@@ -10,7 +10,7 @@
             </intent-filter>
         </service>
         <activity
-            android:name="com.vernu.sms.providers.notifications.NotificationsSettingsActivity"
+            android:name="com.anytech.simp.providers.notifications.NotificationsSettingsActivity"
             android:exported="false"
             android:label="Notification mirroring" />
     </application>

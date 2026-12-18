@@ -1,6 +1,6 @@
 {
   "appName": "SIMP",
-  "applicationId": "com.vernu.sms",
+  "applicationId": "com.anytech.simp",
   "defaultServerUrl": "http://10.0.2.2:3000/api/v1/sender/",
   "primaryColor": "#D9571F",
   "googleServices": "app/google-services.json",

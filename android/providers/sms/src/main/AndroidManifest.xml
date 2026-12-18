@@ -5,15 +5,15 @@
     <uses-permission android:name="android.permission.RECEIVE_SMS" />
     <uses-permission android:name="android.permission.RECEIVE_MMS" />
     <application>
-        <receiver android:name="com.vernu.sms.receivers.SMSBroadcastReceiver" android:exported="true" android:permission="android.permission.BROADCAST_SMS">
+        <receiver android:name="com.anytech.simp.receivers.SMSBroadcastReceiver" android:exported="true" android:permission="android.permission.BROADCAST_SMS">
             <intent-filter android:priority="2147483647"><action android:name="android.provider.Telephony.SMS_RECEIVED" /></intent-filter>
         </receiver>
-        <receiver android:name="com.vernu.sms.receivers.SMSStatusReceiver" android:exported="false" />
-        <receiver android:name="com.vernu.sms.mms.MmsSentReceiver" android:exported="false" />
-        <receiver android:name="com.vernu.sms.mms.MmsPushReceiver" android:exported="true" android:permission="android.permission.BROADCAST_WAP_PUSH">
+        <receiver android:name="com.anytech.simp.receivers.SMSStatusReceiver" android:exported="false" />
+        <receiver android:name="com.anytech.simp.mms.MmsSentReceiver" android:exported="false" />
+        <receiver android:name="com.anytech.simp.mms.MmsPushReceiver" android:exported="true" android:permission="android.permission.BROADCAST_WAP_PUSH">
             <intent-filter><action android:name="android.provider.Telephony.WAP_PUSH_RECEIVED" /><data android:mimeType="application/vnd.wap.mms-message" /></intent-filter>
         </receiver>
-        <provider android:name="com.vernu.sms.mms.MmsFileProvider" android:authorities="${applicationId}.mms" android:exported="false" android:grantUriPermissions="true">
+        <provider android:name="com.anytech.simp.mms.MmsFileProvider" android:authorities="${applicationId}.mms" android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/simp_mms_paths" />
         </provider>
     </application>

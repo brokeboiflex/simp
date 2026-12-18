@@ -8,12 +8,12 @@
     <!-- Opens Shizuku from the setup alert after a reboot. -->
     <queries><package android:name="moe.shizuku.privileged.api" /></queries>
     <application>
-        <service android:name="com.vernu.sms.providers.voice.GatewayInCallService" android:permission="android.permission.BIND_INCALL_SERVICE" android:exported="true">
+        <service android:name="com.anytech.simp.providers.voice.GatewayInCallService" android:permission="android.permission.BIND_INCALL_SERVICE" android:exported="true">
             <meta-data android:name="android.telecom.IN_CALL_SERVICE_UI" android:value="true" />
             <intent-filter><action android:name="android.telecom.InCallService" /></intent-filter>
         </service>
-        <activity android:name="com.vernu.sms.providers.voice.VoiceSettingsActivity" android:exported="false" android:label="Voice calls" />
-        <activity android:name="com.vernu.sms.providers.voice.GatewayCallActivity" android:exported="true" android:launchMode="singleTop" android:label="SIMP call">
+        <activity android:name="com.anytech.simp.providers.voice.VoiceSettingsActivity" android:exported="false" android:label="Voice calls" />
+        <activity android:name="com.anytech.simp.providers.voice.GatewayCallActivity" android:exported="true" android:launchMode="singleTop" android:label="SIMP call">
             <intent-filter><action android:name="android.intent.action.DIAL" /><category android:name="android.intent.category.DEFAULT" /></intent-filter>
             <intent-filter><action android:name="android.intent.action.DIAL" /><category android:name="android.intent.category.DEFAULT" /><data android:scheme="tel" /></intent-filter>
         </activity>

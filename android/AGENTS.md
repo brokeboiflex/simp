@@ -17,17 +17,17 @@ From `android/`:
 
 ## Critical flows (where to look first)
 
-- Incoming send command (FCM): `android/app/src/main/java/com/vernu/sms/services/FCMService.java`
+- Incoming send command (FCM): `android/app/src/main/java/com/anytech/simp/services/FCMService.java`
   - Expects FCM data key `smsData` containing JSON parsed into `SMSPayload`.
   - Supports `simNumber` (1-based) and validates it against available SIM slots.
-- Sending SMS + error reporting: `android/app/src/main/java/com/vernu/sms/helpers/SMSHelper.java`
-- Status updates: `android/app/src/main/java/com/vernu/sms/receivers/SMSStatusReceiver.java` -> `android/app/src/main/java/com/vernu/sms/workers/SMSStatusUpdateWorker.java`
-- Receiving SMS: `android/app/src/main/java/com/vernu/sms/receivers/SMSBroadcastReceiver.java` -> `android/app/src/main/java/com/vernu/sms/workers/SMSReceivedWorker.java`
-- Retrofit API interface: `android/app/src/main/java/com/vernu/sms/services/GatewayApiService.java` (routes + `x-api-key`)
+- Sending SMS + error reporting: `android/app/src/main/java/com/anytech/simp/helpers/SMSHelper.java`
+- Status updates: `android/app/src/main/java/com/anytech/simp/receivers/SMSStatusReceiver.java` -> `android/app/src/main/java/com/anytech/simp/workers/SMSStatusUpdateWorker.java`
+- Receiving SMS: `android/app/src/main/java/com/anytech/simp/receivers/SMSBroadcastReceiver.java` -> `android/app/src/main/java/com/anytech/simp/workers/SMSReceivedWorker.java`
+- Retrofit API interface: `android/app/src/main/java/com/anytech/simp/services/GatewayApiService.java` (routes + `x-api-key`)
 
 ## Permissions + settings
 
-- Required runtime permissions: `android/core/src/main/java/com/vernu/sms/AppConstants.java` (`SEND_SMS`, `RECEIVE_SMS`, `RECEIVE_MMS`, `READ_SMS`, `READ_PHONE_STATE`).
+- Required runtime permissions: `android/core/src/main/java/com/anytech/simp/AppConstants.java` (`SEND_SMS`, `RECEIVE_SMS`, `RECEIVE_MMS`, `READ_SMS`, `READ_PHONE_STATE`).
 - Receive SMS is gated by SharedPreferences (`SHARED_PREFS_RECEIVE_SMS_ENABLED_KEY`).
 - DeviceId + API key are stored in SharedPreferences (keys in `AppConstants`).
 
@@ -41,7 +41,7 @@ From `android/`:
 ## UI editing
 
 - Layouts: `android/app/src/main/res/layout/*` (e.g. `activity_main.xml`).
-- Wire-up: `android/app/src/main/java/com/vernu/sms/activities/MainActivity.java` (IDs must match layout).
+- Wire-up: `android/app/src/main/java/com/anytech/simp/activities/MainActivity.java` (IDs must match layout).
 - Setup checklists (main screen, voice setup) use core's `SetupStep` row; the app theme supplies
   its `simpStepOpen`/`simpStepDone` indicators. Setup codes are parsed by core's `SetupLink`
   (`spec/core/transport.md`, "Setup link").
