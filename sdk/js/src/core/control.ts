@@ -12,7 +12,8 @@ export interface StateStore {
   /** Loads the object without locking or persisting it; `view` must not rely on changing it. */
   read<T>(key: string, view: (state: Record<string, any>) => T): Promise<T>;
 }
-export const ALL_SCOPES = ["sms", "voice", "notifications", "signals", "ui"] as const;
+export const ALL_SCOPES = ["sms", "voice", "notifications", "signals", "ui", "screen", "data"] as const;
+export const CAPABILITY_SCOPES = ALL_SCOPES;
 export type Scope = (typeof ALL_SCOPES)[number];
 export const EVENT_TYPES = [
   "voice.call",
@@ -20,6 +21,7 @@ export const EVENT_TYPES = [
   "notifications.posted",
   "notifications.removed",
   "signals.status",
+  "screen.session",
 ] as const;
 export type DeviceEventType = (typeof EVENT_TYPES)[number];
 export const MAX_COMMAND_BYTES = 32768;
@@ -53,7 +55,7 @@ export function object(value: unknown): asserts value is Record<string, any> {
 const scopeSet = new Set<string>(ALL_SCOPES);
 export function scopes(value: unknown): Scope[] {
   if (!Array.isArray(value) || value.some(v => typeof v !== "string" || !scopeSet.has(v)))
-    throw badRequest("scopes must contain only sms, voice, notifications, signals, and/or ui");
+    throw badRequest("scopes must contain only sms, voice, notifications, signals, ui, screen, and/or data");
   if (new Set(value).size !== value.length) throw badRequest("scopes must not repeat a scope");
   return [...value] as Scope[];
 }
@@ -64,6 +66,8 @@ export function scopeOf(type: string): Scope | undefined {
   if (type.startsWith("notifications.")) return "notifications";
   if (type.startsWith("signals.")) return "signals";
   if (type.startsWith("ui.")) return "ui";
+  if (type.startsWith("screen.")) return "screen";
+  if (type.startsWith("data.")) return "data";
   return undefined;
 }
 const commandTypes = new Set([
@@ -71,9 +75,36 @@ const commandTypes = new Set([
   "voice.preflight", "voice.configure", "voice.dial", "voice.answer", "voice.hangup", "voice.dtmf",
   "notifications.list", "notifications.dismiss", "notifications.action", "notifications.configure",
   "signals.status", "signals.call_log", "signals.sms_log",
-  "ui.tree", "ui.find", "ui.tap", "ui.type", "ui.scroll", "ui.gesture", "ui.global", "ui.wait", "ui.screenshot",
+  "ui.tree", "ui.find", "ui.tap", "ui.type", "ui.scroll", "ui.gesture", "ui.global", "ui.wait", "ui.screenshot", "ui.service",
+  "screen.start", "screen.stop",
+  "data.contacts.list", "data.contacts.upsert", "data.contacts.delete",
+  "data.clipboard.get", "data.clipboard.set",
+  "data.files.list", "data.files.stat", "data.files.mkdir", "data.files.delete", "data.files.pull", "data.files.push",
+  "data.apps.list", "data.apps.launch", "data.apps.install", "data.apps.uninstall",
 ]);
 const eventTypes = new Set<string>(EVENT_TYPES);
+export const SCREEN_SESSION_ID_RE = /^[A-Za-z0-9_-]{8,64}$/;
+export const DATA_STREAM_ID_RE = /^[A-Za-z0-9_-]{16,64}$/;
+export const ENROLLMENT_TOKEN_RE = /^[A-Za-z0-9_-]{43,256}$/;
+export const DATA_APP_PACKAGE_RE = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+$/;
+export const PROTECTED_DELETE_ROOTS = new Set([
+  "/",
+  "/data",
+  "/system",
+  "/vendor",
+  "/proc",
+  "/sys",
+  "/dev",
+  "/storage",
+  "/sdcard",
+  "/storage/emulated",
+  "/storage/emulated/0",
+]);
+const CONTACT_PHONE_TYPES = new Set(["mobile", "home", "work", "main", "other"]);
+const CONTACT_EMAIL_TYPES = new Set(["home", "work", "other"]);
+const DATA_FILE_PUSH_MODES = new Set(["overwrite", "append", "create_new"]);
+const SCREEN_CODECS = new Set(["h264", "h265"]);
+const SCREEN_SESSION_STATES = new Set(["active", "ended", "failed"]);
 const PACKAGE_RE = /^[a-zA-Z0-9._-]{1,256}$/;
 const CALL_LOG_TYPES = new Set(["incoming", "outgoing", "missed", "rejected", "blocked", "voicemail", "all"]);
 const SMS_LOG_BOXES = new Set(["inbox", "sent", "draft", "outbox", "failed", "all"]);
@@ -86,7 +117,7 @@ const UI_WAIT_STATES = new Set(["present", "gone", "idle"]);
 const UI_SCREENSHOT_FORMATS = new Set(["webp", "jpeg"]);
 const UI_GLOBAL_ACTIONS = new Set([
   "back", "home", "recents", "notifications", "quick_settings",
-  "power_dialog", "lock_screen", "dismiss_notification_shade", "toggle_split_screen",
+  "power_dialog", "lock_screen", "dismiss_notification_shade", "toggle_split_screen", "wake",
 ]);
 const UI_SELECTOR_TEXT_KEYS = ["text", "textContains", "description", "descriptionContains", "hint"] as const;
 const UI_SELECTOR_CLEAN_KEYS = ["resourceId", "className"] as const;
@@ -104,6 +135,21 @@ const isNoNulString = (v: unknown, min: number, max: number): v is string => {
   const codePoints = [...v].length;
   return codePoints >= min && codePoints <= max;
 };
+const isDataSingleLineNonBlank = (v: unknown, min: number, max: number): v is string =>
+  isNoNulString(v, min, max) && !/[\r\n]/.test(v) && v.trim().length > 0;
+const isDataPath = (v: unknown): v is string =>
+  isNoNulString(v, 1, 4096) && v.startsWith("/");
+const isStrictAppPackageName = (v: unknown): v is string =>
+  typeof v === "string" && v.length <= 255 && DATA_APP_PACKAGE_RE.test(v);
+export function normalizePosixPath(rawPath: string): string {
+  const segments: string[] = [];
+  for (const part of rawPath.split("/")) {
+    if (!part || part === ".") continue;
+    if (part === "..") segments.pop();
+    else segments.push(part);
+  }
+  return "/" + segments.join("/");
+}
 const isNonNegInt = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
 const isIntInRange = (v: unknown, min: number, max: number): v is number =>
   Number.isInteger(v) && (v as number) >= min && (v as number) <= max;
@@ -371,6 +417,146 @@ export function validateCommand(input: CommandInput): Scope {
     if (p.quality !== undefined && !isIntInRange(p.quality, 10, 95)) throw badRequest("Invalid quality");
     if (p.maxBytes !== undefined && !isIntInRange(p.maxBytes, 4096, 90000)) throw badRequest("Invalid maxBytes");
   }
+  if (input.type === "ui.service") {
+    allowedKeys(p, ["enabled"], input.type);
+    if (typeof p.enabled !== "boolean") throw badRequest("Invalid enabled");
+  }
+  if (input.type === "screen.start") {
+    allowedKeys(p, ["sessionId", "codec", "maxSize", "maxFps", "bitRate", "control", "wake"], input.type);
+    if (typeof p.sessionId !== "string" || !SCREEN_SESSION_ID_RE.test(p.sessionId)) throw badRequest("Invalid sessionId");
+    if (p.codec !== undefined && (typeof p.codec !== "string" || !SCREEN_CODECS.has(p.codec))) throw badRequest("Invalid codec");
+    if (p.maxSize !== undefined && !isIntInRange(p.maxSize, 240, 4096)) throw badRequest("Invalid maxSize");
+    if (p.maxFps !== undefined && !isIntInRange(p.maxFps, 1, 120)) throw badRequest("Invalid maxFps");
+    if (p.bitRate !== undefined && !isIntInRange(p.bitRate, 100000, 50000000)) throw badRequest("Invalid bitRate");
+    if (p.control !== undefined && typeof p.control !== "boolean") throw badRequest("Invalid control");
+    if (p.wake !== undefined && typeof p.wake !== "boolean") throw badRequest("Invalid wake");
+  }
+  if (input.type === "screen.stop") {
+    allowedKeys(p, ["sessionId"], input.type);
+    if (typeof p.sessionId !== "string" || !SCREEN_SESSION_ID_RE.test(p.sessionId)) throw badRequest("Invalid sessionId");
+  }
+  if (input.type === "data.contacts.list") {
+    allowedKeys(p, ["query", "phone", "limit", "offset"], input.type);
+    if (p.query !== undefined && !isNoNulString(p.query, 1, 200)) throw badRequest("Invalid query");
+    if (p.phone !== undefined && !isNoNulString(p.phone, 1, 64)) throw badRequest("Invalid phone");
+    if (p.limit !== undefined && !isIntInRange(p.limit, 1, 200)) throw badRequest("Invalid limit");
+    if (p.offset !== undefined && !isIntInRange(p.offset, 0, 10000)) throw badRequest("Invalid offset");
+  }
+  if (input.type === "data.contacts.upsert") {
+    allowedKeys(p, ["lookupKey", "displayName", "phones", "emails", "organization", "note"], input.type);
+    if (p.lookupKey !== undefined && !isDataSingleLineNonBlank(p.lookupKey, 1, 256))
+      throw badRequest("Invalid lookupKey");
+    if (!isNoNulString(p.displayName, 1, 200) || p.displayName.trim().length === 0)
+      throw badRequest("Invalid displayName");
+    if (p.phones !== undefined) {
+      if (!Array.isArray(p.phones) || p.phones.length > 20) throw badRequest("Invalid phones");
+      for (const item of p.phones) {
+        if (!isPlainObject(item)) throw badRequest("Invalid phone entry");
+        allowedKeys(item, ["number", "type", "label"], "data.contacts.upsert phone");
+        if (!isDataSingleLineNonBlank(item.number, 1, 64)) throw badRequest("Invalid phone number");
+        if (item.type !== undefined && (typeof item.type !== "string" || !CONTACT_PHONE_TYPES.has(item.type)))
+          throw badRequest("Invalid phone type");
+        if (item.label !== undefined && !isNoNulString(item.label, 1, 64))
+          throw badRequest("Invalid phone label");
+      }
+    }
+    if (p.emails !== undefined) {
+      if (!Array.isArray(p.emails) || p.emails.length > 20) throw badRequest("Invalid emails");
+      for (const item of p.emails) {
+        if (!isPlainObject(item)) throw badRequest("Invalid email entry");
+        allowedKeys(item, ["address", "type", "label"], "data.contacts.upsert email");
+        if (!isDataSingleLineNonBlank(item.address, 1, 254)) throw badRequest("Invalid email address");
+        if (item.type !== undefined && (typeof item.type !== "string" || !CONTACT_EMAIL_TYPES.has(item.type)))
+          throw badRequest("Invalid email type");
+        if (item.label !== undefined && !isNoNulString(item.label, 1, 64))
+          throw badRequest("Invalid email label");
+      }
+    }
+    if (p.organization !== undefined) {
+      if (!isPlainObject(p.organization)) throw badRequest("Invalid organization");
+      allowedKeys(p.organization, ["company", "title"], "data.contacts.upsert organization");
+      if (p.organization.company !== undefined && !isNoNulString(p.organization.company, 1, 200))
+        throw badRequest("Invalid organization company");
+      if (p.organization.title !== undefined && !isNoNulString(p.organization.title, 1, 200))
+        throw badRequest("Invalid organization title");
+    }
+    if (p.note !== undefined && !isNoNulString(p.note, 0, 2000)) throw badRequest("Invalid note");
+  }
+  if (input.type === "data.contacts.delete") {
+    allowedKeys(p, ["lookupKey"], input.type);
+    if (!isDataSingleLineNonBlank(p.lookupKey, 1, 256)) throw badRequest("Invalid lookupKey");
+  }
+  if (input.type === "data.clipboard.get") {
+    allowedKeys(p, [], input.type);
+  }
+  if (input.type === "data.clipboard.set") {
+    allowedKeys(p, ["text"], input.type);
+    if (!isNoNulString(p.text, 0, 32000)) throw badRequest("Invalid text");
+  }
+  if (input.type === "data.files.list") {
+    allowedKeys(p, ["path", "limit", "offset"], input.type);
+    if (!isDataPath(p.path)) throw badRequest("Invalid path");
+    if (p.limit !== undefined && !isIntInRange(p.limit, 1, 500)) throw badRequest("Invalid limit");
+    if (p.offset !== undefined && !isIntInRange(p.offset, 0, 50000)) throw badRequest("Invalid offset");
+  }
+  if (input.type === "data.files.stat") {
+    allowedKeys(p, ["path"], input.type);
+    if (!isDataPath(p.path)) throw badRequest("Invalid path");
+  }
+  if (input.type === "data.files.mkdir") {
+    allowedKeys(p, ["path", "parents"], input.type);
+    if (!isDataPath(p.path)) throw badRequest("Invalid path");
+    if (p.parents !== undefined && typeof p.parents !== "boolean") throw badRequest("Invalid parents");
+  }
+  if (input.type === "data.files.delete") {
+    allowedKeys(p, ["path", "recursive"], input.type);
+    if (!isDataPath(p.path)) throw badRequest("Invalid path");
+    if (p.recursive !== undefined && typeof p.recursive !== "boolean") throw badRequest("Invalid recursive");
+    const normalized = normalizePosixPath(p.path);
+    if (normalized === "/" || (p.recursive === true && PROTECTED_DELETE_ROOTS.has(normalized)))
+      throw badRequest("Refusing to delete protected root path");
+  }
+  if (input.type === "data.files.pull") {
+    allowedKeys(p, ["path", "streamId"], input.type);
+    if (!isDataPath(p.path)) throw badRequest("Invalid path");
+    if (typeof p.streamId !== "string" || !DATA_STREAM_ID_RE.test(p.streamId))
+      throw badRequest("Invalid streamId");
+  }
+  if (input.type === "data.files.push") {
+    allowedKeys(p, ["path", "streamId", "mode", "parents"], input.type);
+    if (!isDataPath(p.path)) throw badRequest("Invalid path");
+    if (typeof p.streamId !== "string" || !DATA_STREAM_ID_RE.test(p.streamId))
+      throw badRequest("Invalid streamId");
+    if (p.mode !== undefined && (typeof p.mode !== "string" || !DATA_FILE_PUSH_MODES.has(p.mode)))
+      throw badRequest("Invalid mode");
+    if (p.parents !== undefined && typeof p.parents !== "boolean") throw badRequest("Invalid parents");
+  }
+  if (input.type === "data.apps.list") {
+    allowedKeys(p, ["includeSystem", "query", "limit", "offset"], input.type);
+    if (p.includeSystem !== undefined && typeof p.includeSystem !== "boolean")
+      throw badRequest("Invalid includeSystem");
+    if (p.query !== undefined && !isNoNulString(p.query, 1, 200)) throw badRequest("Invalid query");
+    if (p.limit !== undefined && !isIntInRange(p.limit, 1, 500)) throw badRequest("Invalid limit");
+    if (p.offset !== undefined && !isIntInRange(p.offset, 0, 10000)) throw badRequest("Invalid offset");
+  }
+  if (input.type === "data.apps.launch") {
+    allowedKeys(p, ["packageName"], input.type);
+    if (!isStrictAppPackageName(p.packageName)) throw badRequest("Invalid packageName");
+  }
+  if (input.type === "data.apps.install") {
+    allowedKeys(p, ["streamId", "allowDowngrade", "grantRuntimePermissions"], input.type);
+    if (typeof p.streamId !== "string" || !DATA_STREAM_ID_RE.test(p.streamId))
+      throw badRequest("Invalid streamId");
+    if (p.allowDowngrade !== undefined && typeof p.allowDowngrade !== "boolean")
+      throw badRequest("Invalid allowDowngrade");
+    if (p.grantRuntimePermissions !== undefined && typeof p.grantRuntimePermissions !== "boolean")
+      throw badRequest("Invalid grantRuntimePermissions");
+  }
+  if (input.type === "data.apps.uninstall") {
+    allowedKeys(p, ["packageName", "keepData"], input.type);
+    if (!isStrictAppPackageName(p.packageName)) throw badRequest("Invalid packageName");
+    if (p.keepData !== undefined && typeof p.keepData !== "boolean") throw badRequest("Invalid keepData");
+  }
   if (utf8Bytes(input) > MAX_COMMAND_BYTES) throw badRequest("Command too large");
   return scope;
 }
@@ -607,6 +793,21 @@ export class ControlPlane {
     if (event.type === "signals.status" && (!isNonNegInt(d.collectedAt) || typeof d.reason !== "string" || !SIGNAL_STATUS_REASONS.has(d.reason) ||
         !isPlainObject(d.battery) || !isPlainObject(d.network) || !Array.isArray(d.sims)))
       throw badRequest("Invalid signal event");
+    if (event.type === "screen.session") {
+      allowedKeys(d, ["sessionId", "state", "codec", "width", "height", "control", "reason"], event.type);
+      if (
+        typeof d.sessionId !== "string" ||
+        !SCREEN_SESSION_ID_RE.test(d.sessionId) ||
+        typeof d.state !== "string" ||
+        !SCREEN_SESSION_STATES.has(d.state) ||
+        (d.codec !== undefined && (typeof d.codec !== "string" || !SCREEN_CODECS.has(d.codec))) ||
+        (d.width !== undefined && !isIntInRange(d.width, 1, 8192)) ||
+        (d.height !== undefined && !isIntInRange(d.height, 1, 8192)) ||
+        (d.control !== undefined && typeof d.control !== "boolean") ||
+        (d.reason !== undefined && !isCleanString(d.reason, 1, 512))
+      )
+        throw badRequest("Invalid screen session event");
+    }
     const scope = scopeOf(event.type)!;
     const now = this.now();
     const { item, created } = await this.tx(deviceId, s => {
@@ -640,7 +841,7 @@ export class ControlPlane {
    * `token` is optional host-supplied token material (spec/core/transport.md, Enrollment).
    */
   async enrollment(value: unknown, metadata: Record<string, unknown> | null = null, token = randomBytes(32).toString("base64url")) {
-    if (typeof token !== "string" || !/^[A-Za-z0-9_-]{43,256}$/.test(token)) throw new Error("An enrollment token is at least 32 bytes in base64url");
+    if (typeof token !== "string" || !ENROLLMENT_TOKEN_RE.test(token)) throw new Error("An enrollment token is at least 32 bytes in base64url");
     const grants = scopes(value); const expiresAt = this.now() + 900000;
     await this.store.transact(`enrollment:${hashApiKey(token)}`, s => { s.scopes = grants; s.expiresAt = expiresAt; s.used = false; s.metadata = metadata; });
     return { token, expiresAt };

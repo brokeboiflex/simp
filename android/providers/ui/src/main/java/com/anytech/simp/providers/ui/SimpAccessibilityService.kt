@@ -118,6 +118,9 @@ private class AndroidNodeRef(private val info: AccessibilityNodeInfo) : UiNodeRe
 class SimpAccessibilityService : AccessibilityService() {
     companion object {
         internal val activeService = AtomicReference<SimpAccessibilityService?>(null)
+
+        @JvmStatic
+        fun instance(): SimpAccessibilityService? = activeService.get()
     }
 
     private val connected = AtomicBoolean(false)
@@ -556,6 +559,7 @@ class SimpAccessibilityService : AccessibilityService() {
             lastActivityEventTimeMs.set(0L)
             connected.set(true)
             activeService.set(this)
+            UiSetup.setStealthDisabled(this, false)
             UiEngine.get(this).onServiceConnected(backend)
             if (SimpUtils.isUserUnlocked(this) &&
                 SharedPreferenceHelper.getSharedPreferenceBoolean(

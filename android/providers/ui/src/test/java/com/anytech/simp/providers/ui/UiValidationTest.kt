@@ -123,4 +123,22 @@ class UiValidationTest {
         expectInvalid { UiValidation.parseScreenshot(obj("""{"format":"png"}""")) }
         expectInvalid { UiValidation.parseScreenshot(obj("""{"maxBytes":95000}""")) }
     }
+
+    @Test fun globalWakeAndServiceValidationMatchSpec() {
+        val wake = UiValidation.parseGlobal(obj("""{"action":"wake"}"""))
+        assertEquals("wake", wake.action)
+        assertEquals(UiActions.GLOBAL_ACTION_WAKE, wake.actionId)
+        assertEquals(24, wake.minApiLevel)
+        expectInvalid { UiValidation.parseGlobal(obj("""{"action":"sleep"}""")) }
+        expectInvalid { UiValidation.parseGlobal(obj("""{"action":null}""")) }
+        expectInvalid { UiValidation.parseGlobal(obj("""{"action":"wake","extra":1}""")) }
+
+        assertTrue(UiValidation.parseService(obj("""{"enabled":true}""")).enabled)
+        assertFalse(UiValidation.parseService(obj("""{"enabled":false}""")).enabled)
+        expectInvalid { UiValidation.parseService(obj("{}")) }
+        expectInvalid { UiValidation.parseService(obj("""{"enabled":null}""")) }
+        expectInvalid { UiValidation.parseService(obj("""{"enabled":"true"}""")) }
+        expectInvalid { UiValidation.parseService(obj("""{"enabled":1}""")) }
+        expectInvalid { UiValidation.parseService(obj("""{"enabled":false,"extra":true}""")) }
+    }
 }

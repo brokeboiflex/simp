@@ -57,6 +57,7 @@ internal object UiActions {
     const val GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN = 7
     const val GLOBAL_ACTION_LOCK_SCREEN = 8
     const val GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE = 15
+    const val GLOBAL_ACTION_WAKE = -1
 
     const val WINDOW_TYPE_APPLICATION = 1
     const val WINDOW_TYPE_INPUT_METHOD = 2

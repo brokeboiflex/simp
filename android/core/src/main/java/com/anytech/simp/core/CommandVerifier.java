@@ -73,7 +73,7 @@ public final class CommandVerifier {
         return command;
     }
 
-    /** spec/core/transport.md: sms.* / mms.* -> sms, voice.* -> voice, notifications.* -> notifications, signals.* -> signals, ui.* -> ui. */
+    /** spec/core/transport.md: sms.* / mms.* -> sms, voice.* -> voice, notifications.* -> notifications, signals.* -> signals, ui.* -> ui, screen.* -> screen, data.* -> data. */
     public static String scopeOf(String type) {
         if (type == null) return null;
         if (type.startsWith("sms.") || type.startsWith("mms.")) return type.length() > 4 ? "sms" : null;
@@ -81,6 +81,8 @@ public final class CommandVerifier {
         if (type.startsWith("notifications.")) return type.length() > 14 ? "notifications" : null;
         if (type.startsWith("signals.")) return type.length() > 8 ? "signals" : null;
         if (type.startsWith("ui.")) return type.length() > 3 ? "ui" : null;
+        if (type.startsWith("screen.")) return type.length() > 7 ? "screen" : null;
+        if (type.startsWith("data.")) return type.length() > 5 ? "data" : null;
         return null;
     }
 

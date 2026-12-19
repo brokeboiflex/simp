@@ -5,10 +5,13 @@
  * spec/openapi.yaml. Schemas check shape only; the gateway owns the rules.
  */
 
-import { lstat, readFile, stat, writeFile } from "node:fs/promises";
+import { createHash, randomBytes } from "node:crypto";
+import { lstat, open, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, resolve } from "node:path";
+import { DATA_APP_PACKAGE_RE, MAX_STREAM_BYTES } from "@brokeboiflex/simp";
+import { createScreenClient } from "@brokeboiflex/simp/screen";
 import { z } from "zod/v4";
-import type { Client } from "./client";
+import { SimpError, type Client } from "./client";
 
 export interface Context {
   client: Client;
@@ -48,8 +51,20 @@ function setupLink(url: string, credential: Record<string, string>): string {
 // Any 8-4-4-4-12 hex, any case: the gateway's own check (spec/data-model.md, `id`).
 const deviceId = z.guid().describe("Device id.");
 const scopes = z
-  .array(z.enum(["sms", "voice", "notifications", "signals", "ui"]))
-  .describe("Capability scopes: sms, voice, notifications, signals, ui.");
+  .array(
+    z.enum([
+      "sms",
+      "voice",
+      "notifications",
+      "signals",
+      "ui",
+      "screen",
+      "data",
+    ]),
+  )
+  .describe(
+    "Capability scopes: sms, voice, notifications, signals, ui, screen, data.",
+  );
 const phoneUrl = z
   .url({ protocol: /^https?$/ })
   .optional()
@@ -137,6 +152,7 @@ const webhookEvents = z.enum([
   "signals.status",
   "voice.call",
   "voice.health",
+  "screen.session",
 ]);
 /** Device info fields; `PATCH /devices/:id` also takes null to clear one. */
 function deviceInfo(clearable: boolean) {
@@ -331,6 +347,442 @@ const codePointRange = (min: number, max: number) =>
     const len = [...v].length;
     return len >= min && len <= max;
   }, `Expected well-formed ${min}-${max} Unicode characters`);
+const noNulCodePointRange = (min: number, max: number) =>
+  z.string().refine((v) => {
+    if (v.length > max * 2 || /\0/.test(v) || LONE_SURROGATE_RE.test(v)) {
+      return false;
+    }
+    const len = [...v].length;
+    return len >= min && len <= max;
+  }, `Expected well-formed ${min}-${max} Unicode characters without NUL bytes`);
+const singleLineNonBlankRange = (min: number, max: number) =>
+  noNulCodePointRange(min, max).refine(
+    (v) => !/[\r\n]/.test(v) && v.trim().length > 0,
+    "Expected non-blank single-line string",
+  );
+const dataAbsolutePath = noNulCodePointRange(1, 4096).refine(
+  (v) => v.startsWith("/"),
+  "Path must start with /",
+);
+const dataPackageName = z
+  .string()
+  .max(255)
+  .regex(
+    DATA_APP_PACKAGE_RE,
+    "Expected valid Android package name (e.g. com.example.app)",
+  );
+const dataWaitMs = z
+  .number()
+  .int()
+  .min(100)
+  .max(300000)
+  .optional()
+  .describe(
+    "Poll up to this many ms for the phone to finish and return the command outcome (client-side only).",
+  );
+
+const dataCommand = (
+  group: "contacts" | "clipboard" | "files" | "apps",
+  action: string,
+  description: string,
+  params: z.ZodRawShape,
+) =>
+  define({
+    path: [group, action.replaceAll("_", "-")],
+    tool: `${group}_${action}`,
+    description: `${description} Without waitMs, returns the queued command id; with waitMs, polls and returns the command outcome.`,
+    positional: ["deviceId"],
+    input: z.object({
+      deviceId,
+      ...params,
+      waitMs: dataWaitMs,
+      idempotencyKey: idempotencyKey.optional(),
+    }),
+    async run({ client }, input) {
+      const {
+        deviceId,
+        idempotencyKey: givenKey,
+        waitMs,
+        ...rest
+      } = input as Record<string, any>;
+      const queued = (await client.request(
+        "POST",
+        route("devices", deviceId, "commands"),
+        {
+          body: {
+            type: `data.${group}.${action}`,
+            params: rest,
+            idempotencyKey: givenKey ?? crypto.randomUUID(),
+          },
+        },
+      )) as Record<string, any>;
+      if (waitMs === undefined) {
+        return { commandId: queued.id, status: queued.status };
+      }
+      if (queued.status !== "pending") {
+        return formatPolledCommand(queued);
+      }
+      return formatPolledCommand(
+        await pollCommand(client, deviceId, queued.id, waitMs),
+      );
+    },
+  });
+
+const formatCommandFailure = (type: string, record: Record<string, any>) =>
+  new Error(
+    `${type} command ${record.id} ${record.status}${
+      typeof record.error === "string" && record.error.length
+        ? `: ${record.error}`
+        : ""
+    }`,
+  );
+
+function deriveStreamId(
+  commandType: "data.files.pull" | "data.files.push" | "data.apps.install",
+  givenKey?: string,
+): string {
+  if (givenKey !== undefined) {
+    return createHash("sha256")
+      .update(`simp-stream:${commandType}:${givenKey}`)
+      .digest("base64url")
+      .slice(0, 32);
+  }
+  return randomBytes(16).toString("base64url");
+}
+
+async function streamFileToDevice(options: {
+  client: Client;
+  deviceId: string;
+  localFilePath: string;
+  requireNonEmpty: boolean;
+  label: string;
+  commandType: "data.files.push" | "data.apps.install";
+  buildParams: (streamId: string) => Record<string, unknown>;
+  waitMs?: number;
+  idempotencyKey?: string;
+}) {
+  const {
+    client,
+    deviceId,
+    localFilePath,
+    requireNonEmpty,
+    label,
+    commandType,
+    buildParams,
+    waitMs,
+    idempotencyKey: givenKey,
+  } = options;
+  const sourcePath = resolve(localFilePath);
+  const st = await stat(sourcePath).catch((error: Error) => {
+    throw new Error(`cannot read ${sourcePath}: ${error.message}`);
+  });
+  if (!st.isFile()) {
+    throw new Error(`cannot read ${sourcePath}: not a regular file`);
+  }
+  if (requireNonEmpty && st.size === 0) {
+    throw new Error(`cannot ${label} ${sourcePath}: file is empty`);
+  }
+  if (st.size > MAX_STREAM_BYTES) {
+    throw new Error(
+      `cannot ${label} ${sourcePath}: file size ${st.size} exceeds 512 MiB stream limit`,
+    );
+  }
+
+  const fh = await open(sourcePath, "r").catch((error: Error) => {
+    throw new Error(`cannot read ${sourcePath}: ${error.message}`);
+  });
+  let fhClosed = false;
+  let activeRead: Promise<unknown> | undefined;
+  const closeFh = async () => {
+    if (fhClosed) return;
+    fhClosed = true;
+    if (activeRead) await activeRead.catch(() => {});
+    await fh.close().catch(() => {});
+  };
+
+  const streamId = deriveStreamId(commandType, givenKey);
+  const key = givenKey ?? `${commandType}:${streamId}`;
+  const budgetMs = waitMs ?? 60_000;
+  const deadline = Date.now() + budgetMs;
+  const ac = new AbortController();
+  let stopPolling = false;
+  let pollWake: (() => void) | undefined;
+  let commandRecord: Record<string, any> | undefined;
+  let commandWatcher: Promise<Record<string, any>> | undefined;
+
+  try {
+    const queued = (await client.request(
+      "POST",
+      route("devices", deviceId, "commands"),
+      {
+        body: {
+          type: commandType,
+          params: buildParams(streamId),
+          idempotencyKey: key,
+        },
+      },
+    )) as Record<string, any>;
+    commandRecord = queued;
+
+    if (queued.status === "succeeded") {
+      return {
+        commandId: queued.id,
+        type: queued.type,
+        status: "succeeded",
+        streamId,
+        bytes: st.size,
+        result: queued.result,
+        ...(queued.finishedAt !== undefined
+          ? { finishedAt: queued.finishedAt }
+          : {}),
+      };
+    }
+
+    if (queued.status !== "pending") {
+      throw formatCommandFailure(commandType, queued);
+    }
+
+    commandWatcher = (async () => {
+      if (commandRecord!.status !== "pending") return commandRecord!;
+      const delays = [25, 50, 100, 150, 250, 500];
+      let attempt = 0;
+      while (!stopPolling) {
+        const remaining = deadline - Date.now();
+        if (remaining <= 0) {
+          if (!ac.signal.aborted) {
+            ac.abort(
+              new Error(
+                `${commandType} command ${queued.id} timed out after ${budgetMs} ms`,
+              ),
+            );
+          }
+          return commandRecord!;
+        }
+        const delayMs = Math.min(
+          delays[Math.min(attempt, delays.length - 1)]!,
+          remaining,
+        );
+        attempt++;
+        await new Promise<void>((resolveSleep) => {
+          const t = setTimeout(() => {
+            pollWake = undefined;
+            resolveSleep();
+          }, delayMs);
+          pollWake = () => {
+            clearTimeout(t);
+            pollWake = undefined;
+            resolveSleep();
+          };
+        });
+        if (stopPolling) return commandRecord!;
+        try {
+          const latest = (await client.request(
+            "GET",
+            route("devices", deviceId, "commands", queued.id),
+          )) as Record<string, any>;
+          commandRecord = latest;
+          if (latest.status === "pending") continue;
+          if (latest.status !== "succeeded" && !ac.signal.aborted) {
+            ac.abort(formatCommandFailure(commandType, latest));
+          }
+          return latest;
+        } catch (err) {
+          if (err instanceof SimpError && err.status >= 400 && err.status < 500) {
+            if (!ac.signal.aborted) ac.abort(err);
+            throw err;
+          }
+        }
+      }
+      return commandRecord!;
+    })();
+
+    let offset = 0;
+    const fileStream = new ReadableStream<Uint8Array>(
+      {
+        async pull(controller) {
+          if (fhClosed || ac.signal.aborted) {
+            controller.error(
+              ac.signal.reason instanceof Error
+                ? ac.signal.reason
+                : new Error("Upload stream aborted"),
+            );
+            return;
+          }
+          const toRead = Math.min(65536, Math.max(0, st.size - offset));
+          if (toRead === 0) {
+            await closeFh();
+            if (ac.signal.aborted) {
+              controller.error(
+                ac.signal.reason instanceof Error
+                  ? ac.signal.reason
+                  : new Error("Upload stream aborted"),
+              );
+              return;
+            }
+            controller.close();
+            return;
+          }
+          const buffer = Buffer.allocUnsafe(toRead);
+          const op = fh.read(buffer, 0, toRead, offset);
+          activeRead = op;
+          let bytesRead: number;
+          try {
+            ({ bytesRead } = await op);
+          } finally {
+            if (activeRead === op) activeRead = undefined;
+          }
+          if (bytesRead === 0) {
+            await closeFh();
+            if (ac.signal.aborted) {
+              controller.error(
+                ac.signal.reason instanceof Error
+                  ? ac.signal.reason
+                  : new Error("Upload stream aborted"),
+              );
+              return;
+            }
+            controller.close();
+            return;
+          }
+          offset += bytesRead;
+          const reachedEof = offset >= st.size;
+          if (reachedEof) {
+            await closeFh();
+            if (ac.signal.aborted) {
+              controller.error(
+                ac.signal.reason instanceof Error
+                  ? ac.signal.reason
+                  : new Error("Upload stream aborted"),
+              );
+              return;
+            }
+          }
+          controller.enqueue(
+            new Uint8Array(buffer.buffer, buffer.byteOffset, bytesRead),
+          );
+          if (reachedEof) {
+            controller.close();
+          }
+        },
+        async cancel() {
+          await closeFh();
+        },
+      },
+      { highWaterMark: 0 },
+    );
+
+    let putOutcome: { streamId: string; bytes: number };
+    try {
+      putOutcome = await client.putStream(
+        route("devices", deviceId, "streams", streamId),
+        fileStream,
+        { contentLength: st.size, signal: ac.signal },
+      );
+    } catch (putErr) {
+      stopPolling = true;
+      pollWake?.();
+      await commandWatcher.catch(() => {});
+      if (
+        commandRecord &&
+        commandRecord.status !== "pending" &&
+        commandRecord.status !== "succeeded"
+      ) {
+        throw formatCommandFailure(commandType, commandRecord);
+      }
+      try {
+        const latest = (await client.request(
+          "GET",
+          route("devices", deviceId, "commands", queued.id),
+        )) as Record<string, any>;
+        if (latest.status !== "pending" && latest.status !== "succeeded") {
+          throw formatCommandFailure(commandType, latest);
+        }
+      } catch (checkErr) {
+        if (
+          checkErr instanceof Error &&
+          checkErr.message.startsWith(`${commandType} command `)
+        ) {
+          throw checkErr;
+        }
+      }
+      throw putErr;
+    }
+
+    // Stream upload reached receiver EOF; wake watcher immediately for final command result.
+    pollWake?.();
+    const finalRecord = await commandWatcher;
+    if (finalRecord.status === "pending") {
+      const latest = (await client.request(
+        "GET",
+        route("devices", deviceId, "commands", queued.id),
+      )) as Record<string, any>;
+      if (latest.status === "pending") {
+        throw new Error(
+          `${commandType} command ${queued.id} is still pending after ${budgetMs} ms`,
+        );
+      }
+      if (latest.status !== "succeeded") {
+        throw formatCommandFailure(commandType, latest);
+      }
+      return {
+        commandId: latest.id,
+        type: latest.type,
+        status: "succeeded",
+        streamId,
+        bytes: putOutcome.bytes,
+        result: latest.result,
+        ...(latest.finishedAt !== undefined
+          ? { finishedAt: latest.finishedAt }
+          : {}),
+      };
+    }
+    if (finalRecord.status !== "succeeded") {
+      throw formatCommandFailure(commandType, finalRecord);
+    }
+    return {
+      commandId: finalRecord.id,
+      type: finalRecord.type,
+      status: "succeeded",
+      streamId,
+      bytes: putOutcome.bytes,
+      result: finalRecord.result,
+      ...(finalRecord.finishedAt !== undefined
+        ? { finishedAt: finalRecord.finishedAt }
+        : {}),
+    };
+  } finally {
+    stopPolling = true;
+    pollWake?.();
+    if (!ac.signal.aborted) ac.abort();
+    await commandWatcher?.catch(() => {});
+    await closeFh();
+  }
+}
+
+const contactPhone = z.strictObject({
+  number: singleLineNonBlankRange(1, 64).describe("Phone number."),
+  type: z
+    .enum(["mobile", "home", "work", "main", "other"])
+    .optional()
+    .describe("Phone type: mobile, home, work, main, or other."),
+  label: noNulCodePointRange(1, 64)
+    .optional()
+    .describe("Custom phone label (used when type is other)."),
+});
+const contactEmail = z.strictObject({
+  address: singleLineNonBlankRange(1, 254).describe("Email address."),
+  type: z
+    .enum(["home", "work", "other"])
+    .optional()
+    .describe("Email type: home, work, or other."),
+  label: noNulCodePointRange(1, 64)
+    .optional()
+    .describe("Custom email label (used when type is other)."),
+});
+const contactOrganization = z.strictObject({
+  company: noNulCodePointRange(1, 200).optional().describe("Company or organization name."),
+  title: noNulCodePointRange(1, 200).optional().describe("Job title."),
+});
 
 const uiSelector = {
   text: codePointRange(1, 512).optional().describe("Exact node text match."),
@@ -481,7 +933,7 @@ export const commands: Command[] = [
     path: ["enroll"],
     tool: "create_enrollment",
     description:
-      "Create a one-use 15-minute phone enrollment token for capability scopes (sms, voice, notifications, signals, ui). Explicit Android local consent is also required. Returns it with setupLink, a credential that SIMP on the phone scans as a QR code to set its server URL and register.",
+      "Create a one-use 15-minute phone enrollment token for capability scopes (sms, voice, notifications, signals, ui, screen, data). Explicit Android local consent is also required. Returns it with setupLink, a credential that SIMP on the phone scans as a QR code to set its server URL and register.",
     input: z.object({ scopes, phoneUrl }),
     async run({ client }, { scopes, phoneUrl }) {
       const enrollment = (await client.request("POST", "enrollments", {
@@ -559,7 +1011,7 @@ export const commands: Command[] = [
     path: ["devices", "capabilities"],
     tool: "device_capabilities",
     description:
-      "Read phone capabilities, grants, last heartbeat, online state, and provider health (SMS, voice, notifications, signals, ui).",
+      "Read phone capabilities, grants, last heartbeat, online state, and provider health (SMS, voice, notifications, signals, ui, screen, data).",
     positional: ["deviceId"],
     input: z.object({ deviceId }),
     run: ({ client }, { deviceId }) =>
@@ -569,12 +1021,12 @@ export const commands: Command[] = [
     path: ["devices", "scopes"],
     tool: "set_device_scopes",
     description:
-      "Grant or revoke a device's capability scopes (sms, voice, notifications, signals, ui). Explicit Android local consent is also required.",
+      "Grant or revoke a device's capability scopes (sms, voice, notifications, signals, ui, screen, data). Explicit Android local consent is also required.",
     positional: ["deviceId"],
     input: z.object({
       deviceId,
       scopes: scopes.describe(
-        "Capability scopes: sms, voice, notifications, signals, ui. Pass [] to revoke all.",
+        "Capability scopes: sms, voice, notifications, signals, ui, screen, data. Pass [] to revoke all.",
       ),
     }),
     run: ({ client }, { deviceId, scopes }) =>
@@ -586,7 +1038,7 @@ export const commands: Command[] = [
     path: ["devices", "events"],
     tool: "device_events",
     description:
-      "Read device events (voice, notifications, signals) after a sequence number. Archive them externally for long-term history.",
+      "Read device events (voice, notifications, signals, screen) after a sequence number. Archive them externally for long-term history.",
     positional: ["deviceId"],
     input: z.object({
       deviceId,
@@ -603,6 +1055,7 @@ export const commands: Command[] = [
           "notifications.posted",
           "notifications.removed",
           "signals.status",
+          "screen.session",
         ])
         .optional()
         .describe("Filter to one event type."),
@@ -1175,7 +1628,7 @@ export const commands: Command[] = [
   ),
   ui(
     "global",
-    "Queue an Android global navigation action via AccessibilityService.performGlobalAction.",
+    "Queue an Android global navigation action via AccessibilityService.performGlobalAction (or wake a sleeping display via the privileged broker).",
     {
       action: z
         .enum([
@@ -1188,8 +1641,9 @@ export const commands: Command[] = [
           "lock_screen",
           "dismiss_notification_shade",
           "toggle_split_screen",
+          "wake",
         ])
-        .describe("Global action name (lock_screen requires API 28+; dismiss_notification_shade API 31+)."),
+        .describe("Global action name (lock_screen requires API 28+; dismiss_notification_shade API 31+; wake wakes a sleeping display when privileged access is active or succeeds immediately if already awake)."),
     },
   ),
   ui(
@@ -1332,6 +1786,1038 @@ export const commands: Command[] = [
       };
     },
   }),
+  ui(
+    "service",
+    "Dynamically toggle SimpAccessibilityService off (stealth mode for anti-accessibility apps) or back on when local UI automation consent is enabled and WRITE_SECURE_SETTINGS or the privileged broker is available.",
+    {
+      enabled: z
+        .boolean()
+        .describe(
+          "Set false to disable SimpAccessibilityService (stealth mode), or true to re-enable it.",
+        ),
+    },
+  ),
+
+  define({
+    path: ["screen", "start"],
+    tool: "screen_start",
+    description:
+      "Queue a live H.264/H.265 screen capture + input session on the phone (scrcpy-server-v3.3.3 over /devices/{id}/screen/{sessionId}). Auto-generates sessionId when omitted. With waitMs, polls and returns the command outcome.",
+    positional: ["deviceId"],
+    input: z.object({
+      deviceId,
+      sessionId: z
+        .string()
+        .regex(/^[A-Za-z0-9_-]{8,64}$/)
+        .optional()
+        .describe(
+          "Screen session id (8-64 chars of A-Z, a-z, 0-9, _, -). Auto-generated if omitted.",
+        ),
+      codec: z
+        .enum(["h264", "h265"])
+        .optional()
+        .describe("Video codec: h264 (default) or h265."),
+      maxSize: z
+        .number()
+        .int()
+        .min(240)
+        .max(4096)
+        .optional()
+        .describe("Longest encoded video dimension in pixels (240-4096, default 1280)."),
+      maxFps: z
+        .number()
+        .int()
+        .min(1)
+        .max(120)
+        .optional()
+        .describe("Maximum frame rate (1-120, default 30)."),
+      bitRate: z
+        .number()
+        .int()
+        .min(100000)
+        .max(50000000)
+        .optional()
+        .describe("Target video bitrate in bps (100000-50000000, default 4000000)."),
+      control: z
+        .boolean()
+        .optional()
+        .describe("Enable touch/key/text control channel (default true)."),
+      wake: z
+        .boolean()
+        .optional()
+        .describe("Wake sleeping display when starting session (default true)."),
+      waitMs: uiWaitMs,
+      idempotencyKey: idempotencyKey.optional(),
+    }),
+    async run({ client }, input) {
+      const {
+        deviceId,
+        sessionId: givenSessionId,
+        idempotencyKey: givenKey,
+        waitMs,
+        ...rest
+      } = input;
+      const sessionId = givenSessionId ?? crypto.randomUUID();
+      const key = givenKey ?? `screen.start:${sessionId}`;
+      const queued = (await client.request(
+        "POST",
+        route("devices", deviceId, "commands"),
+        {
+          body: {
+            type: "screen.start",
+            params: { sessionId, ...rest },
+            idempotencyKey: key,
+          },
+        },
+      )) as Record<string, any>;
+      if (waitMs === undefined) {
+        return { commandId: queued.id, status: queued.status, sessionId };
+      }
+      const record =
+        queued.status !== "pending"
+          ? queued
+          : await pollCommand(client, deviceId, queued.id, waitMs);
+      return { ...formatPolledCommand(record), sessionId };
+    },
+  }),
+  define({
+    path: ["screen", "stop"],
+    tool: "screen_stop",
+    description:
+      "Queue teardown of an active live screen session on the phone. With waitMs, polls and returns the command outcome.",
+    positional: ["deviceId"],
+    input: z.object({
+      deviceId,
+      sessionId: z
+        .string()
+        .regex(/^[A-Za-z0-9_-]{8,64}$/)
+        .describe("Screen session id to stop."),
+      waitMs: uiWaitMs,
+      idempotencyKey: idempotencyKey.optional(),
+    }),
+    async run({ client }, { deviceId, sessionId, waitMs, idempotencyKey: givenKey }) {
+      const key = givenKey ?? crypto.randomUUID();
+      const queued = (await client.request(
+        "POST",
+        route("devices", deviceId, "commands"),
+        {
+          body: {
+            type: "screen.stop",
+            params: { sessionId },
+            idempotencyKey: key,
+          },
+        },
+      )) as Record<string, any>;
+      if (waitMs === undefined) {
+        return { commandId: queued.id, status: queued.status, sessionId };
+      }
+      const record =
+        queued.status !== "pending"
+          ? queued
+          : await pollCommand(client, deviceId, queued.id, waitMs);
+      return { ...formatPolledCommand(record), sessionId };
+    },
+  }),
+  define({
+    path: ["screen", "record"],
+    tool: "screen_record",
+    description:
+      "Record a live Annex-B .h264/.h265 video bitstream from the phone to a new local file for durationMs (500-60000, default 5000). Connects to /devices/{id}/screen/{sessionId}, starts scrcpy-server, strips scrcpy metadata headers into pure Annex-B NAL packets, and always dispatches screen.stop on exit.",
+    positional: ["deviceId"],
+    input: z.object({
+      deviceId,
+      out: z
+        .string()
+        .min(1)
+        .describe(
+          "New output file path for the Annex-B .h264/.h265 bitstream. Never overwrites an existing file or symlink.",
+        ),
+      durationMs: z
+        .number()
+        .int()
+        .min(500)
+        .max(60000)
+        .default(5000)
+        .describe("Recording duration in milliseconds (500-60000, default 5000)."),
+      codec: z
+        .enum(["h264", "h265"])
+        .optional()
+        .describe("Video codec: h264 (default) or h265."),
+      maxSize: z
+        .number()
+        .int()
+        .min(240)
+        .max(4096)
+        .optional()
+        .describe("Longest encoded video dimension in pixels (240-4096, default 1280)."),
+      maxFps: z
+        .number()
+        .int()
+        .min(1)
+        .max(120)
+        .optional()
+        .describe("Maximum frame rate (1-120, default 30)."),
+      bitRate: z
+        .number()
+        .int()
+        .min(100000)
+        .max(50000000)
+        .optional()
+        .describe("Target video bitrate in bps (100000-50000000, default 4000000)."),
+      wake: z
+        .boolean()
+        .optional()
+        .describe("Wake sleeping display when starting recording (default true)."),
+    }),
+    async run(
+      { client },
+      { deviceId, out, durationMs, codec, maxSize, maxFps, bitRate, wake },
+    ) {
+      const targetPath = resolve(out);
+      const parent = dirname(targetPath);
+      const parentIsDir = await stat(parent).then(
+        (s) => s.isDirectory(),
+        () => false,
+      );
+      if (!parentIsDir) {
+        throw new Error(
+          `cannot write ${targetPath}: parent directory does not exist`,
+        );
+      }
+      const exists = await lstat(targetPath).then(
+        () => true,
+        () => false,
+      );
+      if (exists) {
+        throw new Error(`cannot write ${targetPath}: file already exists`);
+      }
+
+      const sessionId = crypto.randomUUID();
+      let ws: WebSocket | undefined;
+      let screenClient: ReturnType<typeof createScreenClient> | undefined;
+      let fh: Awaited<ReturnType<typeof open>> | undefined;
+      let stopNeeded = false;
+      let completed = false;
+
+      try {
+        ws = client.openSocket(route("devices", deviceId, "screen", sessionId));
+        screenClient = createScreenClient(ws, { control: false });
+        if ((ws as { readyState?: number }).readyState !== 1) {
+          await new Promise<void>((resolveOpen, rejectOpen) => {
+            const timer = setTimeout(() => {
+              cleanupListeners();
+              rejectOpen(new Error("timed out connecting screen WebSocket"));
+            }, 10_000);
+            const onOpen = () => {
+              cleanupListeners();
+              resolveOpen();
+            };
+            const onFail = (ev?: any) => {
+              cleanupListeners();
+              const reason =
+                typeof ev?.reason === "string" && ev.reason.length
+                  ? `: ${ev.reason}`
+                  : "";
+              rejectOpen(
+                new Error(`screen WebSocket upgrade failed${reason}`),
+              );
+            };
+            const cleanupListeners = () => {
+              clearTimeout(timer);
+              ws!.removeEventListener("open", onOpen);
+              ws!.removeEventListener("error", onFail);
+              ws!.removeEventListener("close", onFail);
+            };
+            ws!.addEventListener("open", onOpen);
+            ws!.addEventListener("error", onFail);
+            ws!.addEventListener("close", onFail);
+          });
+        }
+
+        const startQueued = (await client.request(
+          "POST",
+          route("devices", deviceId, "commands"),
+          {
+            body: {
+              type: "screen.start",
+              params: {
+                sessionId,
+                control: false,
+                ...(codec !== undefined ? { codec } : {}),
+                ...(maxSize !== undefined ? { maxSize } : {}),
+                ...(maxFps !== undefined ? { maxFps } : {}),
+                ...(bitRate !== undefined ? { bitRate } : {}),
+                ...(wake !== undefined ? { wake } : {}),
+              },
+              idempotencyKey: `screen.record.start:${sessionId}`,
+            },
+          },
+        )) as Record<string, any>;
+        stopNeeded = true;
+
+        const formatStartFailure = (record: Record<string, any>) =>
+          new Error(
+            `screen.start command ${record.id ?? startQueued.id} ${record.status}${
+              typeof record.error === "string" && record.error.length
+                ? `: ${record.error}`
+                : ""
+            }`,
+          );
+
+        if (
+          startQueued.status !== "pending" &&
+          startQueued.status !== "succeeded"
+        ) {
+          throw formatStartFailure(startQueued);
+        }
+
+        const video = await new Promise<
+          Awaited<typeof screenClient.video>
+        >((resolveVideo, rejectVideo) => {
+          let settled = false;
+          let pollTimer: ReturnType<typeof setTimeout> | undefined;
+          const finish = (fn: () => void) => {
+            if (settled) return;
+            settled = true;
+            clearTimeout(startupTimer);
+            if (pollTimer !== undefined) {
+              clearTimeout(pollTimer);
+              pollTimer = undefined;
+            }
+            fn();
+          };
+          const startupTimer = setTimeout(() => {
+            finish(() =>
+              rejectVideo(
+                new Error(
+                  `timed out waiting for device video stream on session ${sessionId}`,
+                ),
+              ),
+            );
+          }, 15_000);
+
+          screenClient!.video.then(
+            (v) => finish(() => resolveVideo(v)),
+            async (err) => {
+              if (!settled && startQueued.status === "pending") {
+                try {
+                  const latest = (await client.request(
+                    "GET",
+                    route("devices", deviceId, "commands", startQueued.id),
+                  )) as Record<string, any>;
+                  if (
+                    latest.status !== "pending" &&
+                    latest.status !== "succeeded"
+                  ) {
+                    finish(() => rejectVideo(formatStartFailure(latest)));
+                    return;
+                  }
+                } catch {
+                  // Fall back to stream closure error below.
+                }
+              }
+              finish(() =>
+                rejectVideo(
+                  err instanceof Error
+                    ? err
+                    : new Error("screen stream closed before video metadata arrived"),
+                ),
+              );
+            },
+          );
+
+          if (startQueued.status === "pending") {
+            void (async () => {
+              const delays = [40, 60, 100, 150, 250, 500];
+              let attempt = 0;
+              while (!settled) {
+                const delayMs = delays[Math.min(attempt, delays.length - 1)]!;
+                attempt++;
+                await new Promise<void>((resolveWait) => {
+                  pollTimer = setTimeout(() => {
+                    pollTimer = undefined;
+                    resolveWait();
+                  }, delayMs);
+                });
+                if (settled) return;
+                let record: Record<string, any>;
+                try {
+                  record = (await client.request(
+                    "GET",
+                    route("devices", deviceId, "commands", startQueued.id),
+                  )) as Record<string, any>;
+                } catch (err) {
+                  if (
+                    !settled &&
+                    err instanceof SimpError &&
+                    err.status >= 400 &&
+                    err.status < 500
+                  ) {
+                    finish(() => rejectVideo(err));
+                    return;
+                  }
+                  continue;
+                }
+                if (settled) return;
+                if (record.status === "pending") continue;
+                if (record.status === "succeeded") return;
+                finish(() => rejectVideo(formatStartFailure(record)));
+                return;
+              }
+            })();
+          }
+        });
+
+        fh = await open(targetPath, "wx").catch((error: Error) => {
+          throw new Error(`cannot write ${targetPath}: ${error.message}`);
+        });
+
+        let frames = 0;
+        let keyframes = 0;
+        let bytesWritten = 0;
+        const reader = video.packets.getReader();
+        let timedOut = false;
+        const recordTimer = setTimeout(() => {
+          timedOut = true;
+          void reader.cancel().catch(() => {});
+        }, durationMs);
+
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value.data.byteLength > 0) {
+              await fh.write(value.data);
+              bytesWritten += value.data.byteLength;
+            }
+            if (value.type === "data") {
+              frames++;
+              if (value.keyframe) keyframes++;
+            }
+          }
+        } catch (readErr) {
+          if (!timedOut) throw readErr;
+        } finally {
+          clearTimeout(recordTimer);
+          await reader.cancel().catch(() => {});
+        }
+
+        if (frames === 0 || bytesWritten === 0) {
+          throw new Error(
+            `screen recording on session ${sessionId} ended without any video frames`,
+          );
+        }
+
+        const endedEarly = !timedOut;
+        completed = true;
+        return {
+          sessionId,
+          codec: video.codec,
+          width: video.width,
+          height: video.height,
+          frames,
+          keyframes,
+          bytesWritten,
+          endedEarly,
+          outPath: targetPath,
+        };
+      } finally {
+        if (fh) {
+          const handle = fh;
+          fh = undefined;
+          await handle.close().catch(() => {});
+          if (!completed) {
+            await unlink(targetPath).catch(() => {});
+          }
+        }
+        screenClient?.close(1000, "Recording complete");
+        if (stopNeeded) {
+          await client
+            .request("POST", route("devices", deviceId, "commands"), {
+              body: {
+                type: "screen.stop",
+                params: { sessionId },
+                idempotencyKey: `screen.record.stop:${sessionId}`,
+              },
+            })
+            .catch(() => {});
+        }
+      }
+    },
+  }),
+
+  dataCommand(
+    "contacts",
+    "list",
+    "Queue a ContactsContract query on the phone.",
+    {
+      query: noNulCodePointRange(1, 200)
+        .optional()
+        .describe("Case-insensitive search across display name, email, organization, or note."),
+      phone: noNulCodePointRange(1, 64)
+        .optional()
+        .describe("Filter by phone number."),
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(200)
+        .optional()
+        .describe("Maximum contacts to return (1-200, default 50)."),
+      offset: z
+        .number()
+        .int()
+        .min(0)
+        .max(10000)
+        .optional()
+        .describe("Pagination offset (0-10000, default 0)."),
+    },
+  ),
+  dataCommand(
+    "contacts",
+    "upsert",
+    "Queue creation of a new contact or update of an existing contact by lookupKey on the phone.",
+    {
+      lookupKey: singleLineNonBlankRange(1, 256)
+        .optional()
+        .describe("Existing contact lookupKey to update; omit to create a new contact."),
+      displayName: noNulCodePointRange(1, 200)
+        .refine((v) => v.trim().length > 0, "displayName must not be blank")
+        .describe("Contact display name."),
+      phones: z
+        .array(contactPhone)
+        .max(20)
+        .optional()
+        .describe("JSON array of up to 20 phone entries ({number, type?, label?})."),
+      emails: z
+        .array(contactEmail)
+        .max(20)
+        .optional()
+        .describe("JSON array of up to 20 email entries ({address, type?, label?})."),
+      organization: contactOrganization
+        .optional()
+        .describe("JSON object {company?, title?}."),
+      note: noNulCodePointRange(0, 2000)
+        .optional()
+        .describe("Contact note (0-2000 characters)."),
+    },
+  ),
+  dataCommand(
+    "contacts",
+    "delete",
+    "Queue deletion of a contact by lookupKey on the phone.",
+    {
+      lookupKey: singleLineNonBlankRange(1, 256).describe(
+        "Contact lookupKey from contacts_list or contacts_upsert.",
+      ),
+    },
+  ),
+
+  dataCommand(
+    "clipboard",
+    "get",
+    "Queue a read of the phone's primary clipboard text.",
+    {},
+  ),
+  dataCommand(
+    "clipboard",
+    "set",
+    "Queue updating the phone's primary plain-text clipboard.",
+    {
+      text: noNulCodePointRange(0, 32000).describe(
+        "Plain text to place on the clipboard (0-32000 Unicode characters).",
+      ),
+    },
+  ),
+
+  dataCommand(
+    "files",
+    "list",
+    "Queue a directory listing on the phone.",
+    {
+      path: dataAbsolutePath.describe("Absolute directory path on the phone (e.g. /sdcard/Download)."),
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(500)
+        .optional()
+        .describe("Maximum entries to return (1-500, default 200)."),
+      offset: z
+        .number()
+        .int()
+        .min(0)
+        .max(50000)
+        .optional()
+        .describe("Pagination offset (0-50000, default 0)."),
+    },
+  ),
+  dataCommand(
+    "files",
+    "stat",
+    "Queue a metadata check for a file, directory, or symlink on the phone.",
+    {
+      path: dataAbsolutePath.describe("Absolute path on the phone."),
+    },
+  ),
+  dataCommand(
+    "files",
+    "mkdir",
+    "Queue directory creation on the phone.",
+    {
+      path: dataAbsolutePath.describe("Absolute directory path to create on the phone."),
+      parents: z
+        .boolean()
+        .optional()
+        .describe("Create missing parent directories (default true)."),
+    },
+  ),
+  dataCommand(
+    "files",
+    "delete",
+    "Queue deletion of a file, symlink, or directory on the phone. Protected top-level roots are rejected.",
+    {
+      path: dataAbsolutePath.describe("Absolute path to delete on the phone."),
+      recursive: z
+        .boolean()
+        .optional()
+        .describe("Recursively delete directory contents (default false; top-level roots are rejected)."),
+    },
+  ),
+  define({
+    path: ["files", "pull"],
+    tool: "files_pull",
+    description:
+      "Stream a regular file from the phone to a new local file over /devices/{id}/streams/{streamId} without buffering in memory. Verifies byte count and SHA-256 against the phone's command result and unlinks --out on truncation or failure.",
+    positional: ["deviceId"],
+    input: z.object({
+      deviceId,
+      path: dataAbsolutePath.describe("Absolute source file path on the phone."),
+      out: z
+        .string()
+        .min(1)
+        .describe(
+          "New local destination file path. Never overwrites an existing file or symlink.",
+        ),
+      waitMs: dataWaitMs.describe(
+        "Maximum wait time in ms for stream completion and command result (default 60000).",
+      ),
+      idempotencyKey: idempotencyKey.optional(),
+    }),
+    async run(
+      { client },
+      { deviceId, path: remotePath, out, waitMs, idempotencyKey: givenKey },
+    ) {
+      const targetPath = resolve(out);
+      const parent = dirname(targetPath);
+      const parentIsDir = await stat(parent).then(
+        (s) => s.isDirectory(),
+        () => false,
+      );
+      if (!parentIsDir) {
+        throw new Error(
+          `cannot write ${targetPath}: parent directory does not exist`,
+        );
+      }
+      const exists = await lstat(targetPath).then(
+        () => true,
+        () => false,
+      );
+      if (exists) {
+        throw new Error(`cannot write ${targetPath}: file already exists`);
+      }
+
+      const streamId = deriveStreamId("data.files.pull", givenKey);
+      const key = givenKey ?? `data.files.pull:${streamId}`;
+      const budgetMs = waitMs ?? 60_000;
+      const deadline = Date.now() + budgetMs;
+      const ac = new AbortController();
+      let stopPolling = false;
+      let pollWake: (() => void) | undefined;
+      let fh: Awaited<ReturnType<typeof open>> | undefined;
+      let fhClosed = false;
+      let fileCreated = false;
+      let completed = false;
+      let commandRecord: Record<string, any> | undefined;
+      let commandWatcher: Promise<Record<string, any>> | undefined;
+
+      try {
+        const queued = (await client.request(
+          "POST",
+          route("devices", deviceId, "commands"),
+          {
+            body: {
+              type: "data.files.pull",
+              params: { path: remotePath, streamId },
+              idempotencyKey: key,
+            },
+          },
+        )) as Record<string, any>;
+        commandRecord = queued;
+
+        if (queued.status === "succeeded") {
+          throw new Error(
+            `data.files.pull command ${queued.id} already succeeded for --idempotency-key "${key}" and its ephemeral stream bytes were already consumed; pass a new --idempotency-key (or omit --idempotency-key) to pull the file again`,
+          );
+        }
+        if (queued.status !== "pending") {
+          throw formatCommandFailure("data.files.pull", queued);
+        }
+
+        commandWatcher = (async () => {
+          if (commandRecord!.status !== "pending") return commandRecord!;
+          const delays = [25, 50, 100, 150, 250, 500];
+          let attempt = 0;
+          while (!stopPolling) {
+            const remaining = deadline - Date.now();
+            if (remaining <= 0) {
+              if (!ac.signal.aborted) {
+                ac.abort(
+                  new Error(
+                    `data.files.pull command ${queued.id} timed out after ${budgetMs} ms`,
+                  ),
+                );
+              }
+              return commandRecord!;
+            }
+            const delayMs = Math.min(
+              delays[Math.min(attempt, delays.length - 1)]!,
+              remaining,
+            );
+            attempt++;
+            await new Promise<void>((resolveSleep) => {
+              const t = setTimeout(() => {
+                pollWake = undefined;
+                resolveSleep();
+              }, delayMs);
+              pollWake = () => {
+                clearTimeout(t);
+                pollWake = undefined;
+                resolveSleep();
+              };
+            });
+            if (stopPolling) return commandRecord!;
+            try {
+              const latest = (await client.request(
+                "GET",
+                route("devices", deviceId, "commands", queued.id),
+              )) as Record<string, any>;
+              commandRecord = latest;
+              if (latest.status === "pending") continue;
+              if (latest.status !== "succeeded" && !ac.signal.aborted) {
+                ac.abort(formatCommandFailure("data.files.pull", latest));
+              }
+              return latest;
+            } catch (err) {
+              if (
+                err instanceof SimpError &&
+                err.status >= 400 &&
+                err.status < 500
+              ) {
+                if (!ac.signal.aborted) ac.abort(err);
+                throw err;
+              }
+            }
+          }
+          return commandRecord!;
+        })();
+
+        const stream = await client.getStream(
+          route("devices", deviceId, "streams", streamId),
+          { signal: ac.signal },
+        );
+
+        fh = await open(targetPath, "wx").catch((error: Error) => {
+          throw new Error(`cannot write ${targetPath}: ${error.message}`);
+        });
+        fileCreated = true;
+
+        const hasher = createHash("sha256");
+        let bytesWritten = 0;
+        const reader = stream.getReader();
+        try {
+          while (true) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (ac.signal.aborted) {
+              throw ac.signal.reason instanceof Error
+                ? ac.signal.reason
+                : new Error("Download stream aborted");
+            }
+            if (value.byteLength > 0) {
+              await fh.write(value);
+              hasher.update(value);
+              bytesWritten += value.byteLength;
+            }
+          }
+        } catch (readErr) {
+          await reader.cancel().catch(() => {});
+          if (ac.signal.aborted && ac.signal.reason instanceof Error) {
+            throw ac.signal.reason;
+          }
+          throw readErr;
+        } finally {
+          try {
+            reader.releaseLock();
+          } catch {
+            // Ignore lock release errors.
+          }
+        }
+
+        if (ac.signal.aborted) {
+          throw ac.signal.reason instanceof Error
+            ? ac.signal.reason
+            : new Error("Download stream aborted");
+        }
+
+        await fh.close();
+        fhClosed = true;
+        const sha256 = hasher.digest("hex");
+
+        pollWake?.();
+        let finalRecord = await commandWatcher;
+        if (finalRecord.status === "pending") {
+          finalRecord = (await client.request(
+            "GET",
+            route("devices", deviceId, "commands", queued.id),
+          )) as Record<string, any>;
+        }
+        if (finalRecord.status === "pending") {
+          throw new Error(
+            `data.files.pull command ${queued.id} is still pending after ${budgetMs} ms`,
+          );
+        }
+        if (finalRecord.status !== "succeeded") {
+          throw formatCommandFailure("data.files.pull", finalRecord);
+        }
+
+        const res =
+          finalRecord.result && typeof finalRecord.result === "object"
+            ? (finalRecord.result as Record<string, unknown>)
+            : undefined;
+        const reportedSize = res?.size;
+        if (
+          typeof reportedSize !== "number" ||
+          !Number.isSafeInteger(reportedSize) ||
+          reportedSize < 0
+        ) {
+          throw new Error(
+            "files pull integrity check failed: phone command result is missing valid integer size",
+          );
+        }
+        if (reportedSize !== bytesWritten) {
+          throw new Error(
+            `files pull byte count mismatch: phone reported ${reportedSize} bytes, received ${bytesWritten} bytes`,
+          );
+        }
+        const reportedSha = res?.sha256;
+        if (
+          typeof reportedSha !== "string" ||
+          !/^[0-9a-fA-F]{64}$/.test(reportedSha)
+        ) {
+          throw new Error(
+            "files pull integrity check failed: phone command result is missing valid 64-hex sha256",
+          );
+        }
+        if (reportedSha.toLowerCase() !== sha256) {
+          throw new Error(
+            `files pull SHA-256 mismatch: phone reported ${reportedSha}, received ${sha256}`,
+          );
+        }
+
+        completed = true;
+        return {
+          commandId: finalRecord.id,
+          type: "data.files.pull",
+          status: "succeeded",
+          streamId,
+          path: remotePath,
+          outPath: targetPath,
+          bytes: bytesWritten,
+          sha256,
+          ...(finalRecord.finishedAt !== undefined
+            ? { finishedAt: finalRecord.finishedAt }
+            : {}),
+        };
+      } finally {
+        stopPolling = true;
+        pollWake?.();
+        if (!ac.signal.aborted) ac.abort();
+        await commandWatcher?.catch(() => {});
+        if (fh && !fhClosed) {
+          fhClosed = true;
+          await fh.close().catch(() => {});
+        }
+        if (fileCreated && !completed) {
+          await unlink(targetPath).catch(() => {});
+        }
+      }
+    },
+  }),
+  define({
+    path: ["files", "push"],
+    tool: "files_push",
+    description:
+      "Stream a local regular file (up to 512 MiB) to a destination path on the phone over /devices/{id}/streams/{streamId} concurrently with data.files.push. Fast-aborts the upload if the phone rejects the command.",
+    positional: ["deviceId"],
+    input: z.object({
+      deviceId,
+      in: z
+        .string()
+        .min(1)
+        .describe("Local regular file path to upload."),
+      path: dataAbsolutePath.describe("Absolute destination file path on the phone."),
+      mode: z
+        .enum(["overwrite", "append", "create_new"])
+        .optional()
+        .describe("Write mode: overwrite (default), append, or create_new."),
+      parents: z
+        .boolean()
+        .optional()
+        .describe("Create missing parent directories on the phone (default true)."),
+      waitMs: dataWaitMs.describe(
+        "Maximum wait time in ms for upload and phone write completion (default 60000).",
+      ),
+      idempotencyKey: idempotencyKey.optional(),
+    }),
+    async run(
+      { client },
+      {
+        deviceId,
+        in: localFilePath,
+        path: remotePath,
+        mode,
+        parents,
+        waitMs,
+        idempotencyKey: givenKey,
+      },
+    ) {
+      return streamFileToDevice({
+        client,
+        deviceId,
+        localFilePath,
+        requireNonEmpty: false,
+        label: "push",
+        commandType: "data.files.push",
+        buildParams: (streamId) => ({
+          path: remotePath,
+          streamId,
+          ...(mode !== undefined ? { mode } : {}),
+          ...(parents !== undefined ? { parents } : {}),
+        }),
+        waitMs,
+        idempotencyKey: givenKey,
+      });
+    },
+  }),
+
+  dataCommand(
+    "apps",
+    "list",
+    "Queue a listing of installed Android packages on the phone.",
+    {
+      includeSystem: z
+        .boolean()
+        .optional()
+        .describe("Include system packages (default false)."),
+      query: noNulCodePointRange(1, 200)
+        .optional()
+        .describe("Case-insensitive filter on package name or app label."),
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(500)
+        .optional()
+        .describe("Maximum apps to return (1-500, default 200)."),
+      offset: z
+        .number()
+        .int()
+        .min(0)
+        .max(10000)
+        .optional()
+        .describe("Pagination offset (0-10000, default 0)."),
+    },
+  ),
+  dataCommand(
+    "apps",
+    "launch",
+    "Queue launching an installed application's default launcher activity on the phone.",
+    {
+      packageName: dataPackageName.describe(
+        "Android package name to launch (e.g. com.android.settings).",
+      ),
+    },
+  ),
+  define({
+    path: ["apps", "install"],
+    tool: "apps_install",
+    description:
+      "Stream a local .apk file (up to 512 MiB) directly into an Android PackageInstaller session on the phone over /devices/{id}/streams/{streamId} under uid 2000. Fast-aborts the upload if the phone rejects data.apps.install.",
+    positional: ["deviceId"],
+    input: z.object({
+      deviceId,
+      apk: z
+        .string()
+        .min(1)
+        .describe("Local .apk regular file path to stream and install."),
+      allowDowngrade: z
+        .boolean()
+        .optional()
+        .describe("Allow version downgrade when supported (default false)."),
+      grantRuntimePermissions: z
+        .boolean()
+        .optional()
+        .describe("Grant all declared runtime permissions at install time (default false)."),
+      waitMs: dataWaitMs.describe(
+        "Maximum wait time in ms for APK stream and PackageInstaller commit (default 60000).",
+      ),
+      idempotencyKey: idempotencyKey.optional(),
+    }),
+    async run(
+      { client },
+      {
+        deviceId,
+        apk,
+        allowDowngrade,
+        grantRuntimePermissions,
+        waitMs,
+        idempotencyKey: givenKey,
+      },
+    ) {
+      return streamFileToDevice({
+        client,
+        deviceId,
+        localFilePath: apk,
+        requireNonEmpty: true,
+        label: "install",
+        commandType: "data.apps.install",
+        buildParams: (streamId) => ({
+          streamId,
+          ...(allowDowngrade !== undefined ? { allowDowngrade } : {}),
+          ...(grantRuntimePermissions !== undefined
+            ? { grantRuntimePermissions }
+            : {}),
+        }),
+        waitMs,
+        idempotencyKey: givenKey,
+      });
+    },
+  }),
+  dataCommand(
+    "apps",
+    "uninstall",
+    "Queue uninstallation of an application package on the phone under uid 2000 (SIMP's own package is always rejected).",
+    {
+      packageName: dataPackageName.describe(
+        "Android package name to uninstall.",
+      ),
+      keepData: z
+        .boolean()
+        .optional()
+        .describe("Preserve application data and cache directories (default false)."),
+    },
+  ),
 
   define({
     path: ["commands", "get"],

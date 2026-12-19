@@ -15,6 +15,7 @@ public class SMSGatewayApplication extends Application implements Configuration.
     public Configuration getWorkManagerConfiguration() {
         return new Configuration.Builder()
             .setMinimumLoggingLevel(android.util.Log.INFO)
+            .setJobSchedulerJobIdRange(0, 1_000_000)
             .build();
     }
 } 

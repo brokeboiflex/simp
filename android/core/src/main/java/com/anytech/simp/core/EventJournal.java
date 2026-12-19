@@ -60,7 +60,7 @@ public final class EventJournal {
     }
 
     /**
-     * Maps strictly the 5 valid device event types in {@code spec/schemas/control.json} to their scope,
+     * Maps strictly the 6 valid device event types in {@code spec/schemas/control.json} to their scope,
      * returning {@code null} for any command type or unknown event type.
      */
     public static String eventScope(String type) {
@@ -74,6 +74,8 @@ public final class EventJournal {
                 return "notifications";
             case "signals.status":
                 return "signals";
+            case "screen.session":
+                return "screen";
             default:
                 return null;
         }

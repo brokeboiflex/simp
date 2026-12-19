@@ -10,9 +10,15 @@ dependencyResolutionManagement {
     repositories {
         google()
         mavenCentral()
+        maven {
+            url 'https://jitpack.io'
+            content {
+                includeGroup 'com.github.topjohnwu.libsu'
+            }
+        }
     }
 }
 rootProject.name = "SIMP"
 include ':app'
 
-include ':core', ':providers:sms', ':providers:voice', ':providers:notifications', ':providers:signals', ':providers:ui', ':privileged'
+include ':core', ':providers:sms', ':providers:voice', ':providers:notifications', ':providers:signals', ':providers:ui', ':providers:screen', ':providers:data', ':privileged'

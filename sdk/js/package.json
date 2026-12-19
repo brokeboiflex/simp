@@ -30,6 +30,9 @@
       ],
       "adapters/drizzle": [
         "./dist/cjs/adapters/drizzle/index.d.ts"
+      ],
+      "screen": [
+        "./dist/cjs/screen/index.d.ts"
       ]
     }
   },
@@ -110,11 +113,23 @@
         "types": "./dist/cjs/adapters/drizzle/index.d.ts",
         "default": "./dist/cjs/adapters/drizzle/index.js"
       }
+    },
+    "./screen": {
+      "bun": "./screen/index.ts",
+      "import": {
+        "types": "./dist/screen/index.d.ts",
+        "default": "./dist/screen/index.js"
+      },
+      "require": {
+        "types": "./dist/cjs/screen/index.d.ts",
+        "default": "./dist/cjs/screen/index.js"
+      }
     }
   },
   "files": [
     "src",
     "adapters",
+    "screen",
     "dist",
     "schema.sql",
     "README.md"
@@ -132,10 +147,14 @@
     "google-auth-library": "^10.9.0"
   },
   "peerDependencies": {
+    "@yume-chan/scrcpy": "^2.3.0",
     "drizzle-orm": "^0.45.0",
     "postgres": "^3.4.5"
   },
   "peerDependenciesMeta": {
+    "@yume-chan/scrcpy": {
+      "optional": true
+    },
     "drizzle-orm": {
       "optional": true
     },
@@ -148,6 +167,7 @@
     "@redocly/cli": "^2.35.1",
     "@types/node": "^22.9.0",
     "@types/ws": "^8.18.2",
+    "@yume-chan/scrcpy": "2.3.0",
     "bun-types": "^1.1.0",
     "drizzle-orm": "^0.45.2",
     "json-schema-to-typescript": "^15.0.4",

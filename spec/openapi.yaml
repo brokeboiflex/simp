@@ -3,7 +3,7 @@ openapi: 3.1.0
 info:
   title: SIMP HTTP API
   version: 0.3.0
-  summary: SMS, voice, notifications, signals, and UI automation control between the SIMP Android app and backend hosts.
+  summary: SMS, voice, notifications, signals, UI automation, live screen capture/input, and device data/app management control between the SIMP Android app and backend hosts.
   description: |
     This document is the source of truth for the HTTP surface of the SIMP protocol. Every backend SDK (`sdk/js/`, future `sdk/python/`,
     `sdk/go/`, ...) MUST serve these routes with these shapes.
@@ -134,6 +134,8 @@ paths:
               schema:
                 $ref: "./schemas/registered-device.json"
         "400": { $ref: "#/components/responses/BadRequest" }
+        "401": { $ref: "#/components/responses/Unauthorized" }
+        "403": { $ref: "#/components/responses/Forbidden" }
     get:
       tags: [Devices]
       summary: List all devices
@@ -552,9 +554,9 @@ paths:
       description: |
         Subscribes `deliveryUrl` to one or more exact event names — SMS events
         (`message.received`, `message.sent`, `message.delivered`,
-        `message.failed`, `message.status`) and/or SIMP device control events
+        (`message.failed`, `message.status`) and/or SIMP device control events
         (`notifications.posted`, `notifications.removed`, `signals.status`,
-        `voice.call`, `voice.health`). See `webhooks.md` for payload shapes,
+        `voice.call`, `voice.health`, `screen.session`). See `webhooks.md` for payload shapes,
         HMAC-SHA256 signing, and retry behavior.
       security:
         - ServerSecret: []
@@ -670,7 +672,7 @@ paths:
       tags: [Devices]
       operationId: createEnrollment
       summary: Create one-use enrollment
-      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals, modules/ui) for wire shapes and lifecycle.
+      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals, modules/ui, modules/screen, modules/data) for wire shapes and lifecycle.
       security:
         - ServerSecret: []
       requestBody:
@@ -704,7 +706,7 @@ paths:
       tags: [Devices]
       operationId: submitCommand
       summary: Queue a signed capability command
-      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals, modules/ui) for wire shapes and lifecycle.
+      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals, modules/ui, modules/screen, modules/data) for wire shapes and lifecycle.
       security:
         - ServerSecret: []
       requestBody:
@@ -730,7 +732,7 @@ paths:
       tags: [Devices]
       operationId: pendingCommands
       summary: Pull pending signed commands
-      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals, modules/ui) for wire shapes and lifecycle.
+      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals, modules/ui, modules/screen, modules/data) for wire shapes and lifecycle.
       security:
         - DeviceApiKey: []
       responses:
@@ -760,7 +762,7 @@ paths:
       tags: [Devices]
       operationId: getCommand
       summary: Read command outcome
-      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals, modules/ui) for wire shapes and lifecycle.
+      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals, modules/ui, modules/screen, modules/data) for wire shapes and lifecycle.
       security:
         - ServerSecret: []
         - DeviceApiKey: []
@@ -785,7 +787,7 @@ paths:
       tags: [Devices]
       operationId: completeCommand
       summary: Acknowledge command execution
-      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals, modules/ui) for wire shapes and lifecycle.
+      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals, modules/ui, modules/screen, modules/data) for wire shapes and lifecycle.
       security:
         - DeviceApiKey: []
       requestBody:
@@ -815,7 +817,7 @@ paths:
       tags: [Devices]
       operationId: listDeviceEvents
       summary: Replay retained events
-      description: See core/transport.md and module specs (modules/voice, modules/notifications, modules/signals) for wire shapes and lifecycle.
+      description: See core/transport.md and module specs (modules/voice, modules/notifications, modules/signals, modules/screen) for wire shapes and lifecycle.
       security:
         - ServerSecret: []
         - DeviceApiKey: []
@@ -834,6 +836,7 @@ paths:
               - notifications.posted
               - notifications.removed
               - signals.status
+              - screen.session
       responses:
         "200":
           description: Successful response.
@@ -853,7 +856,7 @@ paths:
       tags: [Devices]
       operationId: publishDeviceEvent
       summary: Publish a device event
-      description: See core/transport.md, webhooks.md, and module specs (modules/voice, modules/notifications, modules/signals) for wire shapes, webhook fan-out, and lifecycle. Deduplicates by event id.
+      description: See core/transport.md, webhooks.md, and module specs (modules/voice, modules/notifications, modules/signals, modules/screen) for wire shapes, webhook fan-out, and lifecycle. Deduplicates by event id.
       security:
         - DeviceApiKey: []
       requestBody:
@@ -883,7 +886,7 @@ paths:
       tags: [Devices]
       operationId: getDeviceCapabilities
       summary: Read device capabilities and health
-      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals, modules/ui) for wire shapes and lifecycle.
+      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals, modules/ui, modules/screen, modules/data) for wire shapes and lifecycle.
       security:
         - ServerSecret: []
         - DeviceApiKey: []
@@ -904,7 +907,7 @@ paths:
       tags: [Devices]
       operationId: setDeviceScopes
       summary: Set capability grants
-      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals, modules/ui) for wire shapes and lifecycle.
+      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals, modules/ui, modules/screen, modules/data) for wire shapes and lifecycle.
       security:
         - ServerSecret: []
       requestBody:
@@ -928,9 +931,9 @@ paths:
                     properties:
                       grants:
                         type: array
-                        maxItems: 5
+                        maxItems: 7
                         uniqueItems: true
-                        items: { enum: [sms, voice, notifications, signals, ui] }
+                        items: { enum: [sms, voice, notifications, signals, ui, screen, data] }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
@@ -941,7 +944,7 @@ paths:
       tags: [Devices]
       operationId: openDeviceSocket
       summary: Upgrade the device control WebSocket
-      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals, modules/ui) for wire shapes and lifecycle.
+      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals, modules/ui, modules/screen, modules/data) for wire shapes and lifecycle.
       security:
         - DeviceApiKey: []
       responses:
@@ -970,3 +973,158 @@ paths:
           description: WebSocket connection established; frames follow core/transport.md.
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
+
+  /devices/{deviceId}/screen/{sessionId}:
+    parameters:
+      - $ref: "#/components/parameters/DeviceId"
+      - in: path
+        name: sessionId
+        required: true
+        description: Case-preserved screen session identifier matching `^[A-Za-z0-9_-]{8,64}$`.
+        schema:
+          type: string
+          pattern: "^[A-Za-z0-9_-]{8,64}$"
+          minLength: 8
+          maxLength: 64
+    get:
+      tags: [Devices]
+      operationId: openScreenStream
+      summary: Upgrade the paired live screen video/control binary WebSocket
+      description: |
+        Pairs the owning device (`x-api-key`) with one authorized consumer
+        (`x-server-secret` or `Authorization: Bearer <secret>`). Binary frames
+        carry `0x01 || scrcpy-v3.3.3-video` (device -> consumer only) and
+        `0x02 || scrcpy-v3.3.3-control-or-device-message` (bidirectional), up to
+        `2097152` bytes per frame. See `modules/screen/README.md` for stream
+        flags, backpressure bounds, rendezvous timeout, and teardown rules.
+      security:
+        - ServerSecret: []
+        - DeviceApiKey: []
+      responses:
+        "101":
+          description: WebSocket connection established; binary frames follow modules/screen/README.md.
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "409":
+          description: Duplicate role already attached to sessionId, or per-device concurrent screen session limit reached.
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/api-error.json"
+
+  /devices/{deviceId}/streams/{streamId}:
+    parameters:
+      - $ref: "#/components/parameters/DeviceId"
+      - in: path
+        name: streamId
+        required: true
+        description: Case-preserved single-use stream identifier matching `^[A-Za-z0-9_-]{16,64}$`.
+        schema:
+          $ref: "./schemas/control.json#/$defs/DataStreamId"
+    get:
+      tags: [Devices]
+      operationId: readDeviceStream
+      summary: Pull binary bytes from an ephemeral paired stream pipe
+      description: |
+        Pairs one reader (`GET`) and one writer (`PUT`) on `(deviceId, streamId)`
+        under the `data` grant with opposite roles (`DeviceApiKey` vs
+        `ServerSecret`). Forwards chunks in memory with backpressure (`<= 512 MiB`,
+        `30000` ms rendezvous timeout, max `4` concurrent streams per device, zero
+        database or Firestore writes) and errors the stream on any mid-transfer
+        writer disconnect or revocation so truncated files/APKs are never saved as
+        complete. See `modules/data/README.md`.
+      security:
+        - ServerSecret: []
+        - DeviceApiKey: []
+      responses:
+        "200":
+          description: Binary payload stream.
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "408":
+          description: Rendezvous timed out waiting for the matching PUT peer.
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/api-error.json"
+        "409":
+          description: Duplicate method, duplicate role, or already-used streamId.
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/api-error.json"
+        "429":
+          description: Per-device concurrent stream limit (4) reached.
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/api-error.json"
+    put:
+      tags: [Devices]
+      operationId: writeDeviceStream
+      summary: Push binary bytes into an ephemeral paired stream pipe
+      description: |
+        Pairs one writer (`PUT`) and one reader (`GET`) on `(deviceId, streamId)`
+        under the `data` grant with opposite roles (`DeviceApiKey` vs
+        `ServerSecret`). Does not return `200` until the paired `GET` reader has
+        received every chunk to clean EOF. Enforces `536870912` bytes (`512 MiB`)
+        both upfront on `Content-Length` (`413`) and via live byte count. See
+        `modules/data/README.md`.
+      security:
+        - ServerSecret: []
+        - DeviceApiKey: []
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        "200":
+          description: All bytes delivered to the paired GET reader through clean EOF.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [data]
+                properties:
+                  data:
+                    $ref: "./schemas/control.json#/$defs/StreamUploadResult"
+        "400": { $ref: "#/components/responses/BadRequest" }
+        "403": { $ref: "#/components/responses/Forbidden" }
+        "408":
+          description: Rendezvous timed out waiting for the matching GET peer.
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/api-error.json"
+        "409":
+          description: Duplicate method, duplicate role, or already-used streamId.
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/api-error.json"
+        "413":
+          description: Stream payload exceeds 512 MiB (536870912 bytes).
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/api-error.json"
+        "429":
+          description: Per-device concurrent stream limit (4) reached.
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/api-error.json"
+        "502":
+          description: Paired GET reader disconnected or aborted before EOF.
+          content:
+            application/json:
+              schema:
+                $ref: "./schemas/api-error.json"

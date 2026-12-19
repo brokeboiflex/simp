@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import {
   ALL_SCOPES,
+  CAPABILITY_SCOPES,
   ControlPlane,
   createCommandTransport,
   enqueueDeviceEventWebhook,
@@ -149,12 +150,15 @@ describe("spec/core control contract", () => {
     await expect(cp.submit(f.id, { type: "mms.send", params, idempotencyKey: "no-grant" })).rejects.toThrow("no sms grant");
   });
 
-  test("all five scopes work in enrollment, registration, and grants; unknown or duplicate scopes fail", async () => {
-    expect(ALL_SCOPES).toEqual(["sms", "voice", "notifications", "signals", "ui"]);
-    expect(scopes(["sms", "voice", "notifications", "signals", "ui"])).toEqual(["sms", "voice", "notifications", "signals", "ui"]);
+  test("all seven scopes work in enrollment, registration, and grants; unknown or duplicate scopes fail", async () => {
+    expect(ALL_SCOPES).toEqual(["sms", "voice", "notifications", "signals", "ui", "screen", "data"]);
+    expect(CAPABILITY_SCOPES).toEqual(["sms", "voice", "notifications", "signals", "ui", "screen", "data"]);
+    expect(scopes(["sms", "voice", "notifications", "signals", "ui", "screen", "data"])).toEqual(["sms", "voice", "notifications", "signals", "ui", "screen", "data"]);
     expect(scopes([])).toEqual([]);
     expect(() => scopes(["notifications", "notifications"])).toThrow("repeat");
     expect(() => scopes(["ui", "ui"])).toThrow("repeat");
+    expect(() => scopes(["screen", "screen"])).toThrow("repeat");
+    expect(() => scopes(["data", "data"])).toThrow("repeat");
     expect(() => scopes(["sms", "camera"])).toThrow("scopes");
     expect(() => scopes("sms")).toThrow("scopes");
     expect(scopeOf("notifications.list")).toBe("notifications");
@@ -162,18 +166,24 @@ describe("spec/core control contract", () => {
     expect(scopeOf("signals.call_log")).toBe("signals");
     expect(scopeOf("ui.tree")).toBe("ui");
     expect(scopeOf("ui.screenshot")).toBe("ui");
+    expect(scopeOf("screen.start")).toBe("screen");
+    expect(scopeOf("screen.stop")).toBe("screen");
+    expect(scopeOf("screen.session")).toBe("screen");
+    expect(scopeOf("data.contacts.list")).toBe("data");
+    expect(scopeOf("data.files.pull")).toBe("data");
+    expect(scopeOf("data.apps.install")).toBe("data");
     expect(scopeOf("mms.send")).toBe("sms");
     expect(scopeOf("voice.dial")).toBe("voice");
     expect(scopeOf("unknown.op")).toBeUndefined();
 
     const f = devicesFixture(); const cp = new ControlPlane(f.devices, memoryState());
-    const { token } = await cp.enrollment(["sms", "voice", "notifications", "signals", "ui"]);
+    const { token } = await cp.enrollment(["sms", "voice", "notifications", "signals", "ui", "screen", "data"]);
     const consumed = await cp.consumeEnrollment(token);
-    expect(consumed.scopes).toEqual(["sms", "voice", "notifications", "signals", "ui"]);
+    expect(consumed.scopes).toEqual(["sms", "voice", "notifications", "signals", "ui", "screen", "data"]);
     const registered = await cp.register({ fcmToken: "phone-token" }, consumed.scopes);
-    expect((await cp.capabilities(registered.device.id)).grants).toEqual(["sms", "voice", "notifications", "signals", "ui"]);
-    await cp.grant(registered.device.id, ["notifications", "signals", "ui"]);
-    expect((await cp.capabilities(registered.device.id)).grants).toEqual(["notifications", "signals", "ui"]);
+    expect((await cp.capabilities(registered.device.id)).grants).toEqual(["sms", "voice", "notifications", "signals", "ui", "screen", "data"]);
+    await cp.grant(registered.device.id, ["notifications", "signals", "ui", "screen"]);
+    expect((await cp.capabilities(registered.device.id)).grants).toEqual(["notifications", "signals", "ui", "screen"]);
     await expect(cp.grant(registered.device.id, ["signals", "signals"])).rejects.toThrow("repeat");
     await expect(cp.enrollment(["bogus"])).rejects.toThrow("scopes");
   });
@@ -666,7 +676,7 @@ describe("spec/core control contract", () => {
     ).rejects.toThrow("does not provide notifications");
   });
 
-  test("WebhookEvent includes all 10 events and enqueueDeviceEventWebhook builds exact spec payload", async () => {
+  test("WebhookEvent includes all 11 events and enqueueDeviceEventWebhook builds exact spec payload", async () => {
     expect(WebhookEvent).toEqual({
       MESSAGE_RECEIVED: "message.received",
       MESSAGE_SENT: "message.sent",
@@ -678,6 +688,7 @@ describe("spec/core control contract", () => {
       SIGNALS_STATUS: "signals.status",
       VOICE_CALL: "voice.call",
       VOICE_HEALTH: "voice.health",
+      SCREEN_SESSION: "screen.session",
     });
 
     const created: NewWebhookNotification[] = [];
@@ -786,6 +797,7 @@ describe("spec/core control contract", () => {
       ["ui.global", { action: "lock_screen" }],
       ["ui.global", { action: "dismiss_notification_shade" }],
       ["ui.global", { action: "toggle_split_screen" }],
+      ["ui.global", { action: "wake" }],
       ["ui.wait", { textContains: "Done" }],
       ["ui.wait", { state: "gone", resourceId: "spinner", timeoutMs: 30000, pollIntervalMs: 2000 }],
       ["ui.wait", { state: "idle", timeoutMs: 100, quietPeriodMs: 100 }],
@@ -793,6 +805,8 @@ describe("spec/core control contract", () => {
       ["ui.screenshot", {}],
       ["ui.screenshot", { format: "webp", maxDimension: 160, quality: 10, maxBytes: 4096 }],
       ["ui.screenshot", { format: "jpeg", maxDimension: 2048, quality: 95, maxBytes: 90000 }],
+      ["ui.service", { enabled: false }],
+      ["ui.service", { enabled: true }],
     ];
     for (let i = 0; i < valid.length; i++) {
       const [type, params, ttlMs] = valid[i];
@@ -995,6 +1009,12 @@ describe("spec/core control contract", () => {
       ["ui.screenshot", { maxBytes: 90001 }],
       ["ui.screenshot", { maxBytes: null }],
       ["ui.screenshot", { out: "/tmp/nope.webp" }],
+      // ui.service
+      ["ui.service", {}],
+      ["ui.service", { enabled: null }],
+      ["ui.service", { enabled: "true" }],
+      ["ui.service", { enabled: 1 }],
+      ["ui.service", { enabled: true, extra: 1 }],
     ];
     for (const [type, params] of invalid) {
       expect(() => validateCommand({ type, params, idempotencyKey: "ui-bad" })).toThrow();
@@ -1265,6 +1285,547 @@ describe("spec/core control contract", () => {
       const got = await cp.command(f.id, shot.id);
       expect(got.status).toBe("succeeded");
       expect((got.result as any).data).toBe(shotData);
+    }
+  });
+
+  test("screen.start, screen.stop, and screen.session strictly validate bounds, nulls, extra keys, TTL, and grants", async () => {
+    const f = devicesFixture();
+    const cp = new ControlPlane(f.devices, memoryState());
+
+    // Valid boundary submissions for screen.start and screen.stop.
+    expect(
+      validateCommand({
+        type: "screen.start",
+        params: { sessionId: "AbCd1234" }, // exact 8-char min
+        idempotencyKey: "scr-min-id",
+      }),
+    ).toBe("screen");
+    expect(
+      validateCommand({
+        type: "screen.start",
+        params: {
+          sessionId: "A_b-9".repeat(12) + "1234", // exact 64-char max
+          codec: "h265",
+          maxSize: 240,
+          maxFps: 1,
+          bitRate: 100_000,
+          control: false,
+          wake: false,
+        },
+        idempotencyKey: "scr-min-bounds",
+        ttlMs: 1_000,
+      }),
+    ).toBe("screen");
+    expect(
+      validateCommand({
+        type: "screen.start",
+        params: {
+          sessionId: "scr_max_bounds_01",
+          codec: "h264",
+          maxSize: 4096,
+          maxFps: 120,
+          bitRate: 50_000_000,
+          control: true,
+          wake: true,
+        },
+        idempotencyKey: "scr-max-bounds",
+        ttlMs: 300_000,
+      }),
+    ).toBe("screen");
+    expect(
+      validateCommand({
+        type: "screen.stop",
+        params: { sessionId: "scr_stop_valid_01" },
+        idempotencyKey: "scr-stop",
+      }),
+    ).toBe("screen");
+
+    // Reject invalid sessionId, null optional fields, out-of-range integers, floats, extra keys, and >300s TTL.
+    const badStartParams: Array<Record<string, unknown>> = [
+      {},
+      { sessionId: null },
+      { sessionId: "short77" }, // 7 chars (< 8)
+      { sessionId: "a".repeat(65) }, // 65 chars (> 64)
+      { sessionId: "bad/slash_12" },
+      { sessionId: "bad space 12" },
+      { sessionId: "bad.dot.1234" },
+      { sessionId: "valid_id_1", codec: null },
+      { sessionId: "valid_id_1", codec: "av1" },
+      { sessionId: "valid_id_1", codec: "H264" },
+      { sessionId: "valid_id_1", maxSize: null },
+      { sessionId: "valid_id_1", maxSize: 239 },
+      { sessionId: "valid_id_1", maxSize: 4097 },
+      { sessionId: "valid_id_1", maxSize: 720.5 },
+      { sessionId: "valid_id_1", maxFps: null },
+      { sessionId: "valid_id_1", maxFps: 0 },
+      { sessionId: "valid_id_1", maxFps: 121 },
+      { sessionId: "valid_id_1", maxFps: 29.97 },
+      { sessionId: "valid_id_1", bitRate: null },
+      { sessionId: "valid_id_1", bitRate: 99_999 },
+      { sessionId: "valid_id_1", bitRate: 50_000_001 },
+      { sessionId: "valid_id_1", bitRate: 1_000_000.5 },
+      { sessionId: "valid_id_1", control: null },
+      { sessionId: "valid_id_1", control: "true" },
+      { sessionId: "valid_id_1", wake: null },
+      { sessionId: "valid_id_1", wake: 1 },
+      { sessionId: "valid_id_1", audio: false },
+      { sessionId: "valid_id_1", extra: 1 },
+    ];
+    for (const params of badStartParams) {
+      expect(() =>
+        validateCommand({
+          type: "screen.start",
+          params,
+          idempotencyKey: "bad-start",
+        }),
+      ).toThrow();
+    }
+
+    for (const params of [
+      {},
+      { sessionId: null },
+      { sessionId: "1234567" },
+      { sessionId: "a".repeat(65) },
+      { sessionId: "bad:colon" },
+      { sessionId: "valid_id_1", force: true },
+    ]) {
+      expect(() =>
+        validateCommand({
+          type: "screen.stop",
+          params,
+          idempotencyKey: "bad-stop",
+        }),
+      ).toThrow();
+    }
+
+    expect(() =>
+      validateCommand({
+        type: "screen.start",
+        params: { sessionId: "valid_id_1" },
+        idempotencyKey: "bad-ttl",
+        ttlMs: 300_001,
+      }),
+    ).toThrow("TTL");
+
+    // Advertised screen capability without server grant fails with 403.
+    await cp.presence(f.id, ["sms", "screen"], {});
+    await expect(
+      cp.submit(f.id, {
+        type: "screen.start",
+        params: { sessionId: "sess_no_grant" },
+        idempotencyKey: "no-screen-grant",
+      }),
+    ).rejects.toThrow("no screen grant");
+    await expect(
+      cp.event(f.id, {
+        id: crypto.randomUUID(),
+        type: "screen.session",
+        data: { sessionId: "sess_no_grant", state: "active" },
+      }),
+    ).rejects.toThrow("no screen grant");
+
+    // Server grant when device advertises capabilities excluding screen fails with 400.
+    await cp.grant(f.id, ["sms", "screen"]);
+    await cp.presence(f.id, ["sms"], {});
+    await expect(
+      cp.submit(f.id, {
+        type: "screen.start",
+        params: { sessionId: "sess_no_cap" },
+        idempotencyKey: "no-screen-cap",
+      }),
+    ).rejects.toThrow("does not provide screen");
+
+    // Once both granted and advertised, commands and screen.session events succeed.
+    await cp.presence(f.id, ["sms", "screen"], {
+      screen: {
+        enabled: true,
+        privilegedReady: true,
+        streaming: false,
+        activeSessionId: null,
+        apiLevel: 34,
+        status: "ready",
+      },
+    });
+    const started = await cp.submit(f.id, {
+      type: "screen.start",
+      params: { sessionId: "sess_live_01", codec: "h264", maxSize: 720, maxFps: 30 },
+      idempotencyKey: "scr-live-1",
+    });
+    expect(started.scope).toBe("screen");
+
+    const ev = await cp.event(f.id, {
+      id: crypto.randomUUID(),
+      type: "screen.session",
+      data: {
+        sessionId: "sess_live_01",
+        state: "active",
+        codec: "h264",
+        width: 312,
+        height: 720,
+        control: true,
+      },
+    });
+    expect(ev.type).toBe("screen.session");
+    expect(await cp.events(f.id, 0, "screen.session")).toHaveLength(1);
+
+    // Invalid screen.session event shapes are rejected with 400.
+    for (const badData of [
+      { sessionId: "short", state: "active" },
+      { sessionId: "sess_live_01", state: "paused" },
+      { sessionId: "sess_live_01", state: "active", codec: "vp9" },
+      { sessionId: "sess_live_01", state: "active", codec: null },
+      { sessionId: "sess_live_01", state: "active", width: 0 },
+      { sessionId: "sess_live_01", state: "active", height: 9000 },
+      { sessionId: "sess_live_01", state: "active", control: "yes" },
+      { sessionId: "sess_live_01", state: "failed", reason: "bad\nline" },
+      { sessionId: "sess_live_01", state: "ended", extra: true },
+    ]) {
+      await expect(
+        cp.event(f.id, {
+          id: crypto.randomUUID(),
+          type: "screen.session",
+          data: badData as Record<string, any>,
+        }),
+      ).rejects.toThrow();
+    }
+  });
+
+  test("data scope and all 15 data.* commands enforce strict bounds, regexes, nulls, surrogates, NULs, and protected delete roots", async () => {
+    const f = devicesFixture();
+    const cp = new ControlPlane(f.devices, memoryState());
+    const validStreamId = "AbCdEfGh01234567"; // exact 16-char minimum
+    const maxStreamId = "S_9-".repeat(16); // exact 64-char maximum
+
+    // Valid submissions across all 15 data.* command types.
+    const validCommands: Array<[string, Record<string, unknown>]> = [
+      ["data.contacts.list", {}],
+      [
+        "data.contacts.list",
+        { query: "🌍".repeat(200), phone: "+48 123-456-789", limit: 200, offset: 10000 },
+      ],
+      ["data.contacts.upsert", { displayName: "Ada Lovelace" }],
+      [
+        "data.contacts.upsert",
+        {
+          lookupKey: "0r1-2A4C",
+          displayName: "🌍".repeat(200),
+          phones: Array.from({ length: 20 }, (_, i) => ({
+            number: `+481234567${String(i).padStart(2, "0")}`,
+            type: (["mobile", "home", "work", "main", "other"] as const)[i % 5],
+            ...(i % 5 === 4 ? { label: "Pager" } : {}),
+          })),
+          emails: Array.from({ length: 20 }, (_, i) => ({
+            address: `user${i}@example.com`,
+            type: (["home", "work", "other"] as const)[i % 3],
+            ...(i % 3 === 2 ? { label: "Personal" } : {}),
+          })),
+          organization: { company: "Analytical Engine Ltd", title: "Chief Architect" },
+          note: "",
+        },
+      ],
+      ["data.contacts.delete", { lookupKey: "0r1-2A4C" }],
+      ["data.clipboard.get", {}],
+      ["data.clipboard.set", { text: "" }],
+      ["data.clipboard.set", { text: "Line 1\nLine 2 🌍" }],
+      ["data.files.list", { path: "/sdcard/Download", limit: 500, offset: 50000 }],
+      ["data.files.stat", { path: "/" }],
+      ["data.files.mkdir", { path: "/sdcard/SIMP/exports", parents: false }],
+      ["data.files.delete", { path: "/sdcard/SIMP/exports/old.txt", recursive: false }],
+      ["data.files.delete", { path: "/sdcard/SIMP/exports", recursive: true }],
+      ["data.files.delete", { path: "/data/local/tmp/stage-dir", recursive: true }],
+      ["data.files.pull", { path: "/sdcard/DCIM/photo.jpg", streamId: validStreamId }],
+      [
+        "data.files.push",
+        {
+          path: "/sdcard/Download/report.pdf",
+          streamId: maxStreamId,
+          mode: "create_new",
+          parents: true,
+        },
+      ],
+      [
+        "data.apps.list",
+        { includeSystem: true, query: "settings", limit: 500, offset: 10000 },
+      ],
+      ["data.apps.launch", { packageName: "com.android.settings" }],
+      [
+        "data.apps.install",
+        { streamId: validStreamId, allowDowngrade: true, grantRuntimePermissions: true },
+      ],
+      ["data.apps.uninstall", { packageName: "org.example.app_2", keepData: true }],
+    ];
+
+    for (const [type, params] of validCommands) {
+      expect(
+        validateCommand({ type, params, idempotencyKey: `ok-${type}`, ttlMs: 300_000 }),
+      ).toBe("data");
+    }
+
+    // Protected root deletion rejections (including `.` / `..` / duplicate-slash lexical bypasses!).
+    const protectedDeleteCases: Array<Record<string, unknown>> = [
+      { path: "/", recursive: false },
+      { path: "///", recursive: false },
+      { path: "/", recursive: true },
+      { path: "/data", recursive: true },
+      { path: "/system", recursive: true },
+      { path: "/vendor", recursive: true },
+      { path: "/proc", recursive: true },
+      { path: "/sys", recursive: true },
+      { path: "/dev", recursive: true },
+      { path: "/storage", recursive: true },
+      { path: "/sdcard", recursive: true },
+      { path: "/sdcard/", recursive: true },
+      { path: "/sdcard/Download/..", recursive: true },
+      { path: "/storage/emulated", recursive: true },
+      { path: "/storage/emulated/0", recursive: true },
+      { path: "/storage/emulated/0/.", recursive: true },
+      { path: "/data/local/../..", recursive: true },
+    ];
+    for (const params of protectedDeleteCases) {
+      expect(() =>
+        validateCommand({
+          type: "data.files.delete",
+          params,
+          idempotencyKey: "bad-root-del",
+        }),
+      ).toThrow("protected root");
+    }
+
+    // Invalid payloads across all 15 data.* commands: nulls, bounds, regexes, NUL bytes, lone surrogates, extra keys.
+    const invalidCommands: Array<[string, Record<string, unknown>]> = [
+      // data.contacts.list
+      ["data.contacts.list", { query: "" }],
+      ["data.contacts.list", { query: "a".repeat(201) }],
+      ["data.contacts.list", { query: "bad\0nul" }],
+      ["data.contacts.list", { query: "bad\uD800surrogate" }],
+      ["data.contacts.list", { query: null }],
+      ["data.contacts.list", { phone: "" }],
+      ["data.contacts.list", { phone: "1".repeat(65) }],
+      ["data.contacts.list", { phone: null }],
+      ["data.contacts.list", { limit: 0 }],
+      ["data.contacts.list", { limit: 201 }],
+      ["data.contacts.list", { limit: null }],
+      ["data.contacts.list", { offset: -1 }],
+      ["data.contacts.list", { offset: 10001 }],
+      ["data.contacts.list", { offset: null }],
+      ["data.contacts.list", { extra: 1 }],
+      // data.contacts.upsert
+      ["data.contacts.upsert", {}],
+      ["data.contacts.upsert", { displayName: "   " }],
+      ["data.contacts.upsert", { displayName: "a".repeat(201) }],
+      ["data.contacts.upsert", { displayName: "Ada\0" }],
+      ["data.contacts.upsert", { displayName: "Ada\uDC00" }],
+      ["data.contacts.upsert", { displayName: "Ada", lookupKey: null }],
+      ["data.contacts.upsert", { displayName: "Ada", lookupKey: "   " }],
+      ["data.contacts.upsert", { displayName: "Ada", lookupKey: "line1\nline2" }],
+      ["data.contacts.upsert", { displayName: "Ada", lookupKey: "a".repeat(257) }],
+      ["data.contacts.upsert", { displayName: "Ada", phones: null }],
+      [
+        "data.contacts.upsert",
+        {
+          displayName: "Ada",
+          phones: Array.from({ length: 21 }, () => ({ number: "+12345" })),
+        },
+      ],
+      ["data.contacts.upsert", { displayName: "Ada", phones: [{ number: "  " }] }],
+      ["data.contacts.upsert", { displayName: "Ada", phones: [{ number: "+1\n2" }] }],
+      [
+        "data.contacts.upsert",
+        { displayName: "Ada", phones: [{ number: "+123", type: "fax" }] },
+      ],
+      [
+        "data.contacts.upsert",
+        { displayName: "Ada", phones: [{ number: "+123", label: null }] },
+      ],
+      [
+        "data.contacts.upsert",
+        { displayName: "Ada", phones: [{ number: "+123", extra: true }] },
+      ],
+      ["data.contacts.upsert", { displayName: "Ada", emails: null }],
+      [
+        "data.contacts.upsert",
+        {
+          displayName: "Ada",
+          emails: Array.from({ length: 21 }, () => ({ address: "a@b.co" })),
+        },
+      ],
+      [
+        "data.contacts.upsert",
+        { displayName: "Ada", emails: [{ address: "a@b.co", type: "mobile" }] },
+      ],
+      [
+        "data.contacts.upsert",
+        { displayName: "Ada", emails: [{ address: "a@b.co\r\n" }] },
+      ],
+      [
+        "data.contacts.upsert",
+        { displayName: "Ada", organization: { company: null } },
+      ],
+      [
+        "data.contacts.upsert",
+        { displayName: "Ada", organization: { department: "R&D" } },
+      ],
+      ["data.contacts.upsert", { displayName: "Ada", note: null }],
+      ["data.contacts.upsert", { displayName: "Ada", note: "n".repeat(2001) }],
+      // data.contacts.delete
+      ["data.contacts.delete", {}],
+      ["data.contacts.delete", { lookupKey: null }],
+      ["data.contacts.delete", { lookupKey: "" }],
+      ["data.contacts.delete", { lookupKey: "bad\nkey" }],
+      ["data.contacts.delete", { lookupKey: "k", extra: 1 }],
+      // data.clipboard.get & set
+      ["data.clipboard.get", { extra: 1 }],
+      ["data.clipboard.set", {}],
+      ["data.clipboard.set", { text: null }],
+      ["data.clipboard.set", { text: "bad\0clip" }],
+      ["data.clipboard.set", { text: "bad\uD83Dclip" }],
+      ["data.clipboard.set", { text: "x".repeat(32001) }],
+      ["data.clipboard.set", { text: "ok", html: "<b>ok</b>" }],
+      // data.files.*
+      ["data.files.list", {}],
+      ["data.files.list", { path: "sdcard/Download" }],
+      ["data.files.list", { path: "/sdcard/\0bad" }],
+      ["data.files.list", { path: "/sdcard/\uD800bad" }],
+      ["data.files.list", { path: "/" + "a".repeat(4096) }],
+      ["data.files.list", { path: "/sdcard", limit: 0 }],
+      ["data.files.list", { path: "/sdcard", limit: 501 }],
+      ["data.files.list", { path: "/sdcard", limit: null }],
+      ["data.files.list", { path: "/sdcard", offset: -1 }],
+      ["data.files.list", { path: "/sdcard", offset: 50001 }],
+      ["data.files.stat", { path: "relative.txt" }],
+      ["data.files.stat", { path: "/sdcard/a", followSymlinks: true }],
+      ["data.files.mkdir", { path: "/sdcard/dir", parents: null }],
+      ["data.files.mkdir", { path: "/sdcard/dir", parents: "true" }],
+      ["data.files.delete", { path: "/sdcard/dir", recursive: null }],
+      ["data.files.pull", { path: "/sdcard/a.bin", streamId: "too_short_15chr" }],
+      ["data.files.pull", { path: "/sdcard/a.bin", streamId: "a".repeat(65) }],
+      ["data.files.pull", { path: "/sdcard/a.bin", streamId: "bad.dot.in.streamid" }],
+      ["data.files.push", { path: "/sdcard/a.bin", streamId: validStreamId, mode: "truncate" }],
+      ["data.files.push", { path: "/sdcard/a.bin", streamId: validStreamId, mode: null }],
+      ["data.files.push", { path: "/sdcard/a.bin", streamId: validStreamId, parents: null }],
+      // data.apps.*
+      ["data.apps.list", { includeSystem: null }],
+      ["data.apps.list", { query: "" }],
+      ["data.apps.list", { query: "q".repeat(201) }],
+      ["data.apps.list", { limit: 501 }],
+      ["data.apps.list", { offset: 10001 }],
+      ["data.apps.launch", { packageName: "settings" }],
+      ["data.apps.launch", { packageName: "1com.example.app" }],
+      ["data.apps.launch", { packageName: "com.my-app.foo" }],
+      ["data.apps.launch", { packageName: "com.example." }],
+      ["data.apps.launch", { packageName: "com." + "a".repeat(253) }],
+      ["data.apps.launch", { packageName: null }],
+      ["data.apps.install", { streamId: "short_stream_15" }],
+      ["data.apps.install", { streamId: validStreamId, allowDowngrade: null }],
+      ["data.apps.install", { streamId: validStreamId, grantRuntimePermissions: "yes" }],
+      ["data.apps.uninstall", { packageName: "com.bad-pkg" }],
+      ["data.apps.uninstall", { packageName: "com.example.app", keepData: null }],
+      ["data.apps.uninstall", { packageName: "com.example.app", extra: 1 }],
+    ];
+
+    for (const [type, params] of invalidCommands) {
+      expect(() =>
+        validateCommand({ type, params, idempotencyKey: "bad-data" }),
+      ).toThrow();
+    }
+
+    // TTL > 300_000 ms is rejected for data.* commands.
+    expect(() =>
+      validateCommand({
+        type: "data.clipboard.get",
+        params: {},
+        idempotencyKey: "bad-data-ttl",
+        ttlMs: 300_001,
+      }),
+    ).toThrow("TTL");
+
+    // Grant & capability checks + zero stored events for data.*.
+    await cp.presence(f.id, ["sms", "data"], {
+      data: {
+        enabled: true,
+        contactsGranted: true,
+        storageAccess: "privileged",
+        privilegedReady: true,
+        apiLevel: 34,
+        status: "ready",
+      },
+    });
+    await expect(
+      cp.submit(f.id, {
+        type: "data.clipboard.get",
+        params: {},
+        idempotencyKey: "no-data-grant",
+      }),
+    ).rejects.toThrow("no data grant");
+
+    await cp.grant(f.id, ["sms", "data"]);
+    await cp.presence(f.id, ["sms"], {});
+    await expect(
+      cp.submit(f.id, {
+        type: "data.clipboard.get",
+        params: {},
+        idempotencyKey: "no-data-cap",
+      }),
+    ).rejects.toThrow("does not provide data");
+
+    await cp.presence(f.id, ["sms", "data"], {});
+    const submitted = await cp.submit(f.id, {
+      type: "data.clipboard.get",
+      params: {},
+      idempotencyKey: "ok-data-cmd",
+    });
+    expect(submitted.scope).toBe("data");
+
+    // Zero stored device events exist under data.*.
+    await expect(
+      cp.event(f.id, {
+        id: crypto.randomUUID(),
+        type: "data.files.changed",
+        data: { path: "/sdcard/a.txt" },
+      }),
+    ).rejects.toThrow("Invalid event");
+
+    // spec/schemas/control.json non-blank pattern parity for lookupKey, displayName, phones[].number, and emails[].address.
+    const controlSchema = (await Bun.file(
+      new URL("../../../spec/schemas/control.json", import.meta.url),
+    ).json()) as Record<string, any>;
+    const defs = controlSchema.$defs;
+    const upsertLookupKeyRe = new RegExp(
+      defs.DataContactsUpsertParams.properties.lookupKey.pattern,
+    );
+    const deleteLookupKeyRe = new RegExp(
+      defs.DataContactsDeleteParams.properties.lookupKey.pattern,
+    );
+    const displayNameRe = new RegExp(
+      defs.DataContactsUpsertParams.properties.displayName.pattern,
+    );
+    const phoneNumberRe = new RegExp(
+      defs.DataContactsUpsertParams.properties.phones.items.properties.number
+        .pattern,
+    );
+    const emailAddressRe = new RegExp(
+      defs.DataContactsUpsertParams.properties.emails.items.properties.address
+        .pattern,
+    );
+
+    for (const re of [
+      upsertLookupKeyRe,
+      deleteLookupKeyRe,
+      phoneNumberRe,
+      emailAddressRe,
+    ]) {
+      for (const bad of ["", " ", "   ", "\t", "\r", "\n", "a\nb", "\0", " \0 "]) {
+        expect(re.test(bad)).toBe(false);
+      }
+      for (const good of ["0r1-2A4C", "  +48 123 456  ", "ada@example.com"]) {
+        expect(re.test(good)).toBe(true);
+      }
+    }
+    for (const bad of ["", " ", "   ", "\t\r\n ", "\0", "Ada\0"]) {
+      expect(displayNameRe.test(bad)).toBe(false);
+    }
+    for (const good of ["Ada Lovelace", "  Ada  ", "\nAda\nLovelace"]) {
+      expect(displayNameRe.test(good)).toBe(true);
     }
   });
 });

@@ -5,7 +5,13 @@
  */
 
 import { z } from "zod/v4";
-import { ConfigError, createClient, describeError, type Fetch } from "./client";
+import {
+  ConfigError,
+  createClient,
+  describeError,
+  type Fetch,
+  type OpenSocket,
+} from "./client";
 import { commands, type Command, type Context } from "./commands";
 
 /** Where the reference hosts (server/, simp-mcp/) listen by default. */
@@ -26,6 +32,7 @@ export interface RunOptions {
   env?: Env;
   io?: Partial<Io>;
   fetch?: Fetch;
+  openSocket?: OpenSocket;
 }
 
 class UsageError extends Error {}
@@ -402,6 +409,7 @@ export async function runCli(
         url,
         secret: env.SERVER_SECRET?.trim() || undefined,
         fetch: options.fetch,
+        openSocket: options.openSocket,
       }),
       defaultSimNumber: readDefaultSimNumber(env),
     };

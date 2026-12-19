@@ -63,7 +63,12 @@ shell history or the process list.
 | `voice preflight\|configure\|dial\|answer\|hangup\|dtmf <deviceId> …` | `voice_<type>` | `POST /devices/:id/commands` |
 | `notifications list\|dismiss\|action\|configure <deviceId> …` | `notifications_<type>` | `POST /devices/:id/commands` |
 | `signals status\|call-log\|sms-log <deviceId> …` | `signals_status`, `signals_call_log`, `signals_sms_log` | `POST /devices/:id/commands` |
-| `ui tree\|find\|tap\|type\|scroll\|gesture\|global\|wait\|screenshot <deviceId> …` | `ui_<type>` | `POST /devices/:id/commands` |
+| `ui tree\|find\|tap\|type\|scroll\|gesture\|global\|wait\|screenshot\|service <deviceId> …` | `ui_<type>` | `POST /devices/:id/commands` |
+| `screen start\|stop\|record <deviceId> …` | `screen_start`, `screen_stop`, `screen_record` | `POST /devices/:id/commands` + `/devices/:id/screen/:sessionId` |
+| `contacts list\|upsert\|delete <deviceId> …` | `contacts_list`, `contacts_upsert`, `contacts_delete` | `POST /devices/:id/commands` |
+| `clipboard get\|set <deviceId> …` | `clipboard_get`, `clipboard_set` | `POST /devices/:id/commands` |
+| `files list\|stat\|mkdir\|delete\|pull\|push <deviceId> …` | `files_list`, `files_stat`, `files_mkdir`, `files_delete`, `files_pull`, `files_push` | `POST /devices/:id/commands` + `/devices/:id/streams/:streamId` |
+| `apps list\|launch\|install\|uninstall <deviceId> …` | `apps_list`, `apps_launch`, `apps_install`, `apps_uninstall` | `POST /devices/:id/commands` + `/devices/:id/streams/:streamId` |
 | `commands get <deviceId> <commandId>` | `command_result` | `GET /devices/:id/commands/:commandId` |
 | `webhooks create\|list\|get\|update` | `create_webhook`, … | `/webhooks` |
 | `webhooks notifications [--event …]` | `list_notifications` | `GET /webhooks/notifications` |
@@ -103,12 +108,12 @@ request. `voice dial` places a real SIM call. Read the outcome (including
 returned notification snapshots, device signals, call/SMS logs, and UI trees/screenshots) with
 `simp commands get`, and read retained device events (`voice.call`,
 `voice.health`, `notifications.posted`, `notifications.removed`,
-`signals.status`) with `simp devices events [--type …]` or subscribe to them
+`signals.status`, `screen.session`) with `simp devices events [--type …]` or subscribe to them
 with `simp webhooks create --events …` (alongside `message.*` SMS events).
 `notifications action` invokes an action button or inline reply (`--reply-text`)
 from a notification's `actions` list. The command parameters, which can contain
 SIP credentials, are never printed. Server grants (`sms`, `voice`,
-`notifications`, `signals`, `ui`) require explicit Android local consent on the phone.
+`notifications`, `signals`, `ui`, `screen`, `data`) require explicit Android local consent on the phone.
 
 Gateway rules the CLI relies on ([`../spec/`](../spec/)):
 
@@ -154,9 +159,13 @@ simp devices list | jq -r '.[].id'
 simp sms send "$DEVICE_ID" --recipients +48123456789 --message "Gateway test" --sim-number 1
 simp sms send "$DEVICE_ID" --recipients +48123456789 --subject "MMS test" --attach photo.jpg
 simp sms media "$DEVICE_ID" "$MEDIA_ID" --out received.jpg
-simp devices scopes "$DEVICE_ID" --scopes sms --scopes voice --scopes notifications --scopes signals --scopes ui
+simp devices scopes "$DEVICE_ID" --scopes sms --scopes voice --scopes notifications --scopes signals --scopes ui --scopes screen --scopes data
 simp ui tree "$DEVICE_ID" --wait-ms 5000 --idempotency-key ui-tree-1
 simp ui screenshot "$DEVICE_ID" --out screen.webp --idempotency-key ui-shot-1
+simp screen record "$DEVICE_ID" --duration-ms 3000 --out clip.h264
+simp files pull "$DEVICE_ID" --path /sdcard/Download/report.pdf --out ./report.pdf
+simp files push "$DEVICE_ID" --in ./config.json --path /sdcard/Download/config.json --mode create_new
+simp apps install "$DEVICE_ID" --apk ./tool.apk --grant-runtime-permissions
 simp voice configure "$DEVICE_ID" --idempotency-key sip-1 --input sip.json
 simp voice dial "$DEVICE_ID" --number +48123456789 --mode sip --sip-target 1000 --idempotency-key call-001
 simp notifications list "$DEVICE_ID" --limit 20 --idempotency-key notif-list-1

@@ -29,7 +29,7 @@ async function socket(url: URL, headers: Record<string, string>) {
 }
 test("registration requires enrollment; response never exposes signing hash", async () => {
   const f = setup();
-  expect((await f.request("/devices", "POST", { fcmToken: "fake" }, {})).status).toBe(403);
+  expect((await f.request("/devices", "POST", { fcmToken: "fake" }, {})).status).toBe(401);
   const enrollment: any = await (await f.request("/enrollments", "POST", { scopes: ["sms", "voice"] })).json();
   const registered = await f.request("/api/v1/sender/devices", "POST", { fcmToken: "fake", apiKeyHash: "injected" }, { "x-enrollment-token": enrollment.data.token });
   expect(registered.status).toBe(201); const body: any = await registered.json(); expect(body.data.apiKey).toStartWith("sk_"); expect(body.data.apiKeyHash).toBeUndefined();

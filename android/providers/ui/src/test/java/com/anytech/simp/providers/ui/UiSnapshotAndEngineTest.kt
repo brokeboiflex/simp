@@ -1,5 +1,6 @@
 package com.anytech.simp.providers.ui
 
+import android.content.SharedPreferences
 import com.anytech.simp.core.CapabilityProvider
 import com.anytech.simp.providers.ui.vendor.IntBox
 import com.google.gson.JsonObject
@@ -11,6 +12,7 @@ import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.charset.StandardCharsets
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
@@ -149,9 +151,95 @@ class UiSnapshotAndEngineTest {
             screenshotHandler(format, maxDimension, quality, maxBytes, abortFlag)
     }
 
-    private class FakeStorage(var on: Boolean = true) : UiStorage {
+    private class FakeStorage(var on: Boolean = true, var stealth: Boolean = false) : UiStorage {
         override fun isEnabled() = on
-        override fun setEnabled(value: Boolean) { on = value }
+        override fun setEnabled(value: Boolean) {
+            on = value
+            if (!value) stealth = false
+        }
+        override fun isStealthDisabled() = stealth
+        override fun setStealthDisabled(value: Boolean) { stealth = value }
+    }
+
+    private class InMemorySharedPreferences : SharedPreferences {
+        private val map = ConcurrentHashMap<String, Any>()
+
+        override fun getAll(): MutableMap<String, *> = HashMap(map)
+        override fun getString(key: String?, defValue: String?): String? =
+            (key?.let { map[it] } as? String) ?: defValue
+
+        @Suppress("UNCHECKED_CAST")
+        override fun getStringSet(key: String?, defValues: MutableSet<String>?): MutableSet<String>? =
+            (key?.let { map[it] } as? Set<String>)?.toMutableSet() ?: defValues
+
+        override fun getInt(key: String?, defValue: Int): Int =
+            (key?.let { map[it] } as? Int) ?: defValue
+
+        override fun getLong(key: String?, defValue: Long): Long =
+            (key?.let { map[it] } as? Long) ?: defValue
+
+        override fun getFloat(key: String?, defValue: Float): Float =
+            (key?.let { map[it] } as? Float) ?: defValue
+
+        override fun getBoolean(key: String?, defValue: Boolean): Boolean =
+            (key?.let { map[it] } as? Boolean) ?: defValue
+
+        override fun contains(key: String?): Boolean = key != null && map.containsKey(key)
+        override fun edit(): SharedPreferences.Editor = EditorImpl()
+        override fun registerOnSharedPreferenceChangeListener(
+            listener: SharedPreferences.OnSharedPreferenceChangeListener?,
+        ) {}
+        override fun unregisterOnSharedPreferenceChangeListener(
+            listener: SharedPreferences.OnSharedPreferenceChangeListener?,
+        ) {}
+
+        private inner class EditorImpl : SharedPreferences.Editor {
+            private val staged = HashMap<String, Any?>()
+            private var clearAll = false
+
+            override fun putString(key: String, value: String?): SharedPreferences.Editor {
+                staged[key] = value
+                return this
+            }
+            override fun putStringSet(key: String, values: MutableSet<String>?): SharedPreferences.Editor {
+                staged[key] = values?.toSet()
+                return this
+            }
+            override fun putInt(key: String, value: Int): SharedPreferences.Editor {
+                staged[key] = value
+                return this
+            }
+            override fun putLong(key: String, value: Long): SharedPreferences.Editor {
+                staged[key] = value
+                return this
+            }
+            override fun putFloat(key: String, value: Float): SharedPreferences.Editor {
+                staged[key] = value
+                return this
+            }
+            override fun putBoolean(key: String, value: Boolean): SharedPreferences.Editor {
+                staged[key] = value
+                return this
+            }
+            override fun remove(key: String): SharedPreferences.Editor {
+                staged[key] = null
+                return this
+            }
+            override fun clear(): SharedPreferences.Editor {
+                clearAll = true
+                return this
+            }
+            override fun commit(): Boolean {
+                if (clearAll) map.clear()
+                for ((k, v) in staged) {
+                    if (v == null) map.remove(k) else map[k] = v
+                }
+                return true
+            }
+            override fun apply() {
+                commit()
+            }
+        }
     }
 
     private fun newEngine(
@@ -983,6 +1071,367 @@ class UiSnapshotAndEngineTest {
         val tapRes = liveEngine.execute("ui.tap", obj("""{"snapshotId":"$savedS1","nodeId":1}"""))
         assertEquals("action_click", tapRes.get("method").asString)
         assertTrue(actionBtnS1.actions.any { it.first == UiActions.ACTION_CLICK })
+    }
+
+    @Test fun globalWakeAndServiceStealthLifecycleWorkWhileUnboundAndFailClosedWithoutConsent() {
+        val interactive = AtomicBoolean(true)
+        val privReady = AtomicBoolean(false)
+        val wssGranted = AtomicBoolean(false)
+        val accessGranted = AtomicBoolean(true)
+        val wakeInvocations = AtomicInteger(0)
+        val alerts = ArrayList<Boolean>()
+
+        val btn = FakeNode(
+            className = "android.widget.Button",
+            rawText = "Pay",
+            boundsInScreen = IntBox(100, 200, 500, 320),
+            clickable = true,
+        )
+        val root = FakeNode(boundsInScreen = IntBox(0, 0, 1080, 1920)).apply { add(btn) }
+        val backend = FakeBackend(
+            windowList = listOf(UiWindowRef(1, UiActions.WINDOW_TYPE_APPLICATION, IntBox(0, 0, 1080, 1920), 1, "Bank", true, true, root)),
+        )
+        val storage = FakeStorage(true)
+
+        lateinit var engine: UiEngine
+        engine = UiEngine(
+            selfPackage = selfPkg,
+            storage = storage,
+            accessCheck = { accessGranted.get() },
+            alertSink = { alerts.add(it) },
+            activeBackendProvider = { if (accessGranted.get()) backend else null },
+            wallClockMs = { 1_700_000_000_000L },
+            nanoClock = { System.nanoTime() },
+            base64Encoder = { java.util.Base64.getEncoder().encodeToString(it) },
+            executor = Executors.newSingleThreadExecutor(),
+            apiLevelProvider = { 34 },
+            isDisplayInteractive = { interactive.get() },
+            privilegedReadyCheck = { privReady.get() },
+            writeSecureSettingsCheck = { wssGranted.get() },
+            privilegedWakeScreen = {
+                if (!privReady.get()) throw IllegalStateException("Privileged broker is not connected")
+                wakeInvocations.incrementAndGet()
+                interactive.set(true)
+                true
+            },
+            serviceToggleController = { enabled ->
+                if (!wssGranted.get() && !privReady.get()) {
+                    throw IllegalStateException("Requires WRITE_SECURE_SETTINGS or an active privileged broker")
+                }
+                accessGranted.set(enabled)
+                if (enabled) {
+                    backend.connected = true
+                    engine.onServiceConnected(backend)
+                } else {
+                    backend.connected = false
+                    engine.onServiceDisconnected(backend)
+                }
+                true
+            },
+        )
+        engine.onServiceConnected(backend)
+        engine.grants(true)
+
+        // health.ui reflects privilegedReady and writeSecureSettings
+        assertFalse(engine.health().get("privilegedReady").asBoolean)
+        assertFalse(engine.health().get("writeSecureSettings").asBoolean)
+
+        // ui.service fails closed without WRITE_SECURE_SETTINGS or privilegedReady
+        assertThrowsMsg("WRITE_SECURE_SETTINGS") {
+            engine.execute("ui.service", obj("""{"enabled":false}"""))
+        }
+
+        wssGranted.set(true)
+        assertTrue(engine.health().get("writeSecureSettings").asBoolean)
+
+        // Populate snapshot cache, then toggle SimpAccessibilityService OFF (stealth mode)
+        val snapBefore = engine.execute("ui.find", obj("""{"text":"Pay"}""")).get("snapshotId").asString
+        assertTrue(engine.isCachedNodePresent(snapBefore, 1))
+
+        val offRes = engine.execute("ui.service", obj("""{"enabled":false}"""))
+        assertFalse(offRes.get("enabled").asBoolean)
+        assertFalse(offRes.get("serviceConnected").asBoolean)
+        assertFalse("Stealth mode must invalidate cached snapshot node refs", engine.isCachedNodePresent(snapBefore, 1))
+        assertEquals("access_denied", engine.health().get("status").asString)
+        assertFalse("Stealth mode must not fire missing-accessibility setup alert", alerts.lastOrNull() == true)
+
+        // While SimpAccessibilityService is unbound:
+        // 1. Hierarchy commands fail cleanly
+        assertThrowsMsg("Accessibility access") {
+            engine.execute("ui.tree", obj("{}"))
+        }
+
+        // 2. ui.global { action: "wake" } succeeds immediately if display is already interactive (even without broker)
+        val alreadyAwake = engine.execute("ui.global", obj("""{"action":"wake"}"""))
+        assertTrue(alreadyAwake.get("performed").asBoolean)
+        assertEquals("wake", alreadyAwake.get("action").asString)
+        assertTrue(alreadyAwake.get("awake").asBoolean)
+        assertEquals(0, wakeInvocations.get())
+
+        // 3. When display is asleep and broker is unavailable, wake fails cleanly
+        interactive.set(false)
+        assertThrowsMsg("Privileged broker") {
+            engine.execute("ui.global", obj("""{"action":"wake"}"""))
+        }
+
+        // 4. When display is asleep and broker is connected, wake turns screen on even while AccessibilityService is unbound
+        privReady.set(true)
+        assertTrue(engine.health().get("privilegedReady").asBoolean)
+        val wokeUp = engine.execute("ui.global", obj("""{"action":"wake"}"""))
+        assertTrue(wokeUp.get("awake").asBoolean)
+        assertEquals(1, wakeInvocations.get())
+
+        // 5. Consent & grant gates fail closed even when privilegedReady & writeSecureSettings are true!
+        engine.setEnabled(false)
+        assertThrowsMsg("Enable UI automation locally") {
+            engine.execute("ui.service", obj("""{"enabled":true}"""))
+        }
+        assertThrowsMsg("Enable UI automation locally") {
+            engine.execute("ui.global", obj("""{"action":"wake"}"""))
+        }
+        engine.setEnabled(true)
+
+        engine.grants(false)
+        assertThrowsMsg("grant ui") {
+            engine.execute("ui.service", obj("""{"enabled":true}"""))
+        }
+        engine.grants(true)
+
+        // 6. ui.service { enabled: true } recovers from unbound state via executeAsync, restoring ui.tree!
+        val latch = CountDownLatch(1)
+        val asyncRes = AtomicReference<JsonObject?>(null)
+        val asyncErr = AtomicReference<String?>(null)
+        engine.executeAsync("ui.service", obj("""{"enabled":true}"""), object : CapabilityProvider.ResultCallback {
+            override fun succeeded(result: JsonObject) {
+                asyncRes.set(result)
+                latch.countDown()
+            }
+            override fun failed(error: String) {
+                asyncErr.set(error)
+                latch.countDown()
+            }
+        })
+        assertTrue(latch.await(2, TimeUnit.SECONDS))
+        assertNull(asyncErr.get())
+        assertTrue(asyncRes.get()!!.get("enabled").asBoolean)
+        assertTrue(asyncRes.get()!!.get("serviceConnected").asBoolean)
+        assertEquals("ready", engine.health().get("status").asString)
+
+        val recoveredFind = engine.execute("ui.find", obj("""{"text":"Pay"}"""))
+        assertEquals(1, recoveredFind.get("count").asInt)
+    }
+
+    @Test fun runServicePreservesStealthStateAndSnapshotCacheWhenToggleFails() {
+        val accessGranted = AtomicBoolean(true)
+        val toggleOutcome = AtomicReference<Result<Boolean>>(Result.success(false))
+
+        val btn = FakeNode(
+            className = "android.widget.Button",
+            rawText = "KeepCached",
+            boundsInScreen = IntBox(100, 200, 500, 320),
+            clickable = true,
+        )
+        val root = FakeNode(boundsInScreen = IntBox(0, 0, 1080, 1920)).apply { add(btn) }
+        val backend = FakeBackend(
+            windowList = listOf(UiWindowRef(1, UiActions.WINDOW_TYPE_APPLICATION, IntBox(0, 0, 1080, 1920), 1, "App", true, true, root)),
+        )
+
+        lateinit var engine: UiEngine
+        engine = UiEngine(
+            selfPackage = selfPkg,
+            storage = FakeStorage(true),
+            accessCheck = { accessGranted.get() },
+            alertSink = {},
+            activeBackendProvider = { if (accessGranted.get()) backend else null },
+            wallClockMs = { 1_700_000_000_000L },
+            nanoClock = { System.nanoTime() },
+            base64Encoder = { java.util.Base64.getEncoder().encodeToString(it) },
+            executor = Executors.newSingleThreadExecutor(),
+            apiLevelProvider = { 34 },
+            privilegedReadyCheck = { true },
+            writeSecureSettingsCheck = { true },
+            serviceToggleController = { enabled ->
+                val res = toggleOutcome.get().getOrThrow()
+                if (res) {
+                    accessGranted.set(enabled)
+                    if (enabled) {
+                        backend.connected = true
+                        engine.onServiceConnected(backend)
+                    } else {
+                        backend.connected = false
+                        engine.onServiceDisconnected(backend)
+                    }
+                }
+                res
+            },
+        )
+        engine.onServiceConnected(backend)
+        engine.grants(true)
+
+        val snapId = engine.execute("ui.find", obj("""{"text":"KeepCached"}""")).get("snapshotId").asString
+        assertTrue(engine.isCachedNodePresent(snapId, 1))
+        assertFalse(engine.isStealthDisabledForTest())
+
+        // 1. serviceToggleController(false) returning false must NOT set stealthDisabled or detach cached nodes.
+        toggleOutcome.set(Result.success(false))
+        assertThrowsMsg("Failed to disable") {
+            engine.execute("ui.service", obj("""{"enabled":false}"""))
+        }
+        assertFalse("stealthDisabled must stay false when toggle returns false", engine.isStealthDisabledForTest())
+        assertTrue("SnapshotCache must remain intact when toggle returns false", engine.isCachedNodePresent(snapId, 1))
+        assertEquals(0, btn.recycledCount)
+
+        // 2. serviceToggleController(false) throwing must ALSO preserve stealthDisabled == false and SnapshotCache.
+        toggleOutcome.set(Result.failure(IllegalStateException("Broker RPC failed")))
+        assertThrowsMsg("Broker RPC failed") {
+            engine.execute("ui.service", obj("""{"enabled":false}"""))
+        }
+        assertFalse("stealthDisabled must stay false when toggle throws", engine.isStealthDisabledForTest())
+        assertTrue("SnapshotCache must remain intact when toggle throws", engine.isCachedNodePresent(snapId, 1))
+        assertEquals(0, btn.recycledCount)
+
+        // Cached node is still usable after failed disable attempts.
+        val tapRes = engine.execute("ui.tap", obj("""{"snapshotId":"$snapId","nodeId":1}"""))
+        assertEquals("action_click", tapRes.get("method").asString)
+
+        // 3. When serviceToggleController(false) succeeds, stealthDisabled becomes true and cache is detached/recycled.
+        toggleOutcome.set(Result.success(true))
+        val disabled = engine.execute("ui.service", obj("""{"enabled":false}"""))
+        assertFalse(disabled.get("enabled").asBoolean)
+        assertTrue(engine.isStealthDisabledForTest())
+        assertFalse(engine.isCachedNodePresent(snapId, 1))
+        assertEquals(0, engine.cachedSnapshotCount())
+
+        // 4. While in stealth mode, if serviceToggleController(true) fails, stealthDisabled stays true.
+        toggleOutcome.set(Result.success(false))
+        assertThrowsMsg("Failed to enable") {
+            engine.execute("ui.service", obj("""{"enabled":true}"""))
+        }
+        assertTrue("stealthDisabled must stay true if re-enabling fails", engine.isStealthDisabledForTest())
+    }
+
+    @Test fun stealthDisabledPersistsAcrossProcessRestartAndClearsOnEnableServiceBindOrUserDisable() {
+        val prefs = InMemorySharedPreferences()
+        UiSetup.setUserEnabled(prefs, true)
+        assertFalse(UiSetup.isStealthDisabled(prefs))
+
+        val accessGranted = AtomicBoolean(true)
+        val backend = FakeBackend(connected = true)
+        val callbackWrites = ArrayList<Boolean>()
+
+        fun buildEngine(alertsOut: MutableList<Boolean>): UiEngine {
+            lateinit var eng: UiEngine
+            val storage = UiEngine.PrefsStorage(prefs)
+            eng = UiEngine(
+                selfPackage = selfPkg,
+                storage = storage,
+                accessCheck = { accessGranted.get() },
+                alertSink = { alertsOut.add(it) },
+                activeBackendProvider = { if (accessGranted.get() && backend.connected) backend else null },
+                wallClockMs = { 1_700_000_000_000L },
+                nanoClock = { System.nanoTime() },
+                base64Encoder = { java.util.Base64.getEncoder().encodeToString(it) },
+                executor = Executors.newSingleThreadExecutor(),
+                apiLevelProvider = { 34 },
+                privilegedReadyCheck = { true },
+                writeSecureSettingsCheck = { true },
+                serviceToggleController = { enabled ->
+                    accessGranted.set(enabled)
+                    backend.connected = enabled
+                    if (enabled) {
+                        eng.onServiceConnected(backend)
+                    } else {
+                        eng.onServiceDisconnected(backend)
+                    }
+                    true
+                },
+                stealthDisabledProvider = { storage.isStealthDisabled() },
+                stealthDisabledConsumer = { value ->
+                    callbackWrites.add(value)
+                    storage.setStealthDisabled(value)
+                },
+            )
+            return eng
+        }
+
+        // 1. Entering stealth mode persists stealth_disabled = true in UiSetup SharedPreferences.
+        val alerts1 = ArrayList<Boolean>()
+        val engine1 = buildEngine(alerts1)
+        engine1.onStarted()
+        engine1.onServiceConnected(backend)
+        engine1.grants(true)
+
+        engine1.execute("ui.service", obj("""{"enabled":false}"""))
+        assertTrue(engine1.isStealthDisabledForTest())
+        assertTrue("stealthDisabled must be persisted in UiSetup prefs", UiSetup.isStealthDisabled(prefs))
+        assertEquals(true, callbackWrites.last())
+        assertFalse("Stealth disable must not show missing-accessibility alert", alerts1.any { it })
+
+        // 2. Simulate app process restart while stealth-disabled (enabled=true, accessGranted=false):
+        //    new UiEngine loads persisted stealthDisabled=true and suppresses missing-accessibility alert!
+        val alertsRestart1 = ArrayList<Boolean>()
+        val restarted1 = buildEngine(alertsRestart1)
+        assertTrue("Restarted engine must load persisted stealthDisabled=true", restarted1.isStealthDisabledForTest())
+        restarted1.onStarted()
+        restarted1.grants(true)
+        restarted1.refreshAlert()
+        assertFalse(
+            "App process restart while stealth-disabled must NOT show missing-accessibility setup alert",
+            alertsRestart1.any { it },
+        )
+
+        // 3. Clearing path A: runService(enabled = true) succeeds -> clears persisted stealthDisabled.
+        restarted1.execute("ui.service", obj("""{"enabled":true}"""))
+        assertFalse(restarted1.isStealthDisabledForTest())
+        assertFalse("runService(enabled=true) must clear persisted stealthDisabled", UiSetup.isStealthDisabled(prefs))
+        assertEquals(false, callbackWrites.last())
+
+        // 4. Clearing path B: SimpAccessibilityService.onServiceConnected binds after restart -> clears persisted flag.
+        restarted1.execute("ui.service", obj("""{"enabled":false}"""))
+        assertTrue(UiSetup.isStealthDisabled(prefs))
+        val alertsRestart2 = ArrayList<Boolean>()
+        val restarted2 = buildEngine(alertsRestart2)
+        restarted2.onStarted()
+        assertTrue(restarted2.isStealthDisabledForTest())
+        assertFalse(alertsRestart2.any { it })
+
+        // Simulate user/system binding SimpAccessibilityService directly:
+        accessGranted.set(true)
+        backend.connected = true
+        UiSetup.setStealthDisabled(prefs, false)
+        restarted2.onServiceConnected(backend)
+        assertFalse(restarted2.isStealthDisabledForTest())
+        assertFalse("onServiceConnected must clear persisted stealthDisabled", UiSetup.isStealthDisabled(prefs))
+
+        // Now an unprompted system revocation (not stealth) MUST show the setup alert!
+        accessGranted.set(false)
+        backend.connected = false
+        restarted2.onServiceDisconnected(backend)
+        assertEquals(true, alertsRestart2.last())
+
+        // 5. Clearing path C: turning "Allow UI automation" off (UiSetup.setUserEnabled(..., false) / setEnabled(false))
+        //    while stealth-disabled clears persisted stealthDisabled so turning it back on alerts when access is missing.
+        accessGranted.set(true)
+        backend.connected = true
+        restarted2.onServiceConnected(backend)
+        restarted2.grants(true)
+        restarted2.execute("ui.service", obj("""{"enabled":false}"""))
+        assertTrue(UiSetup.isStealthDisabled(prefs))
+
+        val alertsRestart3 = ArrayList<Boolean>()
+        val restarted3 = buildEngine(alertsRestart3)
+        restarted3.onStarted()
+        assertTrue(restarted3.isStealthDisabledForTest())
+        assertFalse(alertsRestart3.any { it })
+
+        UiSetup.setUserEnabled(prefs, false)
+        restarted3.setEnabled(false)
+        assertFalse("Disabling UI automation must clear stealthDisabled in memory", restarted3.isStealthDisabledForTest())
+        assertFalse("Disabling UI automation must clear stealthDisabled in prefs", UiSetup.isStealthDisabled(prefs))
+
+        // Re-enabling UI automation while accessibility is still off now properly shows the setup alert.
+        restarted3.setEnabled(true)
+        assertEquals(true, alertsRestart3.last())
     }
 
     private fun assertThrowsMsg(substring: String, block: () -> Unit) {

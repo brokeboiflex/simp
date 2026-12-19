@@ -1,8 +1,59 @@
 import type { Stores } from "../abstractions.js";
 import { requireDeviceAccess, requireServer } from "../auth.js";
-import { badRequest, notFound } from "../errors.js";
+import { badRequest, HttpError, notFound } from "../errors.js";
+import { MAX_MMS_BYTES } from "../mms.js";
 import type { Sender } from "../sender.js";
 import { canonicalId, isUuid } from "../utils.js";
+
+const DEFAULT_JSON_BODY_LIMIT = Math.ceil(MAX_MMS_BYTES / 3) * 4 + 131072;
+/** Tight 64 KiB JSON body limit for small control/admin routes (devices, enrollments, commands, events, webhooks, sms-status). */
+export const MAX_SMALL_JSON_BODY_BYTES = 64 * 1024;
+/** 256 KiB JSON body limit for medium routes (128 KiB command results + JSON framing, text-only bulk SMS batches). */
+export const MAX_MEDIUM_JSON_BODY_BYTES = 256 * 1024;
+
+export async function readJsonBody(
+  req: Request,
+  limit = DEFAULT_JSON_BODY_LIMIT,
+): Promise<any> {
+  const rawCl = req.headers.get("content-length");
+  if (rawCl !== null) {
+    const trimmed = rawCl.trim();
+    if (trimmed.length > 0) {
+      if (!/^\d+$/.test(trimmed)) {
+        throw badRequest("Invalid Content-Length");
+      }
+      const parsedLen = Number(trimmed);
+      if (!Number.isSafeInteger(parsedLen) || parsedLen > limit) {
+        throw new HttpError(413, "Request body too large");
+      }
+    }
+  }
+  if (!req.body) {
+    throw new SyntaxError("Unexpected end of JSON input");
+  }
+  const reader = req.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) {
+        await reader.cancel().catch(() => {});
+        throw new HttpError(413, "Request body too large");
+      }
+      chunks.push(value);
+    }
+  } finally {
+    try {
+      reader.releaseLock();
+    } catch {
+      // Ignore release errors after cancel.
+    }
+  }
+  return JSON.parse(Buffer.concat(chunks, total).toString("utf8"));
+}
 
 // Stored credentials that responses never carry: the device key hash signs commands,
 // and a webhook signingSecret is write-only (spec/schemas/webhook-subscription.json).
@@ -37,7 +88,7 @@ export async function smsRoutes(req: Request, url: URL, parts: string[], sender:
           return json(device);
         }
         if (method === "PATCH") {
-          const body = (await req.json()) as any;
+          const body = await readJsonBody(req, MAX_SMALL_JSON_BODY_BYTES);
           const device = await sender.updateDevice(deviceId, body);
           // An admin disable revokes the key; a phone pausing itself keeps it (spec/auth.md#revocation).
           return json(identity.kind === "server" && body?.enabled === false ? await sender.revokeDevice(deviceId) : device);
@@ -51,7 +102,7 @@ export async function smsRoutes(req: Request, url: URL, parts: string[], sender:
       ) {
         const deviceId = parts[1];
         await requireDeviceAccess(stores.devices, req, deviceId, secret);
-        const body = (await req.json()) as any;
+        const body = await readJsonBody(req, DEFAULT_JSON_BODY_LIMIT);
         return json(await sender.sendSMS({ ...body, deviceId }));
       }
 
@@ -62,7 +113,7 @@ export async function smsRoutes(req: Request, url: URL, parts: string[], sender:
       ) {
         const deviceId = parts[1];
         await requireDeviceAccess(stores.devices, req, deviceId, secret);
-        const body = (await req.json()) as any;
+        const body = await readJsonBody(req, MAX_MEDIUM_JSON_BODY_BYTES);
         return json(await sender.sendBulkSMS({ ...body, deviceId }));
       }
 
@@ -73,7 +124,7 @@ export async function smsRoutes(req: Request, url: URL, parts: string[], sender:
       ) {
         const deviceId = parts[1];
         await requireDeviceAccess(stores.devices, req, deviceId, secret);
-        const body = (await req.json()) as any;
+        const body = await readJsonBody(req, DEFAULT_JSON_BODY_LIMIT);
         return json(await sender.receiveSMS({ ...body, deviceId }));
       }
 
@@ -123,7 +174,7 @@ export async function smsRoutes(req: Request, url: URL, parts: string[], sender:
       ) {
         const deviceId = parts[1];
         await requireDeviceAccess(stores.devices, req, deviceId, secret);
-        const body = (await req.json()) as any;
+        const body = await readJsonBody(req, MAX_SMALL_JSON_BODY_BYTES);
         return json(await sender.updateSMSStatus({ ...body, deviceId }));
       }
 
@@ -173,7 +224,7 @@ export async function smsRoutes(req: Request, url: URL, parts: string[], sender:
       if (parts[0] === "webhooks" && parts.length === 1) {
         requireServer(req, secret);
         if (method === "POST") {
-          const body = (await req.json()) as any;
+          const body = await readJsonBody(req, MAX_SMALL_JSON_BODY_BYTES);
           return json(await sender.createWebhook(body), 201);
         }
         if (method === "GET") return json(await sender.listWebhooks());
@@ -214,7 +265,7 @@ export async function smsRoutes(req: Request, url: URL, parts: string[], sender:
           return json(webhook);
         }
         if (method === "PATCH") {
-          const body = (await req.json()) as any;
+          const body = await readJsonBody(req, MAX_SMALL_JSON_BODY_BYTES);
           return json(await sender.updateWebhook(id, body));
         }
       }

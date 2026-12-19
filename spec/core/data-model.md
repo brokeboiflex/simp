@@ -19,4 +19,12 @@ summary. Signals health (`health.signals`) reports local enablement, status,
 granted runtime permissions, and a compact summary of battery, network, and SIM
 state. UI automation health (`health.ui`) reports local enablement,
 Accessibility Access, service connection state, screenshot API support, API
-level, status, and optional active package name.
+level, status, and optional active package name. Screen health
+(`health.screen`) reports local enablement, privileged broker readiness
+(`privilegedReady`), active streaming state (`streaming`, `activeSessionId`),
+API level, and status (`disabled`, `privilege_unavailable`, `ready`,
+`streaming`). Data health (`health.data`) reports local enablement (`enabled`),
+Contacts runtime permission state (`contactsGranted`), filesystem reach
+(`storageAccess`: `none`, `scoped`, `all_files`, `privileged`), privileged
+broker readiness (`privilegedReady`), API level (`apiLevel`), and status
+(`disabled`, `limited`, `ready`).

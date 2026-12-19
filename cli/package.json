@@ -19,11 +19,12 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@brokeboiflex/simp": "workspace:*",
+    "@yume-chan/scrcpy": "2.3.0",
     "qrcode": "^1.5.4",
     "zod": "^4.2.0"
   },
   "devDependencies": {
-    "@brokeboiflex/simp": "workspace:*",
     "@anytech/simp-server": "workspace:*",
     "@electric-sql/pglite": "^0.5.11",
     "@types/qrcode": "^1.5.6",

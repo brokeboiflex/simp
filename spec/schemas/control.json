@@ -5,13 +5,14 @@
   "$defs": {
     "Scopes": {
       "type": "object",
+      "additionalProperties": false,
       "required": [
         "scopes"
       ],
       "properties": {
         "scopes": {
           "type": "array",
-          "maxItems": 5,
+          "maxItems": 7,
           "uniqueItems": true,
           "items": {
             "enum": [
@@ -19,14 +20,420 @@
               "voice",
               "notifications",
               "signals",
-              "ui"
+              "ui",
+              "screen",
+              "data"
             ]
           }
         }
       }
     },
+    "DataStreamId": {
+      "type": "string",
+      "minLength": 16,
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9_-]{16,64}$"
+    },
+    "DataAbsolutePath": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 4096,
+      "pattern": "^/[^\\u0000]*$"
+    },
+    "DataPackageName": {
+      "type": "string",
+      "minLength": 3,
+      "maxLength": 255,
+      "pattern": "^[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+$"
+    },
+    "DataContactsListParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[^\\u0000]+$"
+        },
+        "phone": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[^\\u0000]+$"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 200,
+          "default": 50
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000,
+          "default": 0
+        }
+      }
+    },
+    "DataContactsUpsertParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "displayName"
+      ],
+      "properties": {
+        "lookupKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\r\\n\\u0000]*[^\\s\\u0000][^\\r\\n\\u0000]*$"
+        },
+        "displayName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[^\\u0000]*[^\\s\\u0000][^\\u0000]*$"
+        },
+        "phones": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "number"
+            ],
+            "properties": {
+              "number": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[^\\r\\n\\u0000]*[^\\s\\u0000][^\\r\\n\\u0000]*$"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "mobile",
+                  "home",
+                  "work",
+                  "main",
+                  "other"
+                ]
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[^\\u0000]+$"
+              }
+            }
+          }
+        },
+        "emails": {
+          "type": "array",
+          "maxItems": 20,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "address"
+            ],
+            "properties": {
+              "address": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 254,
+                "pattern": "^[^\\r\\n\\u0000]*[^\\s\\u0000][^\\r\\n\\u0000]*$"
+              },
+              "type": {
+                "type": "string",
+                "enum": [
+                  "home",
+                  "work",
+                  "other"
+                ]
+              },
+              "label": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 64,
+                "pattern": "^[^\\u0000]+$"
+              }
+            }
+          }
+        },
+        "organization": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "company": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "pattern": "^[^\\u0000]+$"
+            },
+            "title": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 200,
+              "pattern": "^[^\\u0000]+$"
+            }
+          }
+        },
+        "note": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 2000,
+          "pattern": "^[^\\u0000]*$"
+        }
+      }
+    },
+    "DataContactsDeleteParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "lookupKey"
+      ],
+      "properties": {
+        "lookupKey": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "pattern": "^[^\\r\\n\\u0000]*[^\\s\\u0000][^\\r\\n\\u0000]*$"
+        }
+      }
+    },
+    "DataClipboardGetParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {}
+    },
+    "DataClipboardSetParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "text"
+      ],
+      "properties": {
+        "text": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32000,
+          "pattern": "^[^\\u0000]*$"
+        }
+      }
+    },
+    "DataFilesListParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/DataAbsolutePath"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500,
+          "default": 200
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 50000,
+          "default": 0
+        }
+      }
+    },
+    "DataFilesStatParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/DataAbsolutePath"
+        }
+      }
+    },
+    "DataFilesMkdirParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/DataAbsolutePath"
+        },
+        "parents": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "DataFilesDeleteParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/DataAbsolutePath"
+        },
+        "recursive": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "DataFilesPullParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "streamId"
+      ],
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/DataAbsolutePath"
+        },
+        "streamId": {
+          "$ref": "#/$defs/DataStreamId"
+        }
+      }
+    },
+    "DataFilesPushParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "streamId"
+      ],
+      "properties": {
+        "path": {
+          "$ref": "#/$defs/DataAbsolutePath"
+        },
+        "streamId": {
+          "$ref": "#/$defs/DataStreamId"
+        },
+        "mode": {
+          "type": "string",
+          "enum": [
+            "overwrite",
+            "append",
+            "create_new"
+          ],
+          "default": "overwrite"
+        },
+        "parents": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "DataAppsListParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "includeSystem": {
+          "type": "boolean",
+          "default": false
+        },
+        "query": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "^[^\\u0000]+$"
+        },
+        "limit": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 500,
+          "default": 200
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 10000,
+          "default": 0
+        }
+      }
+    },
+    "DataAppsLaunchParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "packageName"
+      ],
+      "properties": {
+        "packageName": {
+          "$ref": "#/$defs/DataPackageName"
+        }
+      }
+    },
+    "DataAppsInstallParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "streamId"
+      ],
+      "properties": {
+        "streamId": {
+          "$ref": "#/$defs/DataStreamId"
+        },
+        "allowDowngrade": {
+          "type": "boolean",
+          "default": false
+        },
+        "grantRuntimePermissions": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "DataAppsUninstallParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "packageName"
+      ],
+      "properties": {
+        "packageName": {
+          "$ref": "#/$defs/DataPackageName"
+        },
+        "keepData": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    },
+    "StreamUploadResult": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "streamId",
+        "bytes"
+      ],
+      "properties": {
+        "streamId": {
+          "$ref": "#/$defs/DataStreamId"
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 536870912
+        }
+      }
+    },
     "Input": {
       "type": "object",
+      "additionalProperties": false,
       "required": [
         "type",
         "params",
@@ -58,12 +465,30 @@
             "ui.gesture",
             "ui.global",
             "ui.wait",
-            "ui.screenshot"
+            "ui.screenshot",
+            "ui.service",
+            "screen.start",
+            "screen.stop",
+            "data.contacts.list",
+            "data.contacts.upsert",
+            "data.contacts.delete",
+            "data.clipboard.get",
+            "data.clipboard.set",
+            "data.files.list",
+            "data.files.stat",
+            "data.files.mkdir",
+            "data.files.delete",
+            "data.files.pull",
+            "data.files.push",
+            "data.apps.list",
+            "data.apps.launch",
+            "data.apps.install",
+            "data.apps.uninstall"
           ]
         },
         "params": {
           "type": "object",
-          "description": "Validated per command type in spec/modules/sms, spec/modules/voice, spec/modules/notifications, spec/modules/signals, and spec/modules/ui."
+          "description": "Validated per command type in spec/modules/sms, spec/modules/voice, spec/modules/notifications, spec/modules/signals, spec/modules/ui, spec/modules/screen, and spec/modules/data."
         },
         "idempotencyKey": {
           "type": "string",
@@ -74,12 +499,75 @@
           "type": "integer",
           "minimum": 1000,
           "maximum": 86400000,
-          "description": "Maximum is 300000 ms for voice, notifications, signals, and ui (86400000 ms for sms and mms); default is 120000 ms."
+          "description": "Maximum is 300000 ms for voice, notifications, signals, ui, screen, and data (86400000 ms for sms and mms); default is 120000 ms."
         }
-      }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "data.contacts.list" } } },
+          "then": { "properties": { "params": { "$ref": "#/$defs/DataContactsListParams" } } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "data.contacts.upsert" } } },
+          "then": { "properties": { "params": { "$ref": "#/$defs/DataContactsUpsertParams" } } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "data.contacts.delete" } } },
+          "then": { "properties": { "params": { "$ref": "#/$defs/DataContactsDeleteParams" } } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "data.clipboard.get" } } },
+          "then": { "properties": { "params": { "$ref": "#/$defs/DataClipboardGetParams" } } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "data.clipboard.set" } } },
+          "then": { "properties": { "params": { "$ref": "#/$defs/DataClipboardSetParams" } } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "data.files.list" } } },
+          "then": { "properties": { "params": { "$ref": "#/$defs/DataFilesListParams" } } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "data.files.stat" } } },
+          "then": { "properties": { "params": { "$ref": "#/$defs/DataFilesStatParams" } } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "data.files.mkdir" } } },
+          "then": { "properties": { "params": { "$ref": "#/$defs/DataFilesMkdirParams" } } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "data.files.delete" } } },
+          "then": { "properties": { "params": { "$ref": "#/$defs/DataFilesDeleteParams" } } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "data.files.pull" } } },
+          "then": { "properties": { "params": { "$ref": "#/$defs/DataFilesPullParams" } } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "data.files.push" } } },
+          "then": { "properties": { "params": { "$ref": "#/$defs/DataFilesPushParams" } } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "data.apps.list" } } },
+          "then": { "properties": { "params": { "$ref": "#/$defs/DataAppsListParams" } } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "data.apps.launch" } } },
+          "then": { "properties": { "params": { "$ref": "#/$defs/DataAppsLaunchParams" } } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "data.apps.install" } } },
+          "then": { "properties": { "params": { "$ref": "#/$defs/DataAppsInstallParams" } } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "data.apps.uninstall" } } },
+          "then": { "properties": { "params": { "$ref": "#/$defs/DataAppsUninstallParams" } } }
+        }
+      ]
     },
     "Result": {
       "type": "object",
+      "additionalProperties": false,
       "required": [
         "commandId",
         "status"
@@ -104,6 +592,7 @@
     },
     "Command": {
       "type": "object",
+      "additionalProperties": false,
       "required": [
         "version",
         "id",
@@ -153,7 +642,25 @@
             "ui.gesture",
             "ui.global",
             "ui.wait",
-            "ui.screenshot"
+            "ui.screenshot",
+            "ui.service",
+            "screen.start",
+            "screen.stop",
+            "data.contacts.list",
+            "data.contacts.upsert",
+            "data.contacts.delete",
+            "data.clipboard.get",
+            "data.clipboard.set",
+            "data.files.list",
+            "data.files.stat",
+            "data.files.mkdir",
+            "data.files.delete",
+            "data.files.pull",
+            "data.files.push",
+            "data.apps.list",
+            "data.apps.launch",
+            "data.apps.install",
+            "data.apps.uninstall"
           ]
         },
         "scope": {
@@ -162,12 +669,14 @@
             "voice",
             "notifications",
             "signals",
-            "ui"
+            "ui",
+            "screen",
+            "data"
           ]
         },
         "params": {
           "type": "object",
-          "description": "Validated per command type in spec/modules/sms, spec/modules/voice, spec/modules/notifications, spec/modules/signals, and spec/modules/ui."
+          "description": "Validated per command type in spec/modules/sms, spec/modules/voice, spec/modules/notifications, spec/modules/signals, spec/modules/ui, spec/modules/screen, and spec/modules/data."
         },
         "idempotencyKey": {
           "type": "string"
@@ -198,6 +707,7 @@
     },
     "Delivery": {
       "type": "object",
+      "additionalProperties": false,
       "required": [
         "kind",
         "payload",
@@ -219,6 +729,7 @@
     },
     "Event": {
       "type": "object",
+      "additionalProperties": false,
       "required": [
         "id",
         "sequence",
@@ -241,7 +752,8 @@
             "voice.health",
             "notifications.posted",
             "notifications.removed",
-            "signals.status"
+            "signals.status",
+            "screen.session"
           ]
         },
         "data": {
@@ -254,6 +766,7 @@
     },
     "EventInput": {
       "type": "object",
+      "additionalProperties": false,
       "required": [
         "id",
         "type",
@@ -270,7 +783,8 @@
             "voice.health",
             "notifications.posted",
             "notifications.removed",
-            "signals.status"
+            "signals.status",
+            "screen.session"
           ]
         },
         "data": {
@@ -280,6 +794,7 @@
     },
     "Capabilities": {
       "type": "object",
+      "additionalProperties": false,
       "required": [
         "grants",
         "capabilities",
@@ -289,7 +804,7 @@
       "properties": {
         "grants": {
           "type": "array",
-          "maxItems": 5,
+          "maxItems": 7,
           "uniqueItems": true,
           "items": {
             "enum": [
@@ -297,13 +812,15 @@
               "voice",
               "notifications",
               "signals",
-              "ui"
+              "ui",
+              "screen",
+              "data"
             ]
           }
         },
         "capabilities": {
           "type": "array",
-          "maxItems": 5,
+          "maxItems": 7,
           "uniqueItems": true,
           "items": {
             "enum": [
@@ -311,7 +828,9 @@
               "voice",
               "notifications",
               "signals",
-              "ui"
+              "ui",
+              "screen",
+              "data"
             ]
           }
         },

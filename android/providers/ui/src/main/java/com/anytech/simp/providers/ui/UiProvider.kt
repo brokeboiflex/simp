@@ -41,6 +41,8 @@ class UiProvider : CapabilityProvider {
         addProperty("accessibilityGranted", false)
         addProperty("serviceConnected", false)
         addProperty("screenshotSupported", Build.VERSION.SDK_INT >= 30)
+        addProperty("privilegedReady", false)
+        addProperty("writeSecureSettings", false)
         addProperty("apiLevel", Build.VERSION.SDK_INT)
         addProperty("status", "disabled")
         add("activePackage", JsonNull.INSTANCE)

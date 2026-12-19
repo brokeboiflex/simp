@@ -3,10 +3,12 @@ package com.anytech.simp.providers.ui
 import android.content.Context
 import android.content.SharedPreferences
 import android.os.Build
+import android.os.PowerManager
 import android.util.Base64
 import com.anytech.simp.core.CapabilityProvider
 import com.anytech.simp.core.GatewayRuntime
 import com.anytech.simp.core.SetupAlerts
+import com.anytech.simp.privileged.PrivilegedRuntime
 import com.anytech.simp.providers.ui.vendor.IntBox
 import com.anytech.simp.providers.ui.vendor.OcclusionCalculator
 import com.google.gson.JsonObject
@@ -18,6 +20,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 internal interface UiStorage {
     fun isEnabled(): Boolean
     fun setEnabled(value: Boolean)
+    fun isStealthDisabled(): Boolean = false
+    fun setStealthDisabled(value: Boolean) {}
 }
 
 /**
@@ -38,12 +42,24 @@ class UiEngine internal constructor(
         Thread(runnable, "simp-ui-exec").apply { isDaemon = true }
     },
     private val apiLevelProvider: () -> Int = { Build.VERSION.SDK_INT },
+    private val isDisplayInteractive: () -> Boolean = { false },
+    private val privilegedReadyCheck: () -> Boolean = { false },
+    private val writeSecureSettingsCheck: () -> Boolean = { false },
+    private val privilegedWakeScreen: () -> Boolean = {
+        throw IllegalStateException("Privileged broker is not connected")
+    },
+    private val serviceToggleController: (Boolean) -> Boolean = {
+        throw IllegalStateException("Requires WRITE_SECURE_SETTINGS or an active privileged broker")
+    },
+    private val onStartHook: () -> Unit = {},
+    private val stealthDisabledProvider: () -> Boolean = { storage.isStealthDisabled() },
+    private val stealthDisabledConsumer: (Boolean) -> Unit = { storage.setStealthDisabled(it) },
 ) {
     companion object {
-        private const val PREFS_NAME = "simp_ui"
-        private const val KEY_ENABLED = "enabled"
         private const val ALERT_KEY = "ui.access"
         private const val DOUBLE_TAP_GAP_MS = 120L
+        private const val WAKE_POLL_TIMEOUT_MS = 1_500L
+        private const val SERVICE_TOGGLE_TIMEOUT_MS = 5_000L
         private const val SCAN_MAX_DEPTH = 40
         private const val SCAN_MAX_NODES = 2_000
         private const val MAX_ANCESTOR_WALK = 5
@@ -58,16 +74,35 @@ class UiEngine internal constructor(
         }
     }
 
-    private class PrefsStorage(private val prefs: SharedPreferences) : UiStorage {
-        override fun isEnabled(): Boolean = prefs.getBoolean(KEY_ENABLED, false)
+    internal class PrefsStorage(private val prefs: SharedPreferences) : UiStorage {
+        override fun isEnabled(): Boolean = UiSetup.isUserEnabled(prefs)
         override fun setEnabled(value: Boolean) {
-            prefs.edit().putBoolean(KEY_ENABLED, value).apply()
+            UiSetup.setUserEnabled(prefs, value)
+        }
+        override fun isStealthDisabled(): Boolean = UiSetup.isStealthDisabled(prefs)
+        override fun setStealthDisabled(value: Boolean) {
+            UiSetup.setStealthDisabled(prefs, value)
+        }
+    }
+
+    private class ContextSetupStorage(private val context: Context) : UiStorage {
+        override fun isEnabled(): Boolean =
+            UiSetup.prefsOrNull(context)?.let { UiSetup.isUserEnabled(it) } ?: false
+
+        override fun setEnabled(value: Boolean) {
+            UiSetup.prefsOrNull(context)?.let { UiSetup.setUserEnabled(it, value) }
+        }
+
+        override fun isStealthDisabled(): Boolean = UiSetup.isStealthDisabled(context)
+
+        override fun setStealthDisabled(value: Boolean) {
+            UiSetup.setStealthDisabled(context, value)
         }
     }
 
     private constructor(context: Context) : this(
         selfPackage = context.packageName,
-        storage = PrefsStorage(context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)),
+        storage = ContextSetupStorage(context),
         accessCheck = { UiSetup.hasAccessibilityAccess(context) },
         alertSink = { show ->
             if (show) {
@@ -91,6 +126,19 @@ class UiEngine internal constructor(
             }
         },
         activeBackendProvider = { SimpAccessibilityService.activeService.get()?.backend },
+        isDisplayInteractive = {
+            (context.getSystemService(Context.POWER_SERVICE) as? PowerManager)?.isInteractive == true
+        },
+        privilegedReadyCheck = { PrivilegedRuntime.get(context).isReady() },
+        writeSecureSettingsCheck = { PrivilegedRuntime.get(context).hasWriteSecureSettings() },
+        privilegedWakeScreen = { PrivilegedRuntime.get(context).wakeScreen() },
+        serviceToggleController = { en ->
+            PrivilegedRuntime.get(context).setOwnAccessibilityServiceEnabled(
+                SimpAccessibilityService::class.java,
+                en,
+            )
+        },
+        onStartHook = { PrivilegedRuntime.get(context).ensureStartedAsync() },
     )
 
     private val lock = Any()
@@ -99,12 +147,38 @@ class UiEngine internal constructor(
     private var granted = false
     private var backendRef: UiBackend? = activeBackendProvider()
     private var serviceConnected = backendRef != null
+    private var stealthDisabled = if (serviceConnected) {
+        false
+    } else {
+        try {
+            stealthDisabledProvider()
+        } catch (_: Throwable) {
+            false
+        }
+    }
+    private var stealthToggleInProgress = false
     private var epoch = 0L
     private var activeAbortFlag: AtomicBoolean? = null
+    private var activeRequiresService = true
     private var activeAbortReason: String = "UI command aborted"
     private var workerActiveCount = 0
 
+    private fun setStealthDisabledLocked(value: Boolean, forcePersist: Boolean = false) {
+        val changed = stealthDisabled != value
+        stealthDisabled = value
+        if (changed || forcePersist) {
+            try {
+                stealthDisabledConsumer(value)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
     fun start(@Suppress("UNUSED_PARAMETER") host: GatewayRuntime) {
+        onStarted()
+    }
+
+    internal fun onStarted() {
         synchronized(lock) {
             running = true
             if (backendRef == null) {
@@ -113,6 +187,19 @@ class UiEngine internal constructor(
                     serviceConnected = it.isConnected()
                 }
             }
+            if (serviceConnected) {
+                setStealthDisabledLocked(false)
+            } else {
+                stealthDisabled = try {
+                    stealthDisabledProvider()
+                } catch (_: Throwable) {
+                    stealthDisabled
+                }
+            }
+        }
+        try {
+            onStartHook()
+        } catch (_: Throwable) {
         }
         refreshAlert()
     }
@@ -121,6 +208,9 @@ class UiEngine internal constructor(
 
     fun setEnabled(value: Boolean) {
         storage.setEnabled(value)
+        synchronized(lock) {
+            setStealthDisabledLocked(false, forcePersist = !value)
+        }
         if (!value) {
             abortInFlightAndClear("UI automation disabled locally")
         }
@@ -143,30 +233,48 @@ class UiEngine internal constructor(
         synchronized(lock) {
             backendRef = backend
             serviceConnected = true
+            setStealthDisabledLocked(false, forcePersist = true)
+            notifyLock()
         }
         refreshAlert()
     }
 
     internal fun onServiceDisconnected(backend: UiBackend) {
-        val disconnected: Boolean
+        var immediateRecycle: List<SnapshotRecord> = emptyList()
         synchronized(lock) {
             if (backendRef === backend) {
                 backendRef = null
                 serviceConnected = false
-                disconnected = true
-            } else {
-                disconnected = false
+                if (activeRequiresService) {
+                    epoch++
+                    activeAbortReason = "Accessibility service disconnected"
+                    activeAbortFlag?.set(true)
+                }
+                immediateRecycle = cache.detachAll(deferRecycle = workerActiveCount > 0)
+                notifyLock()
             }
         }
-        if (disconnected) {
-            abortInFlightAndClear("Accessibility service disconnected")
-        }
+        for (record in immediateRecycle) record.recycleAll()
         refreshAlert()
+    }
+
+    private fun isServiceIndependentCommand(type: String, params: JsonObject): Boolean {
+        if (type == "ui.service") return true
+        if (type == "ui.global") {
+            val actionEl = params.get("action")
+            if (actionEl != null && actionEl.isJsonPrimitive && actionEl.asJsonPrimitive.isString &&
+                actionEl.asString == "wake"
+            ) {
+                return true
+            }
+        }
+        return false
     }
 
     internal fun executeAsync(type: String, params: JsonObject, callback: CapabilityProvider.ResultCallback) {
         val submittedEpoch = synchronized(lock) { epoch }
         val paramsCopy = params.deepCopy()
+        val requiresService = !isServiceIndependentCommand(type, paramsCopy)
         try {
             executor.execute {
                 val cmdAbort = AtomicBoolean(false)
@@ -174,10 +282,11 @@ class UiEngine internal constructor(
                     when {
                         epoch != submittedEpoch -> activeAbortReason
                         !granted || !enabled() -> "Enable UI automation locally and grant ui on the server"
-                        !accessCheck() -> "Accessibility access is not granted in system settings"
-                        !serviceConnected || backendRef == null -> "Accessibility service is not connected"
+                        requiresService && !accessCheck() -> "Accessibility access is not granted in system settings"
+                        requiresService && (!serviceConnected || backendRef == null) -> "Accessibility service is not connected"
                         else -> {
                             activeAbortFlag = cmdAbort
+                            activeRequiresService = requiresService
                             workerActiveCount++
                             null
                         }
@@ -201,7 +310,10 @@ class UiEngine internal constructor(
                 } finally {
                     val toRecycle: List<SnapshotRecord>
                     synchronized(lock) {
-                        if (activeAbortFlag === cmdAbort) activeAbortFlag = null
+                        if (activeAbortFlag === cmdAbort) {
+                            activeAbortFlag = null
+                            activeRequiresService = true
+                        }
                         workerActiveCount--
                         toRecycle = if (workerActiveCount == 0) cache.drainPending() else emptyList()
                     }
@@ -215,13 +327,15 @@ class UiEngine internal constructor(
 
     fun execute(type: String, params: JsonObject): JsonObject {
         val cmdAbort = AtomicBoolean(false)
+        val requiresService = !isServiceIndependentCommand(type, params)
         val preError = synchronized(lock) {
             when {
                 !granted || !enabled() -> "Enable UI automation locally and grant ui on the server"
-                !accessCheck() -> "Accessibility access is not granted in system settings"
-                !serviceConnected || backendRef == null -> "Accessibility service is not connected"
+                requiresService && !accessCheck() -> "Accessibility access is not granted in system settings"
+                requiresService && (!serviceConnected || backendRef == null) -> "Accessibility service is not connected"
                 else -> {
                     activeAbortFlag = cmdAbort
+                    activeRequiresService = requiresService
                     workerActiveCount++
                     null
                 }
@@ -233,7 +347,10 @@ class UiEngine internal constructor(
         } finally {
             val toRecycle: List<SnapshotRecord>
             synchronized(lock) {
-                if (activeAbortFlag === cmdAbort) activeAbortFlag = null
+                if (activeAbortFlag === cmdAbort) {
+                    activeAbortFlag = null
+                    activeRequiresService = true
+                }
                 workerActiveCount--
                 toRecycle = if (workerActiveCount == 0) cache.drainPending() else emptyList()
             }
@@ -249,6 +366,16 @@ class UiEngine internal constructor(
         }
         val activeConnected = accessGranted && connected && backend != null && backend.isConnected()
         val apiLevel = backend?.apiLevel() ?: apiLevelProvider()
+        val privReady = try {
+            privilegedReadyCheck()
+        } catch (_: Throwable) {
+            false
+        }
+        val wssGranted = try {
+            writeSecureSettingsCheck()
+        } catch (_: Throwable) {
+            false
+        }
         val status = when {
             !isEnabled -> "disabled"
             !accessGranted -> "access_denied"
@@ -269,6 +396,8 @@ class UiEngine internal constructor(
             addProperty("accessibilityGranted", accessGranted)
             addProperty("serviceConnected", activeConnected)
             addProperty("screenshotSupported", apiLevel >= 30)
+            addProperty("privilegedReady", privReady)
+            addProperty("writeSecureSettings", wssGranted)
             addProperty("apiLevel", apiLevel)
             addProperty("status", status)
             if (activePkg != null) addProperty("activePackage", activePkg)
@@ -326,7 +455,27 @@ class UiEngine internal constructor(
         if (abortFlag.get()) throw AbortedCommandException(synchronized(lock) { activeAbortReason })
     }
 
+    private fun requireConsentAndGrant(abortFlag: AtomicBoolean) {
+        if (abortFlag.get()) throw AbortedCommandException(synchronized(lock) { activeAbortReason })
+        synchronized(lock) {
+            check(granted && enabled()) { "Enable UI automation locally and grant ui on the server" }
+        }
+    }
+
     private fun executeOnWorker(type: String, params: JsonObject, abortFlag: AtomicBoolean): JsonObject {
+        if (type == "ui.service") {
+            requireConsentAndGrant(abortFlag)
+            return runService(UiValidation.parseService(params), abortFlag)
+        }
+        if (type == "ui.global") {
+            requireConsentAndGrant(abortFlag)
+            val parsed = UiValidation.parseGlobal(params)
+            if (parsed.action == "wake") {
+                return runGlobalWake(abortFlag)
+            }
+            val backend = requireReadyBackend(abortFlag)
+            return runGlobal(backend, parsed, abortFlag)
+        }
         val backend = requireReadyBackend(abortFlag)
         return when (type) {
             "ui.tree" -> runTree(backend, UiValidation.parseTree(params), abortFlag)
@@ -335,7 +484,6 @@ class UiEngine internal constructor(
             "ui.type" -> runType(backend, UiValidation.parseType(params), abortFlag)
             "ui.scroll" -> runScroll(backend, UiValidation.parseScroll(params), abortFlag)
             "ui.gesture" -> runGesture(backend, UiValidation.parseGesture(params), abortFlag)
-            "ui.global" -> runGlobal(backend, UiValidation.parseGlobal(params), abortFlag)
             "ui.wait" -> runWait(backend, UiValidation.parseWait(params), abortFlag)
             "ui.screenshot" -> runScreenshot(backend, UiValidation.parseScreenshot(params), abortFlag)
             else -> throw IllegalArgumentException("Unknown ui command: $type")
@@ -936,6 +1084,142 @@ class UiEngine internal constructor(
         }
     }
 
+    private fun runGlobalWake(abortFlag: AtomicBoolean): JsonObject {
+        checkNotAborted(abortFlag)
+        if (isDisplayInteractive()) {
+            return JsonObject().apply {
+                addProperty("performed", true)
+                addProperty("action", "wake")
+                addProperty("awake", true)
+            }
+        }
+        val invoked = privilegedWakeScreen()
+        checkNotAborted(abortFlag)
+        if (isDisplayInteractive()) {
+            return JsonObject().apply {
+                addProperty("performed", true)
+                addProperty("action", "wake")
+                addProperty("awake", true)
+            }
+        }
+        val deadlineNs = nanoClock() + TimeUnit.MILLISECONDS.toNanos(WAKE_POLL_TIMEOUT_MS)
+        while (true) {
+            checkNotAborted(abortFlag)
+            if (isDisplayInteractive()) {
+                return JsonObject().apply {
+                    addProperty("performed", true)
+                    addProperty("action", "wake")
+                    addProperty("awake", true)
+                }
+            }
+            val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - nanoClock())
+            if (remainingMs <= 0L) break
+            sleepInterruptible(minOf(50L, remainingMs), abortFlag)
+        }
+        throw IllegalStateException(
+            if (invoked) "Display did not become interactive within ${WAKE_POLL_TIMEOUT_MS} ms"
+            else "Privileged broker could not wake display",
+        )
+    }
+
+    private fun runService(params: ServiceParams, abortFlag: AtomicBoolean): JsonObject {
+        checkNotAborted(abortFlag)
+        check(writeSecureSettingsCheck() || privilegedReadyCheck()) {
+            "ui.service requires WRITE_SECURE_SETTINGS or an active privileged broker"
+        }
+
+        if (!params.enabled) {
+            synchronized(lock) {
+                stealthToggleInProgress = true
+            }
+        }
+        var immediateRecycle: List<SnapshotRecord> = emptyList()
+        val updated: Boolean
+        try {
+            updated = serviceToggleController(params.enabled)
+            if (updated) {
+                if (!params.enabled) {
+                    synchronized(lock) {
+                        setStealthDisabledLocked(true, forcePersist = true)
+                        // Safe to recycle synchronously here because FIFO execution guarantees this worker is the sole user.
+                        immediateRecycle = cache.detachAll(deferRecycle = false)
+                    }
+                } else {
+                    synchronized(lock) {
+                        setStealthDisabledLocked(false, forcePersist = true)
+                    }
+                }
+            }
+        } finally {
+            if (!params.enabled) {
+                synchronized(lock) {
+                    stealthToggleInProgress = false
+                }
+            }
+        }
+        for (record in immediateRecycle) record.recycleAll()
+
+        check(updated) {
+            "Failed to ${if (params.enabled) "enable" else "disable"} SimpAccessibilityService"
+        }
+        checkNotAborted(abortFlag)
+
+        val currentConnected = awaitServiceConnectionState(
+            targetConnected = params.enabled,
+            timeoutMs = SERVICE_TOGGLE_TIMEOUT_MS,
+            abortFlag = abortFlag,
+        )
+        refreshAlert()
+        return JsonObject().apply {
+            addProperty("enabled", params.enabled)
+            addProperty("serviceConnected", currentConnected)
+        }
+    }
+
+    private fun isCurrentlyServiceConnected(): Boolean {
+        val (connected, backend) = synchronized(lock) {
+            (serviceConnected && backendRef != null) to backendRef
+        }
+        return connected && backend != null && backend.isConnected()
+    }
+
+    private fun awaitServiceConnectionState(
+        targetConnected: Boolean,
+        timeoutMs: Long,
+        abortFlag: AtomicBoolean,
+    ): Boolean {
+        val deadlineNs = nanoClock() + TimeUnit.MILLISECONDS.toNanos(timeoutMs)
+        while (true) {
+            checkNotAborted(abortFlag)
+            val nowConnected = if (targetConnected) {
+                accessCheck() && isCurrentlyServiceConnected()
+            } else {
+                !isCurrentlyServiceConnected()
+            }
+            if (nowConnected) {
+                return targetConnected
+            }
+            val remainingNs = deadlineNs - nanoClock()
+            if (remainingNs <= 0L) {
+                return isCurrentlyServiceConnected() && (!targetConnected || accessCheck())
+            }
+            synchronized(lock) {
+                if (abortFlag.get()) {
+                    throw AbortedCommandException(activeAbortReason)
+                }
+                val sliceNs = minOf(remainingNs, TimeUnit.MILLISECONDS.toNanos(50L))
+                val ms = sliceNs / 1_000_000L
+                val ns = (sliceNs % 1_000_000L).toInt()
+                try {
+                    waitLock(ms, ns)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw AbortedCommandException("UI command interrupted")
+                }
+            }
+        }
+    }
+
     private fun runWait(backend: UiBackend, params: WaitParams, abortFlag: AtomicBoolean): JsonObject {
         val startNs = nanoClock()
         val deadlineNs = startNs + TimeUnit.MILLISECONDS.toNanos(params.timeoutMs)
@@ -1148,13 +1432,20 @@ class UiEngine internal constructor(
         throw AbortedCommandException(synchronized(lock) { activeAbortReason })
     }
 
+    internal fun isStealthDisabledForTest(): Boolean = synchronized(lock) { stealthDisabled }
+
     private fun updateAlert(forceCheck: Boolean) {
         val isEnabled = enabled()
         val hasAccess = accessCheck()
-        val isRunning = synchronized(lock) { running }
-        if (isEnabled && !hasAccess && (isRunning || forceCheck)) {
+        val (isRunning, suppressForStealth) = synchronized(lock) {
+            if (hasAccess && stealthDisabled) {
+                setStealthDisabledLocked(false, forcePersist = true)
+            }
+            running to (stealthDisabled || stealthToggleInProgress)
+        }
+        if (isEnabled && !hasAccess && !suppressForStealth && (isRunning || forceCheck)) {
             alertSink(true)
-        } else if (!isEnabled || hasAccess) {
+        } else if (!isEnabled || hasAccess || suppressForStealth) {
             alertSink(false)
         }
     }

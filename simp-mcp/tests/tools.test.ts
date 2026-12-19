@@ -1,6 +1,10 @@
 // simp-mcp is a wrapper over the simp CLI: its tools must be exactly the CLI
 // commands, reach the gateway the same way, and return what the CLI prints.
 import { afterEach, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { commands, createClient, runCli } from "@anytech/simp-cli";
@@ -72,6 +76,7 @@ async function setup() {
   const http = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
+    maxRequestBodySize: 536_870_912,
     fetch: gateway.fetch,
     websocket: gateway.websocket,
   });
@@ -89,7 +94,7 @@ async function setup() {
   cleanup.push(async () => {
     await mcp.close();
     gateway.stop();
-    await http.stop(true);
+    void http.stop(true);
   });
   const cli = async (args: string[]) => {
     const out: string[] = [];
@@ -106,13 +111,13 @@ async function setup() {
       text: result.content[0].text as string,
     };
   };
-  return { ...f, gateway, mcp, cli, call };
+  return { ...f, gateway, http, mcp, cli, call };
 }
 
 test("tools are exactly the CLI commands, keeping the earlier tool names", async () => {
   const f = await setup();
   const { tools } = await f.mcp.listTools();
-  expect(tools).toHaveLength(47);
+  expect(tools).toHaveLength(66);
   expect(tools.map((t) => t.name).sort()).toEqual(
     commands.map((c) => c.tool).sort(),
   );
@@ -167,6 +172,25 @@ test("tools are exactly the CLI commands, keeping the earlier tool names", async
     "ui_global",
     "ui_wait",
     "ui_screenshot",
+    "ui_service",
+    "screen_start",
+    "screen_stop",
+    "screen_record",
+    "contacts_list",
+    "contacts_upsert",
+    "contacts_delete",
+    "clipboard_get",
+    "clipboard_set",
+    "files_list",
+    "files_stat",
+    "files_mkdir",
+    "files_delete",
+    "files_pull",
+    "files_push",
+    "apps_list",
+    "apps_launch",
+    "apps_install",
+    "apps_uninstall",
   ])
     expect(names).toContain(name);
   const send = tools.find((t) => t.name === "send_sms")!;
@@ -557,6 +581,21 @@ test("ui tools match CLI output, return MCP ImageContent for inline screenshots,
       { deviceId: f.id, format: "jpeg", maxDimension: 800, quality: 65, maxBytes: 50000, idempotencyKey: "mcp-ui-shot" },
       ["ui", "screenshot", f.id, "--format", "jpeg", "--max-dimension", "800", "--quality", "65", "--max-bytes", "50000", "--idempotency-key", "mcp-ui-shot"],
     ],
+    [
+      "ui_global",
+      { deviceId: f.id, action: "wake", idempotencyKey: "mcp-ui-global-wake" },
+      ["ui", "global", f.id, "--action", "wake", "--idempotency-key", "mcp-ui-global-wake"],
+    ],
+    [
+      "ui_service",
+      { deviceId: f.id, enabled: false, idempotencyKey: "mcp-ui-svc-off" },
+      ["ui", "service", f.id, "--no-enabled", "--idempotency-key", "mcp-ui-svc-off"],
+    ],
+    [
+      "ui_service",
+      { deviceId: f.id, enabled: true, idempotencyKey: "mcp-ui-svc-on" },
+      ["ui", "service", f.id, "--enabled", "--idempotency-key", "mcp-ui-svc-on"],
+    ],
   ];
   for (const [toolName, args, cliArgs] of cases) {
     const tool = await f.call(toolName, args);
@@ -592,7 +631,7 @@ test("ui tools match CLI output, return MCP ImageContent for inline screenshots,
   const { tools } = await f.mcp.listTools();
   for (const name of [
     "ui_tree", "ui_find", "ui_tap", "ui_type", "ui_scroll",
-    "ui_gesture", "ui_global", "ui_wait", "ui_screenshot",
+    "ui_gesture", "ui_global", "ui_wait", "ui_screenshot", "ui_service",
   ]) {
     const tool = tools.find((t) => t.name === name)!;
     expect(Object.keys(tool.inputSchema.properties ?? {})).toContain("waitMs");
@@ -674,4 +713,432 @@ test("ui tools match CLI output, return MCP ImageContent for inline screenshots,
     isError: true,
     text: "HTTP 403: Device has no ui grant",
   });
+});
+
+test("screen_start, screen_stop, and screen_record MCP tools work end-to-end and enforce --out safety", async () => {
+  const f = await setup();
+  await f.gateway.control.grant(f.id, ["sms", "screen"]);
+
+  const started = await f.call("screen_start", {
+    deviceId: f.id,
+    codec: "h264",
+    maxSize: 720,
+    maxFps: 30,
+    bitRate: 2_000_000,
+    control: true,
+    wake: true,
+  });
+  expect(started.isError).toBe(false);
+  const startJson = JSON.parse(started.text);
+  expect(startJson.sessionId).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
+  expect(startJson.status).toBe("pending");
+
+  const stopped = await f.call("screen_stop", {
+    deviceId: f.id,
+    sessionId: startJson.sessionId,
+  });
+  expect(stopped.isError).toBe(false);
+  expect(JSON.parse(stopped.text).sessionId).toBe(startJson.sessionId);
+
+  // Record Annex-B H.264 stream via screen_record MCP tool.
+  const dir = await mkdtemp(join(tmpdir(), "simp-mcp-screen-"));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  const sampleStream = new Uint8Array(
+    await readFile(
+      new URL("../../sdk/js/tests/fixtures/scrcpy-v3.3.3-sample.bin", import.meta.url),
+    ),
+  );
+
+  let stopWatcher = false;
+  let mcpSessionId: string | undefined;
+  const deviceSimulator = (async () => {
+    while (!stopWatcher) {
+      const deliveries = await f.gateway.control.pending(f.id);
+      for (const d of deliveries) {
+        const env = JSON.parse(
+          Buffer.from(d.payload, "base64url").toString("utf8"),
+        );
+        if (
+          env.type === "screen.start" &&
+          env.params.sessionId !== startJson.sessionId
+        ) {
+          mcpSessionId = env.params.sessionId;
+          await f.gateway.control.complete(f.id, {
+            commandId: env.id,
+            status: "succeeded",
+            result: { sessionId: mcpSessionId },
+          });
+          const wsUrl = new URL(
+            `devices/${f.id}/screen/${mcpSessionId}`,
+            f.http.url,
+          )
+            .toString()
+            .replace(/^http/, "ws");
+          const devWs = new WebSocket(wsUrl, {
+            headers: { "x-api-key": f.key },
+          } as any);
+          await new Promise<void>((resolveOpen, rejectOpen) => {
+            devWs.onopen = () => resolveOpen();
+            devWs.onerror = () => rejectOpen(new Error("devWs failed"));
+          });
+          const framed = new Uint8Array(1 + sampleStream.byteLength);
+          framed[0] = 0x01;
+          framed.set(sampleStream, 1);
+          devWs.send(framed);
+          await new Promise<void>((resolveClose) => {
+            devWs.onclose = () => resolveClose();
+          });
+          return;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 20));
+    }
+  })();
+  cleanup.push(async () => {
+    stopWatcher = true;
+    await deviceSimulator.catch(() => {});
+  });
+
+  const outPath = join(dir, "mcp-record.h264");
+  const rec = await f.call("screen_record", {
+    deviceId: f.id,
+    out: outPath,
+    durationMs: 500,
+    codec: "h264",
+    maxSize: 720,
+  });
+  stopWatcher = true;
+  await deviceSimulator;
+
+  expect(rec.isError).toBe(false);
+  expect(JSON.parse(rec.text)).toEqual({
+    sessionId: mcpSessionId,
+    codec: "h264",
+    width: 312,
+    height: 720,
+    frames: 2,
+    keyframes: 1,
+    bytesWritten: 13091,
+    endedEarly: false,
+    outPath,
+  });
+
+  const saved = await readFile(outPath);
+  expect([...saved.subarray(0, 5)]).toEqual([0x00, 0x00, 0x00, 0x01, 0x67]);
+
+  // Existing file & symlink rejected with isError: true.
+  const linkPath = join(dir, "mcp-link.h264");
+  await symlink(outPath, linkPath);
+  const dup = await f.call("screen_record", {
+    deviceId: f.id,
+    out: outPath,
+    durationMs: 500,
+  });
+  expect(dup.isError).toBe(true);
+  expect(dup.text).toContain("file already exists");
+
+  const sym = await f.call("screen_record", {
+    deviceId: f.id,
+    out: linkPath,
+    durationMs: 500,
+  });
+  expect(sym.isError).toBe(true);
+  expect(sym.text).toContain("file already exists");
+
+  // Missing screen grant returns tool error.
+  await f.gateway.control.grant(f.id, ["sms"]);
+  const noGrant = await f.call("screen_start", { deviceId: f.id });
+  expect(noGrant).toEqual({
+    isError: true,
+    text: "HTTP 403: Device has no screen grant",
+  });
+});
+
+test("Phase 5 data MCP tools (contacts, clipboard, files, apps) match CLI output, stream files/APKs end-to-end, and fast-fail on rejections", async () => {
+  const f = await setup();
+  const scoped = await f.call("set_device_scopes", {
+    deviceId: f.id,
+    scopes: ["sms", "data"],
+  });
+  expect(scoped.isError).toBe(false);
+  expect(JSON.parse(scoped.text)).toEqual({ grants: ["sms", "data"] });
+
+  const parityCases: Array<[string, Record<string, unknown>, string[]]> = [
+    [
+      "contacts_list",
+      { deviceId: f.id, query: "Ada", limit: 20, offset: 0, idempotencyKey: "mcp-cl-1" },
+      ["contacts", "list", f.id, "--query", "Ada", "--limit", "20", "--offset", "0", "--idempotency-key", "mcp-cl-1"],
+    ],
+    [
+      "contacts_upsert",
+      {
+        deviceId: f.id,
+        displayName: "Ada Lovelace",
+        phones: [{ number: "+48123456789", type: "mobile" }],
+        idempotencyKey: "mcp-cu-1",
+      },
+      [
+        "contacts", "upsert", f.id,
+        "--display-name", "Ada Lovelace",
+        "--phones", JSON.stringify([{ number: "+48123456789", type: "mobile" }]),
+        "--idempotency-key", "mcp-cu-1",
+      ],
+    ],
+    [
+      "contacts_delete",
+      { deviceId: f.id, lookupKey: "0r1-2A4C", idempotencyKey: "mcp-cd-1" },
+      ["contacts", "delete", f.id, "--lookup-key", "0r1-2A4C", "--idempotency-key", "mcp-cd-1"],
+    ],
+    [
+      "clipboard_get",
+      { deviceId: f.id, idempotencyKey: "mcp-cbg-1" },
+      ["clipboard", "get", f.id, "--idempotency-key", "mcp-cbg-1"],
+    ],
+    [
+      "clipboard_set",
+      { deviceId: f.id, text: "Hello MCP 🌍", idempotencyKey: "mcp-cbs-1" },
+      ["clipboard", "set", f.id, "--text", "Hello MCP 🌍", "--idempotency-key", "mcp-cbs-1"],
+    ],
+    [
+      "files_list",
+      { deviceId: f.id, path: "/sdcard/Download", limit: 50, idempotencyKey: "mcp-fl-1" },
+      ["files", "list", f.id, "--path", "/sdcard/Download", "--limit", "50", "--idempotency-key", "mcp-fl-1"],
+    ],
+    [
+      "files_stat",
+      { deviceId: f.id, path: "/sdcard/Download/a.txt", idempotencyKey: "mcp-fs-1" },
+      ["files", "stat", f.id, "--path", "/sdcard/Download/a.txt", "--idempotency-key", "mcp-fs-1"],
+    ],
+    [
+      "files_mkdir",
+      { deviceId: f.id, path: "/sdcard/SIMP", parents: true, idempotencyKey: "mcp-fm-1" },
+      ["files", "mkdir", f.id, "--path", "/sdcard/SIMP", "--parents", "--idempotency-key", "mcp-fm-1"],
+    ],
+    [
+      "files_delete",
+      { deviceId: f.id, path: "/sdcard/SIMP/old.txt", recursive: false, idempotencyKey: "mcp-fd-1" },
+      ["files", "delete", f.id, "--path", "/sdcard/SIMP/old.txt", "--no-recursive", "--idempotency-key", "mcp-fd-1"],
+    ],
+    [
+      "apps_list",
+      { deviceId: f.id, includeSystem: false, query: "chat", idempotencyKey: "mcp-al-1" },
+      ["apps", "list", f.id, "--no-include-system", "--query", "chat", "--idempotency-key", "mcp-al-1"],
+    ],
+    [
+      "apps_launch",
+      { deviceId: f.id, packageName: "com.android.settings", idempotencyKey: "mcp-ala-1" },
+      ["apps", "launch", f.id, "--package-name", "com.android.settings", "--idempotency-key", "mcp-ala-1"],
+    ],
+    [
+      "apps_uninstall",
+      { deviceId: f.id, packageName: "com.example.demo", keepData: true, idempotencyKey: "mcp-au-1" },
+      ["apps", "uninstall", f.id, "--package-name", "com.example.demo", "--keep-data", "--idempotency-key", "mcp-au-1"],
+    ],
+  ];
+
+  for (const [toolName, args, cliArgs] of parityCases) {
+    const tool = await f.call(toolName, args);
+    expect(tool.isError).toBe(false);
+    expect(tool.text).toBe(await f.cli(cliArgs));
+  }
+
+  // Protected root recursive deletion returns MCP tool error.
+  const badRoot = await f.call("files_delete", {
+    deviceId: f.id,
+    path: "/sdcard",
+    recursive: true,
+  });
+  expect(badRoot).toEqual({
+    isError: true,
+    text: "HTTP 400: Refusing to delete protected root path",
+  });
+
+  // End-to-end streaming tools (`files_pull`, `files_push`, `apps_install`) over embedded gateway transport.
+  const dir = await mkdtemp(join(tmpdir(), "simp-mcp-data-"));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+
+  const pullContent = Buffer.from("MCP pulled binary file contents \x00\xff\xfe".repeat(1024));
+  const pullSha = createHash("sha256").update(pullContent).digest("hex");
+  const pushContent = Buffer.from("MCP pushed binary file contents \x01\x02\x03".repeat(1024));
+  const pushSha = createHash("sha256").update(pushContent).digest("hex");
+  const apkContent = Buffer.concat([
+    Buffer.from([0x50, 0x4b, 0x03, 0x04]),
+    Buffer.alloc(65536, 0xab),
+  ]);
+
+  const pushInputPath = join(dir, "push-src.bin");
+  await writeFile(pushInputPath, pushContent);
+  const apkInputPath = join(dir, "app.apk");
+  await writeFile(apkInputPath, apkContent);
+
+  const handled = new Set<string>();
+  let stopPhone = false;
+  const phoneSim = (async () => {
+    while (!stopPhone) {
+      const deliveries = await f.gateway.control.pending(f.id);
+      for (const d of deliveries) {
+        const env = JSON.parse(
+          Buffer.from(d.payload, "base64url").toString("utf8"),
+        );
+        if (handled.has(env.id)) continue;
+        if (env.type === "data.files.pull") {
+          handled.add(env.id);
+          if (env.params.path === "/sdcard/missing.bin") {
+            await f.gateway.control.complete(f.id, {
+              commandId: env.id,
+              status: "failed",
+              error: "No such file or directory",
+            });
+            continue;
+          }
+          const putRes = await fetch(
+            new URL(`devices/${f.id}/streams/${env.params.streamId}`, f.http.url),
+            {
+              method: "PUT",
+              headers: {
+                "x-api-key": f.key,
+                "Content-Type": "application/octet-stream",
+              },
+              body: pullContent,
+            },
+          );
+          expect(putRes.status).toBe(200);
+          await f.gateway.control.complete(f.id, {
+            commandId: env.id,
+            status: "succeeded",
+            result: {
+              path: env.params.path,
+              streamId: env.params.streamId,
+              size: pullContent.byteLength,
+              sha256: pullSha,
+            },
+          });
+        } else if (env.type === "data.files.push") {
+          handled.add(env.id);
+          const getRes = await fetch(
+            new URL(`devices/${f.id}/streams/${env.params.streamId}`, f.http.url),
+            { headers: { "x-api-key": f.key } },
+          );
+          expect(getRes.status).toBe(200);
+          const got = new Uint8Array(await getRes.arrayBuffer());
+          const sha = createHash("sha256").update(got).digest("hex");
+          await f.gateway.control.complete(f.id, {
+            commandId: env.id,
+            status: "succeeded",
+            result: {
+              path: env.params.path,
+              streamId: env.params.streamId,
+              size: got.byteLength,
+              sha256: sha,
+              mode: "overwrite",
+            },
+          });
+        } else if (env.type === "data.apps.install") {
+          handled.add(env.id);
+          if (env.params.grantRuntimePermissions === true) {
+            await f.gateway.control.complete(f.id, {
+              commandId: env.id,
+              status: "failed",
+              error: "Refusing to install over SIMP package",
+            });
+            continue;
+          }
+          const getRes = await fetch(
+            new URL(`devices/${f.id}/streams/${env.params.streamId}`, f.http.url),
+            { headers: { "x-api-key": f.key } },
+          );
+          expect(getRes.status).toBe(200);
+          const got = new Uint8Array(await getRes.arrayBuffer());
+          await f.gateway.control.complete(f.id, {
+            commandId: env.id,
+            status: "succeeded",
+            result: {
+              installed: true,
+              packageName: "com.example.mcpapp",
+              streamId: env.params.streamId,
+              bytes: got.byteLength,
+            },
+          });
+        }
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+  })();
+  cleanup.push(async () => {
+    stopPhone = true;
+    await phoneSim.catch(() => {});
+  });
+
+  const pulledOut = join(dir, "mcp-pulled.bin");
+  const pullTool = await f.call("files_pull", {
+    deviceId: f.id,
+    path: "/sdcard/export.bin",
+    out: pulledOut,
+  });
+  expect(pullTool.isError).toBe(false);
+  expect(JSON.parse(pullTool.text)).toMatchObject({
+    status: "succeeded",
+    bytes: pullContent.byteLength,
+    sha256: pullSha,
+    outPath: pulledOut,
+  });
+  expect(await readFile(pulledOut)).toEqual(pullContent);
+
+  // Symlink & existing file rejected on `files_pull`.
+  const pullSymlink = join(dir, "pull-link.bin");
+  await symlink(pulledOut, pullSymlink);
+  expect(
+    (await f.call("files_pull", { deviceId: f.id, path: "/sdcard/export.bin", out: pulledOut }))
+      .isError,
+  ).toBe(true);
+  expect(
+    (await f.call("files_pull", { deviceId: f.id, path: "/sdcard/export.bin", out: pullSymlink }))
+      .isError,
+  ).toBe(true);
+
+  // Fast-fail on `files_pull` command failure leaves no `--out` file.
+  const missingOut = join(dir, "missing-out.bin");
+  const failedPull = await f.call("files_pull", {
+    deviceId: f.id,
+    path: "/sdcard/missing.bin",
+    out: missingOut,
+  });
+  expect(failedPull.isError).toBe(true);
+  expect(failedPull.text).toContain("No such file or directory");
+
+  // `files_push` streams local file to phone.
+  const pushTool = await f.call("files_push", {
+    deviceId: f.id,
+    in: pushInputPath,
+    path: "/sdcard/uploaded.bin",
+  });
+  expect(pushTool.isError).toBe(false);
+  expect(JSON.parse(pushTool.text)).toMatchObject({
+    status: "succeeded",
+    bytes: pushContent.byteLength,
+    result: { size: pushContent.byteLength, sha256: pushSha },
+  });
+
+  // `apps_install` streams APK + fast-fails when phone rejects install.
+  const installTool = await f.call("apps_install", {
+    deviceId: f.id,
+    apk: apkInputPath,
+  });
+  expect(installTool.isError).toBe(false);
+  expect(JSON.parse(installTool.text)).toMatchObject({
+    status: "succeeded",
+    bytes: apkContent.byteLength,
+    result: { installed: true, packageName: "com.example.mcpapp" },
+  });
+
+  const failedInstall = await f.call("apps_install", {
+    deviceId: f.id,
+    apk: apkInputPath,
+    grantRuntimePermissions: true,
+  });
+  stopPhone = true;
+  await phoneSim;
+
+  expect(failedInstall.isError).toBe(true);
+  expect(failedInstall.text).toContain("Refusing to install over SIMP package");
 });

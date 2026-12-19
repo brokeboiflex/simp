@@ -13,6 +13,7 @@ import android.telephony.*
 import com.google.gson.*
 import com.anytech.simp.core.GatewayRuntime
 import com.anytech.simp.privileged.BrokerConnection
+import com.anytech.simp.privileged.PrivilegedRuntime
 import com.anytech.simp.providers.voice.vendor.sip.*
 import java.net.DatagramSocket
 import java.util.UUID
@@ -43,8 +44,19 @@ class VoiceEngine private constructor(private val context: Context) {
     private val shizukuGuide = ShizukuGuide(context)
     private var preflight = JsonObject()
     private val bindReceived = Shizuku.OnBinderReceivedListener { main.post { refresh() } }
-    private val bindDied = Shizuku.OnBinderDeadListener { main.post { broker.close(); preflight = JsonObject(); end("Shizuku stopped"); refresh() } }
+    private val bindDied = Shizuku.OnBinderDeadListener { main.post {
+        if (!VoiceSetup.builtinBrokerRunning(context)) {
+            broker.close(); preflight = JsonObject(); end("Privileged audio broker stopped")
+        }
+        refresh()
+    } }
     private val permission = Shizuku.OnRequestPermissionResultListener { _, _ -> main.post { refresh() } }
+    private val privilegedChanged = Runnable { main.post {
+        if (!VoiceSetup.privilegedReady(context)) {
+            broker.close(); preflight = JsonObject(); end("Privileged audio broker stopped")
+        }
+        refresh()
+    } }
     private var service: GatewayInCallService? = null
     @Volatile private var session: Session? = null
     private var mediaStarting = false
@@ -69,6 +81,8 @@ class VoiceEngine private constructor(private val context: Context) {
         this.host = host
         if (!running) {
             running = true
+            PrivilegedRuntime.get(context).addListener(privilegedChanged)
+            PrivilegedRuntime.get(context).ensureStartedAsync()
             Shizuku.addBinderReceivedListenerSticky(bindReceived); Shizuku.addBinderDeadListener(bindDied)
             Shizuku.addRequestPermissionResultListener(permission); main.post(healthLoop)
             if (!networkCallbackRegistered) {
@@ -103,20 +117,39 @@ class VoiceEngine private constructor(private val context: Context) {
         if (context.checkSelfPermission(Manifest.permission.CALL_PHONE) != PackageManager.PERMISSION_GRANTED || context.checkSelfPermission(Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
             status = "Grant phone permissions"; return false
         }
-        if (!Shizuku.pingBinder()) {
-            shizukuIssue = if (ShizukuGuide.installed(context)) ShizukuGuide.Issue.STOPPED else ShizukuGuide.Issue.MISSING
-            status = "Install and start Shizuku (restart after each reboot)"; return false
+        if (!VoiceSetup.builtinBrokerRunning(context)) {
+            val runtime = PrivilegedRuntime.get(context)
+            runtime.ensureStartedAsync()
+            if (VoiceSetup.shizukuRunning()) {
+                val ver = try { Shizuku.getVersion() } catch (_: Throwable) { 0 }
+                if (ver < 13) {
+                    shizukuIssue = ShizukuGuide.Issue.OUTDATED
+                    status = "Set up SIMP privileged access (or update Shizuku to 13+)"
+                    return false
+                }
+                if (!VoiceSetup.shizukuAllowed()) {
+                    shizukuIssue = ShizukuGuide.Issue.UNAUTHORIZED
+                    status = "Set up SIMP privileged access or allow SIMP in Shizuku"
+                    return false
+                }
+            } else {
+                shizukuIssue = if (runtime.isPaired()) ShizukuGuide.Issue.STOPPED else ShizukuGuide.Issue.MISSING
+                status = if (runtime.isPaired()) {
+                    "Start SIMP privileged access (or connect to Wi-Fi for auto-start)"
+                } else {
+                    "Set up privileged access in SIMP (one-time Wireless debugging pairing)"
+                }
+                return false
+            }
         }
-        if (Shizuku.getVersion() < 13) { shizukuIssue = ShizukuGuide.Issue.OUTDATED; status = "Update Shizuku to version 13 or newer"; return false }
-        if (Shizuku.checkSelfPermission() != PackageManager.PERMISSION_GRANTED) { shizukuIssue = ShizukuGuide.Issue.UNAUTHORIZED; status = "Allow SIMP in Shizuku"; return false }
         broker.bind()
         if (broker.get() == null) { if (broker.failed()) shizukuIssue = ShizukuGuide.Issue.BROKER; status = broker.status; return false }
         try { preflight = JsonParser.parseString(broker.get()!!.preflight()).asJsonObject }
-        catch (_: Exception) { shizukuIssue = ShizukuGuide.Issue.BROKER; status = "Shizuku audio broker unavailable"; return false }
+        catch (_: Exception) { shizukuIssue = ShizukuGuide.Issue.BROKER; status = "Privileged audio broker unavailable"; return false }
         if (!preflight.get("supported").asBoolean) { status = "Vendor audio policy has no usable telephony RX/TX pair"; return false }
         status = "Audio preflight passed; real-call verification required"
         return true
-        } catch (_: Exception) { status = "Voice prerequisites unavailable; check Shizuku and phone permissions"; return false }
+        } catch (_: Exception) { status = "Voice prerequisites unavailable; check privileged access and phone permissions"; return false }
     }
     private fun refresh() {
         if (!running) return
@@ -129,7 +162,9 @@ class VoiceEngine private constructor(private val context: Context) {
     fun health(): JsonObject = onMain {
         JsonObject().apply {
             addProperty("enabled", enabled()); addProperty("status", status)
-            addProperty("shizuku", Shizuku.pingBinder()); addProperty("dialer", telecom.defaultDialerPackage == context.packageName)
+            addProperty("shizuku", VoiceSetup.builtinBrokerRunning(context) || VoiceSetup.shizukuRunning())
+            addProperty("privilegedReady", VoiceSetup.privilegedReady(context))
+            addProperty("dialer", telecom.defaultDialerPackage == context.packageName)
             addProperty("sipRegistered", sip?.registered == true); add("audio", preflight.deepCopy())
             session?.let { addProperty("callId", it.id); addProperty("callState", it.state) }
         }
@@ -278,7 +313,7 @@ class VoiceEngine private constructor(private val context: Context) {
         } else startMedia(current)
     }
     private fun createMedia(current: Session): CallMedia {
-        val audio = broker.get() ?: error("Shizuku stopped")
+        val audio = broker.get() ?: error("Privileged audio broker stopped")
         // Save Telecom mute before early preparation changes the physical mic.
         current.previousMuted = service?.callAudioState?.isMuted
         return CallMedia(audio) { reason -> main.post { if (session === current) end(reason) } }
@@ -384,6 +419,7 @@ class VoiceEngine private constructor(private val context: Context) {
             try { context.getSystemService(ConnectivityManager::class.java)?.unregisterNetworkCallback(networkReturned) } catch (_: Exception) {}
             networkCallbackRegistered = false
         }
+        PrivilegedRuntime.get(context).removeListener(privilegedChanged)
         Shizuku.removeBinderReceivedListener(bindReceived); Shizuku.removeBinderDeadListener(bindDied); Shizuku.removeRequestPermissionResultListener(permission)
     }
 }

@@ -1,12 +1,18 @@
 # Use Android phones for SMS and VoIP
 
-The implementation covers roadmap Phases 0–2: SMS/MMS, SIP and raw SIM voice,
+The implementation covers roadmap Phases 0–5 (plus bundled on-device
+Wireless-ADB `uid 2000` privileged setup): SMS/MMS, SIP and raw SIM voice,
 `notifications` mirroring and actions, `signals` status and call/SMS log sync,
-device-event webhooks, and `adb reboot` survival. All of these passed live
-acceptance on one single-SIM Android 14 phone (HyperOS); dual-active-SIM
-hardware and other Android/OEM images remain unverified. Compilation,
-preflight, and simulated protocol tests are not carrier or hardware
-certification. The current evidence is in [validation.md](validation.md).
+`ui` accessibility automation (with privileged screen wake and stealth toggle),
+`screen` live `scrcpy-server-v3.3.3` video streaming and input control, `data`
+contacts/clipboard/files/apps management over paired HTTP streams, device-event
+webhooks, and `adb reboot` survival. Phases 0–2 completed full live acceptance
+on one single-SIM Android 14 phone (HyperOS), and Phases 3–5 plus the `uid 2000`
+`scrcpy-server` capture/input spike and 7-capability WebSocket/UI surfaces are
+verified on that handset; dual-active-SIM hardware and other Android/OEM images
+remain unverified. Compilation, preflight, and simulated protocol tests are not
+carrier or hardware certification. The current evidence is in
+[validation.md](validation.md).
 
 ## Device requirements
 
@@ -17,6 +23,8 @@ certification. The current evidence is in [validation.md](validation.md).
 | Notifications | Android 7+ (API 24), local Notification mirroring toggle, Android Notification Access granted in system settings, server `notifications` grant | Local toggle off, Notification Access revoked, missing `notifications` grant, `allowPackages`/`denyPackages` filtering, Android 14+ BAL on Activity-launching actions |
 | Signals & logs | Android 7+ (API 24), local Signals & logs toggle, server `signals` grant, plus `READ_PHONE_STATE`/`READ_PHONE_NUMBERS` (SIM/radio), `READ_CALL_LOG` (call log), `READ_SMS` (SMS log) as needed | Local toggle off, missing `signals` grant, denied log/phone permissions (missing log permissions fail only the corresponding log query) |
 | UI automation | Android 7+ (API 24; Android 11+ / API 30 for `ui.screenshot`), local UI automation toggle, Android Accessibility Access granted in system settings (on Android 13+ sideloaded APKs, allow restricted settings in App info first), server `ui` grant | Local toggle off, Accessibility Access revoked, missing `ui` grant, `FLAG_SECURE` windows on screenshots, or SIMP's own UI in the foreground |
+| Live screen streaming | Android 7+ (API 24; Android 11+ / API 30 for built-in Wireless-ADB privileged broker), local screen streaming toggle, active `uid 2000` privileged broker (or authorized external Shizuku v13+ fallback), server `screen` grant | Local toggle off, privileged broker unavailable, missing `screen` grant, `FLAG_SECURE` surfaces, or unsupported HEVC (`h265`) encoder |
+| Data & app management | Android 7+ (API 24; Android 11+ / API 30 for `MANAGE_EXTERNAL_STORAGE` and built-in Wireless-ADB broker), local Data & app access toggle, server `data` grant, plus `READ_CONTACTS`/`WRITE_CONTACTS` (contacts), storage access or `uid 2000` broker (files), and `uid 2000` broker (background clipboard and silent APK install/uninstall) | Local toggle off, missing `data` grant, denied Contacts/storage permissions, missing `uid 2000` broker for privileged operations, or self-protection guards (SIMP private dirs, protected roots, and SIMP's own package) |
 | SIP or raw SIM audio | Android 11+ (API 30), all local voice consent steps below, usable telephony RX/TX or Android 13+ call-redirection implementation | Some vendor audio HALs expose routes but return silence or reject injection |
 | Shizuku privilege | Shizuku v13+ with working UserService startup, running as shell or root, SIMP explicitly authorized | Debugging disabled, Shizuku killed, incompatible vendor framework, or phone reboot; see [Reboot & unattended operation](#reboot--unattended-operation) |
 | Always-on operation | Gateway and background service enabled, network access to backend/PBX, vendor battery optimization exemption, continuous power | Force stop prevents broadcasts and wake delivery; PIN/BFU lock or Doze/OEM restrictions can block boot or sockets |
@@ -98,7 +106,7 @@ set `JAVA_HOME=/opt/homebrew/opt/openjdk@17` for Gradle; `firebase-tools`'
 Firestore emulator separately requires JDK 21+.
 
 ```sh
-tools/make-apk.sh --brand simp --features sms,voice,notifications,signals,ui
+tools/make-apk.sh --brand simp --features sms,voice,notifications,signals,ui,screen,data
 adb install android/app/build/outputs/apk/dev/debug/app-dev-debug.apk
 ```
 
@@ -317,9 +325,9 @@ simp webhooks create \
 ### Quirks & operational notes
 
 - **Shared 500-event ring buffer**: `GET /devices/{id}/events` retains at most
-  the latest 500 events per device across all five event types (`voice.call`,
+  the latest 500 events per device across all six event types (`voice.call`,
   `voice.health`, `notifications.posted`, `notifications.removed`,
-  `signals.status`), and adapters may compact older history sooner to stay
+  `signals.status`, `screen.session`), and adapters may compact older history sooner to stay
   within `device_state` headroom (such as Firestore's 1 MiB document limit). On
   noisy phones, subscribe via `POST /webhooks` — webhook fan-out enqueues on
   ingest before ring eviction — and restrict mirrored apps with

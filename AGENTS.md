@@ -1,14 +1,17 @@
 # Agent operating guide
 
-SIMP implements roadmap Phases 0–2, live-accepted on one single-SIM Android 14
-phone (SDK `0.3.0`, CLI/MCP `0.2.0`, Android `1.2.0` / `versionCode 3`, including
-Phase 2 `notifications.action`, device-event webhooks, live FCM wake on
-socketless pull, and `adb reboot` survival; dual-active-SIM and other
-Android/OEM images remain unverified). See `docs/phone-gateway.md` for setup and
-`docs/validation.md` for the tested boundary.
+SIMP implements roadmap Phases 0–5 plus a bundled Wireless-ADB `uid 2000`
+privileged broker (`:privileged`). Phases 0–2 passed full live acceptance on one
+single-SIM Android 14 phone (SDK `0.3.0`, CLI/MCP `0.2.0`, Android `1.2.0` /
+`versionCode 3`, including Phase 2 `notifications.action`, device-event
+webhooks, live FCM wake on socketless pull, and `adb reboot` survival), and
+Phases 3 (`ui`), 4 (`screen`), and 5 (`data`) are implemented end-to-end across
+`spec/`, `sdk/js/`, `cli/`, `simp-mcp/`, and `android/` (dual-active-SIM and
+other Android/OEM images remain unverified). See `docs/phone-gateway.md` for
+setup and `docs/validation.md` for the tested boundary.
 
 **Scope:** this repo builds branded, feature-selected phone apps
-(`tools/make-apk.sh --brand <b> --features sms,voice,notifications,signals [--release]`),
+(`tools/make-apk.sh --brand <b> --features sms,voice,notifications,signals,ui,screen,data [--release]`),
 the protocol in `spec/`, and SDKs. It is not a hosted service. `server/` and
 `simp-mcp/` are reference hosts for testing and embedding; deploying or operating
 a backend is the integrator's job and never a roadmap step here. Next work is
@@ -18,8 +21,9 @@ Key folders:
 
 - `android/` — the phone app (Java/Kotlin, Android). The only phone
   implementation. Modules: `app`, `core`, `providers/sms`, `providers/voice`,
-  `providers/notifications`, `providers/signals`, and the Shizuku `privileged`
-  broker.
+  `providers/notifications`, `providers/signals`, `providers/ui`,
+  `providers/screen`, `providers/data`, and the `privileged` `uid 2000` broker
+  (bundled Wireless-ADB pairing/auto-start with external Shizuku fallback).
 - `sdk/<language>/` — backend SDKs. Today: `sdk/js/`. Adding
   `sdk/python/`, `sdk/go/`, … is expected.
 - `simp-mcp/` — a standalone, Firebase-backed Sender backend packaged
@@ -242,12 +246,14 @@ Relevant files:
   JDKs, set `JAVA_HOME=/opt/homebrew/opt/openjdk@17` for Gradle;
   `firebase-tools`' Firestore emulator requires JDK 21+). `tools/make-apk.sh`
   validates a brand and Firebase package IDs; `-PsimpFeatures` (any non-empty,
-  duplicate-free subset of `sms,voice,notifications,signals`; default all four)
-  controls compiled Gradle providers and manifest permissions.
+  duplicate-free subset of `sms,voice,notifications,signals,ui,screen,data`;
+  default all seven) controls compiled Gradle providers and manifest permissions.
 - Android checks: `./gradlew :app:assembleDevDebug :app:testDevDebugUnitTest
-  :core:testDebugUnitTest :providers:sms:testDebugUnitTest
-  :providers:voice:testDebugUnitTest :providers:notifications:testDebugUnitTest
-  :providers:signals:testDebugUnitTest`.
+  :core:testDebugUnitTest :privileged:testDebugUnitTest
+  :providers:sms:testDebugUnitTest :providers:voice:testDebugUnitTest
+  :providers:notifications:testDebugUnitTest :providers:signals:testDebugUnitTest
+  :providers:ui:testDebugUnitTest :providers:screen:testDebugUnitTest
+  :providers:data:testDebugUnitTest`.
   Root checks: `bun run typecheck`, `bun test`.
 - Real SMS/call/Phase 2 handset acceptance is separate from unit tests, manifest
   checks and APK compilation. Never label a phone supported solely from a static

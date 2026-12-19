@@ -26,42 +26,15 @@ public final class AudioBroker extends IAudioBroker.Stub {
     private volatile long generation;
     private Thread capture, playback;
     public AudioBroker(Context context) throws Exception {
-        ownerUid = context.getApplicationInfo().uid;
-        if (Looper.getMainLooper() == null) Looper.prepareMainLooper();
-        Class<?> activityThread = Class.forName("android.app.ActivityThread");
-        Object thread = activityThread.getMethod("currentActivityThread").invoke(null);
-        if (thread == null) thread = activityThread.getMethod("systemMain").invoke(null);
-        Context system = (Context) activityThread.getMethod("getSystemContext").invoke(thread);
-        Context packageContext = system.createPackageContext("com.android.shell", Context.CONTEXT_IGNORE_SECURITY);
-        // createPackageContext inherits the caller's operation package ("android"
-        // for the system context), even when getPackageName() says shell. Create
-        // an independent app context so Android resolves both attribution fields.
-        Class<?> contextImpl = Class.forName("android.app.ContextImpl");
-        java.lang.reflect.Field packageInfo = contextImpl.getDeclaredField("mPackageInfo");
-        packageInfo.setAccessible(true);
-        Method createAppContext = contextImpl.getDeclaredMethod("createAppContext", activityThread, Class.forName("android.app.LoadedApk"));
-        createAppContext.setAccessible(true);
-        shell = (Context) createAppContext.invoke(null, thread, packageInfo.get(packageContext));
-        // Shizuku creates our Application under UID 2000. AudioRecord on older
-        // Android versions reads ActivityThread.currentOpPackageName(), so its
-        // attribution must match shell rather than the unprivileged app package.
-        android.app.Application attribution = new android.app.Application();
-        Method attach = android.app.Application.class.getDeclaredMethod("attach", Context.class);
-        attach.setAccessible(true); attach.invoke(attribution, shell);
-        java.lang.reflect.Field initial = activityThread.getDeclaredField("mInitialApplication");
-        initial.setAccessible(true); initial.set(thread, attribution);
-        if (!"com.android.shell".equals(activityThread.getMethod("currentOpPackageName").invoke(null)))
-            throw new IllegalStateException("Audio operation package does not match shell");
-        if (Build.VERSION.SDK_INT >= 31) {
-            Class<?> sourceClass = Class.forName("android.content.AttributionSource");
-            Object source = sourceClass.getMethod("myAttributionSource").invoke(null);
-            if (!"com.android.shell".equals(sourceClass.getMethod("getPackageName").invoke(source))
-                || ((Integer) sourceClass.getMethod("getUid").invoke(source)) != Process.myUid())
-                throw new IllegalStateException("Audio attribution does not match the broker process");
-        }
-        Log.i("SIMP-AudioBroker", "Audio attribution verified for com.android.shell, uid " + Process.myUid());
-        audio = (AudioManager) shell.getSystemService(Context.AUDIO_SERVICE);
+        this(context.getApplicationInfo().uid, ShellAttribution.ensureShellContext(), true);
     }
+    AudioBroker(int ownerUid, Context shellContext, boolean standaloneExitOnDestroy) {
+        this.ownerUid = ownerUid;
+        this.shell = shellContext;
+        this.standaloneExitOnDestroy = standaloneExitOnDestroy;
+        this.audio = (AudioManager) shell.getSystemService(Context.AUDIO_SERVICE);
+    }
+    private final boolean standaloneExitOnDestroy;
     private void checkCaller() {
         if (Binder.getCallingUid() != ownerUid) throw new SecurityException("Broker is private to its owning app");
     }
@@ -91,7 +64,7 @@ public final class AudioBroker extends IAudioBroker.Stub {
             try {
                 AudioDeviceInfo route = track.getRoutedDevice();
                 Log.i("SIMP-AudioBroker", "Playback diagnostics: underruns=" + track.getUnderrunCount()
-                    + ", playedFrames=" + Integer.toUnsignedLong(track.getPlaybackHeadPosition())
+                    + ", playedFrames=" + (track.getPlaybackHeadPosition() & 0xffffffffL)
                     + ", bufferFrames=" + track.getBufferSizeInFrames()
                     + ", rate=" + track.getSampleRate() + ", route=" + (route == null ? "none" : route.getType()));
                 track.stop();
@@ -105,6 +78,7 @@ public final class AudioBroker extends IAudioBroker.Stub {
         record = (AudioRecord) AudioManager.class.getMethod("getCallDownlinkExtractionAudioRecord", AudioFormat.class).invoke(audio, input);
         track = (AudioTrack) AudioManager.class.getMethod("getCallUplinkInjectionAudioTrack", AudioFormat.class).invoke(audio, output);
     }
+    @android.annotation.SuppressLint("MissingPermission")
     private void direct(int sampleRate) throws Exception {
         AudioDeviceInfo rx = telephony(true), tx = telephony(false);
         if (rx == null || tx == null) throw new IllegalStateException("Vendor image does not expose TELEPHONY_RX and TELEPHONY_TX");
@@ -212,6 +186,7 @@ public final class AudioBroker extends IAudioBroker.Stub {
     @Override public void destroy() {
         int caller = Binder.getCallingUid();
         if (caller != ownerUid && caller != 0 && caller != 2000) throw new SecurityException("Not the service owner");
-        Binder.clearCallingIdentity(); closeInternal(); System.exit(0);
+        Binder.clearCallingIdentity(); closeInternal();
+        if (standaloneExitOnDestroy) System.exit(0);
     }
 }

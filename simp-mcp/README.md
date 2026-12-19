@@ -1,6 +1,6 @@
 # simp-mcp
 
-The SIMP SMS, voice, notifications, signals, and UI automation control plane, packaged as a
+The SIMP SMS, voice, notifications, signals, UI automation, live screen, and device data control plane, packaged as a
 [Model Context Protocol][mcp] server. Storage and messaging both live in
 Firebase (Firestore + FCM), so one Firebase project provides backend storage
 and wake notifications. SIP voice also needs a PBX; raw audio uses the
@@ -189,15 +189,20 @@ route table.
 | Tool | Maps to |
 |---|---|
 | `get_health` | `GET /health` |
-| `create_enrollment` | One-use token with `sms`, `voice`, `notifications`, `signals`, `ui` scopes |
+| `create_enrollment` | One-use token with `sms`, `voice`, `notifications`, `signals`, `ui`, `screen`, `data` scopes |
 | `device_capabilities` | Phone capabilities, grants, heartbeat, online state, and provider health |
-| `set_device_scopes` | Grant/revoke `sms`, `voice`, `notifications`, `signals`, `ui` (explicit Android local consent still required) |
+| `set_device_scopes` | Grant/revoke `sms`, `voice`, `notifications`, `signals`, `ui`, `screen`, `data` (explicit Android local consent still required) |
 | `voice_preflight`, `voice_configure`, `voice_dial`, `voice_answer`, `voice_hangup`, `voice_dtmf` | Queue that `voice.*` command (`POST /devices/:id/commands`) |
 | `notifications_list`, `notifications_dismiss`, `notifications_action`, `notifications_configure` | Queue that `notifications.*` command (`POST /devices/:id/commands`) |
 | `signals_status`, `signals_call_log`, `signals_sms_log` | Queue that `signals.*` command (`POST /devices/:id/commands`) |
-| `ui_tree`, `ui_find`, `ui_tap`, `ui_type`, `ui_scroll`, `ui_gesture`, `ui_global`, `ui_wait`, `ui_screenshot` | Queue that `ui.*` command (`POST /devices/:id/commands`, optional `waitMs` single-turn polling; completed `ui.screenshot` returns native MCP `ImageContent`) |
+| `ui_tree`, `ui_find`, `ui_tap`, `ui_type`, `ui_scroll`, `ui_gesture`, `ui_global`, `ui_wait`, `ui_screenshot`, `ui_service` | Queue that `ui.*` command (`POST /devices/:id/commands`, optional `waitMs` single-turn polling; completed `ui.screenshot` returns native MCP `ImageContent`) |
+| `screen_start`, `screen_stop`, `screen_record` | Start/stop or record live H.264/H.265 display streams (`POST /devices/:id/commands` + `/devices/:id/screen/:sessionId`) |
+| `contacts_list`, `contacts_upsert`, `contacts_delete` | Query or mutate device contacts (`POST /devices/:id/commands`, optional `waitMs`) |
+| `clipboard_get`, `clipboard_set` | Read or set primary clipboard text (`POST /devices/:id/commands`, optional `waitMs`) |
+| `files_list`, `files_stat`, `files_mkdir`, `files_delete`, `files_pull`, `files_push` | Inspect/mutate files or stream up to 512 MiB over `/devices/:id/streams/:streamId` with SHA-256 verification |
+| `apps_list`, `apps_launch`, `apps_install`, `apps_uninstall` | List/launch apps or stream-install/uninstall APKs under `uid 2000` (`POST /devices/:id/commands` + `/devices/:id/streams/:streamId`) |
 | `command_result` | Read durable execution result (`status`, `result`, `error`) |
-| `device_events` | Read device events (`voice.*`, `notifications.*`, `signals.status`) after a sequence, with optional `type` filter |
+| `device_events` | Read device events (`voice.*`, `notifications.*`, `signals.status`, `screen.session`) after a sequence, with optional `type` filter |
 | `register_device` | `POST /devices` |
 | `list_devices` | `GET /devices` |
 | `get_device` | `GET /devices/:id` |

@@ -41,7 +41,7 @@ To protect local consent boundaries and credentials:
 
 | Capability | Minimum Android API |
 | --- | --- |
-| `ui.tree`, `ui.find`, `ui.tap`, `ui.type` (without `submit`), `ui.scroll`, `ui.gesture`, `ui.wait`, `ui.global` (`back`, `home`, `recents`, `notifications`, `quick_settings`, `power_dialog`, `toggle_split_screen`) | API 24 (Android 7.0) |
+| `ui.tree`, `ui.find`, `ui.tap`, `ui.type` (without `submit`), `ui.scroll`, `ui.gesture`, `ui.wait`, `ui.service`, `ui.global` (`back`, `home`, `recents`, `notifications`, `quick_settings`, `power_dialog`, `toggle_split_screen`, `wake`) | API 24 (Android 7.0) |
 | `hintText` / `isShowingHintText` disambiguation in `ui.tree` / `ui.find` | API 26 (Android 8.0) — gracefully omitted on API 24–25 |
 | `ui.global` action `lock_screen` | API 28 (Android 9.0) |
 | `ui.screenshot` (`AccessibilityService.takeScreenshot`), `ui.type` with `submit: true` (`ACTION_IME_ENTER`) | API 30 (Android 11.0) |
@@ -60,10 +60,12 @@ treat sockets older than `75000` ms without a heartbeat as stale. Accordingly:
   asynchronously and execute **serially (FIFO)** on a dedicated UI provider
   executor (preventing concurrent gesture/snapshot races) and report results
   via an async completion callback hook.
-- In-flight `ui.wait`, `ui.scroll`, `ui.gesture`, and `ui.screenshot`
+- In-flight `ui.wait`, `ui.scroll`, `ui.gesture`, `ui.screenshot`, `ui.service`,
+  and `ui.global` (`wake`)
   operations MUST cooperatively abort immediately on `grantsChanged(false)`
   (`ui` scope revocation), local UI automation disablement, Accessibility
-  service disconnect, or `stop()`, completing with `status: "failed"` and a
+  service disconnect (for commands requiring an active `AccessibilityService`),
+  or `stop()`, completing with `status: "failed"` and a
   descriptive `error` (`indeterminate` is reserved for crash recovery per
   `spec/core/transport.md`).
 - No `ui.*` command accepts `null` for any optional parameter; explicit `null`
@@ -72,9 +74,15 @@ treat sockets older than `75000` ms without a heartbeat as stale. Accordingly:
 ## Commands
 
 All `ui.*` commands require BOTH the server `ui` grant AND local UI automation
-enabled on the phone AND Android Accessibility Access granted with the service
-connected. Minimum TTL is `1000` ms; default TTL is `120000` ms; maximum TTL is
-`300000` ms. All parameters are strict (unknown fields are rejected with `400`).
+enabled on the phone. Hierarchy/input commands (`ui.tree`, `ui.find`, `ui.tap`,
+`ui.type`, `ui.scroll`, `ui.gesture`, `ui.wait`, `ui.screenshot`, and
+`ui.global` actions other than `"wake"`) additionally require Android
+Accessibility Access granted with the service connected. `ui.global` with
+`action: "wake"` and `ui.service` can execute even while
+`SimpAccessibilityService` is unbound (provided local UI automation consent is
+enabled on the phone). Minimum TTL is `1000` ms; default TTL is `120000` ms;
+maximum TTL is `300000` ms. All parameters are strict (unknown fields are
+rejected with `400`).
 
 | type | params |
 | --- | --- |
@@ -87,6 +95,7 @@ connected. Minimum TTL is `1000` ms; default TTL is `120000` ms; maximum TTL is
 | `ui.global` | `{ action }` |
 | `ui.wait` | `{ state?, ...selector (when state != "idle"), timeoutMs?, pollIntervalMs?, quietPeriodMs? }` |
 | `ui.screenshot` | `{ format?, maxDimension?, quality?, maxBytes? }` |
+| `ui.service` | `{ enabled }` |
 
 ### Shared addressing and selector rules
 
@@ -317,12 +326,28 @@ display bounds, or Android cancels the gesture. Returns
 
 ### `ui.global`
 
-Invokes `AccessibilityService.performGlobalAction`.
+Invokes `AccessibilityService.performGlobalAction`, or wakes the display when
+`action` is `"wake"`.
 
-- `action`: required enum `"back" | "home" | "recents" | "notifications" | "quick_settings" | "power_dialog" | "lock_screen" | "dismiss_notification_shade" | "toggle_split_screen"`.
+- `action`: required enum `"back" | "home" | "recents" | "notifications" | "quick_settings" | "power_dialog" | "lock_screen" | "dismiss_notification_shade" | "toggle_split_screen" | "wake"`.
 
 `lock_screen` requires API 28+; `dismiss_notification_shade` requires API 31+.
-Returns `{ performed: true, action }`.
+For `AccessibilityService` actions, returns `{ performed: true, action }`.
+
+When `action` is `"wake"`:
+
+- Requires BOTH the server `ui` grant AND local UI automation consent enabled on
+  the phone (`Allow UI automation` in `UiSettingsActivity`), and works even when
+  `SimpAccessibilityService` is unbound.
+- If the display is already interactive (`PowerManager.isInteractive`), succeeds
+  immediately with `{ performed: true, action: "wake", awake: true }` without
+  needing `uid 2000` or an active `SimpAccessibilityService`.
+- If the display is asleep, wakes the screen via SIMP's `uid 2000`
+  `PrivilegedBroker` (`IPowerManager.wakeUp` / `KEYCODE_WAKEUP`), polls
+  `PowerManager.isInteractive` for up to `1500` ms, and returns
+  `{ performed: true, action: "wake", awake: true }` (failing cleanly if the
+  display is asleep and the privileged broker is unavailable or cannot wake the
+  display).
 
 ### `ui.wait`
 
@@ -367,9 +392,38 @@ Fails cleanly on Android < 11 (API < 30), when `FLAG_SECURE` prevents capture,
 when SIMP's own package is foregrounded, or when the system rate-limits
 `takeScreenshot`.
 
+### `ui.service`
+
+Dynamically toggles `SimpAccessibilityService` in
+`Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES` off (`enabled: false`, stealth
+mode for anti-accessibility apps while driving via `uid 2000` or pausing active
+accessibility binding) and back on (`enabled: true`).
+
+- `enabled`: required boolean (`additionalProperties: false`, explicit `null` or
+  non-boolean rejected with `400`).
+
+Security and execution invariants:
+
+- **Fails closed** unless BOTH the server `ui` grant is active AND local UI
+  automation consent (`Allow UI automation` switch in `UiSettingsActivity`) was
+  already explicitly enabled on the phone, AND SIMP holds either
+  `android.permission.WRITE_SECURE_SETTINGS` or a connected `uid 2000`
+  `PrivilegedBroker`.
+- Works even when `SimpAccessibilityService` is currently unbound (`null`), so
+  `ui.service { enabled: true }` cleanly recovers from `ui.service { enabled: false }`.
+- Preserves all other colon-separated accessibility services in
+  `Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES` (never clobbering third-party
+  services). When `enabled` is `false`, cached snapshot node references are
+  invalidated immediately, SIMP's `SimpAccessibilityService` entries are
+  removed, and `Settings.Secure.ACCESSIBILITY_ENABLED` is set to `0` only if no
+  other enabled accessibility services remain. When `enabled` is `true`, SIMP's
+  component is added (deduplicated) and `ACCESSIBILITY_ENABLED` is set to `1`.
+- Waits up to `5000` ms for `SimpAccessibilityService` bind/unbind state to
+  match `enabled`, and returns `{ enabled: boolean, serviceConnected: boolean }`.
+
 In `simp` CLI and `simp-mcp`:
 
-- All 9 `ui` commands accept optional `--wait-ms` (integer `100..30000`, client-
+- All 10 `ui` commands accept optional `--wait-ms` (integer `100..30000`, client-
   side only, never sent to the gateway or phone). When omitted (and `--out` is
   omitted on `ui screenshot`), commands return `{ commandId, status }`
   immediately like other queued commands. When `--wait-ms` is supplied, the
@@ -398,12 +452,18 @@ Readiness is reported in `hello` and `heartbeat` frames under `health.ui`:
   "accessibilityGranted": true,
   "serviceConnected": true,
   "screenshotSupported": true,
+  "privilegedReady": true,
+  "writeSecureSettings": true,
   "apiLevel": 34,
   "status": "ready",
   "activePackage": "com.example.app"
 }
 ```
 
+- `privilegedReady`: `true` when SIMP's `uid 2000` privileged broker (or
+  authorized external Shizuku fallback) is connected.
+- `writeSecureSettings`: `true` when SIMP holds
+  `android.permission.WRITE_SECURE_SETTINGS`.
 - `status`: `"disabled" | "access_denied" | "disconnected" | "ready"`.
 - `activePackage`: optional string (`<= 256` chars) or `null` when unavailable.
   Window titles and visible text are never placed in `health.ui`.

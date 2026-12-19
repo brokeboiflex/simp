@@ -66,6 +66,8 @@ public final class GatewayRuntime {
             case "notifications": return "com.anytech.simp.providers.notifications.NotificationsProvider";
             case "signals": return "com.anytech.simp.providers.signals.SignalsProvider";
             case "ui": return "com.anytech.simp.providers.ui.UiProvider";
+            case "screen": return "com.anytech.simp.providers.screen.ScreenProvider";
+            case "data": return "com.anytech.simp.providers.data.DataProvider";
             default: throw new IllegalStateException("Unknown provider " + feature);
         }
     }

@@ -3,7 +3,8 @@
 One cellular call per phone, using the chosen SIM's phone account. SIP bridges
 SIM calls to a PBX; raw audio is the second media mode of the same call engine.
 No call recording is enabled. Voice requires explicit local enablement, Android
-11+, the default dialer role, Shizuku v13+ running and authorized, and a vendor
+11+, the default dialer role, SIMP's `uid 2000` privileged broker active (or
+external Shizuku v13+ running and authorized), and a vendor
 audio policy with usable TELEPHONY_RX and TELEPHONY_TX routes. Android 13+ call
 redirection is tried first; direct VOICE_DOWNLINK/TELEPHONY_TX routing supports
 older and incompatible redirection implementations. While the audio broker runs,
@@ -43,7 +44,12 @@ An incoming cellular call still waits for the PBX to answer before answering
 the SIM; its audio devices can only be prepared once the SIM is active.
 
 `voice.call` events carry `{callId,state,direction,number?,mode}`. States:
-`ringing`, `dialing`, `active`, `ended`, `failed`. Readiness is included in hello/heartbeat `health.voice`; `voice.health` is also
+`ringing`, `dialing`, `active`, `ended`, `failed`. Readiness is included in
+hello/heartbeat `health.voice` (`enabled`, `status`, `shizuku`, additive
+`privilegedReady` — `true` when SIMP's `uid 2000` privileged broker is
+connected or external Shizuku v13+ is running and authorized — `dialer`,
+`sipRegistered`, `audio`, and active `callId`/`callState` when in a call);
+`voice.health` is also
 an accepted event shape for providers that emit readiness changes. Newly stored
 `voice.call` and `voice.health` events also fan out to active webhook
 subscriptions matching those event names (see [`webhooks.md`](../../webhooks.md)).

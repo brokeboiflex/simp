@@ -154,6 +154,10 @@ internal data class ScreenshotParams(
     val maxBytes: Int,
 )
 
+internal data class ServiceParams(
+    val enabled: Boolean,
+)
+
 /** Strict parameter validation mirroring spec/modules/ui/README.md. */
 internal object UiValidation {
     private val PACKAGE_REGEX = Regex("^[a-zA-Z0-9._-]{1,256}$")
@@ -179,6 +183,7 @@ internal object UiValidation {
         "toggle_split_screen" to (UiActions.GLOBAL_ACTION_TOGGLE_SPLIT_SCREEN to 24),
         "lock_screen" to (UiActions.GLOBAL_ACTION_LOCK_SCREEN to 28),
         "dismiss_notification_shade" to (UiActions.GLOBAL_ACTION_DISMISS_NOTIFICATION_SHADE to 31),
+        "wake" to (UiActions.GLOBAL_ACTION_WAKE to 24),
     )
 
     fun parseTree(params: JsonObject): TreeParams {
@@ -425,6 +430,13 @@ internal object UiValidation {
             quality = optionalInt(params, "quality", 10, 95) ?: 70,
             maxBytes = optionalInt(params, "maxBytes", 4096, 90_000) ?: 72_000,
         )
+    }
+
+    fun parseService(params: JsonObject): ServiceParams {
+        rejectUnknownAndNull(params, setOf("enabled"))
+        val enabled = optionalBoolean(params, "enabled")
+            ?: throw IllegalArgumentException("enabled is required")
+        return ServiceParams(enabled)
     }
 
     fun requireInDisplay(x: Int, y: Int, display: DisplayInfo) {

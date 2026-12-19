@@ -25,6 +25,7 @@ export const WebhookEvent = {
   SIGNALS_STATUS: "signals.status",
   VOICE_CALL: "voice.call",
   VOICE_HEALTH: "voice.health",
+  SCREEN_SESSION: "screen.session",
 } as const;
 export type WebhookEventValue =
   (typeof WebhookEvent)[keyof typeof WebhookEvent];

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="simp_screen_title">Screen streaming</string>
+    <string name="simp_screen_switch_label">Allow live screen streaming</string>
+    <string name="simp_screen_switch_caption">Streams display video and optional remote input on demand</string>
+    <string name="simp_screen_step_priv_title">Enable privileged access</string>
+    <string name="simp_screen_step_priv_paired_caption">Start SIMP\'s uid 2000 privileged broker (or reconnect to Wi-Fi for auto-start) so live screen sessions can run without MediaProjection prompts.</string>
+    <string name="simp_screen_step_priv_unpaired_caption">Pair Wireless debugging once in Privileged access (or authorize external Shizuku 13+) so SIMP can launch scrcpy-server on demand.</string>
+    <string name="simp_screen_step_priv_below_r_caption">Start and authorize external Shizuku 13+ over USB ADB so SIMP can launch scrcpy-server on demand.</string>
+    <string name="simp_screen_action_setup_priv">Set up privileged access</string>
+    <string name="simp_screen_action_start_priv">Start privileged access</string>
+    <string name="simp_screen_action_manage_priv">Manage privileged access</string>
+</resources>

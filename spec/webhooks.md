@@ -30,6 +30,7 @@ push delivery independent of the per-device 500-event ring buffer.
 | `signals.status` | A meaningful device signals transition occurs (see [`modules/signals/README.md`](./modules/signals/README.md)). | `{ event, deviceId, eventId, sequence, data, createdAt }` |
 | `voice.call` | A voice call changes state (see [`modules/voice/README.md`](./modules/voice/README.md)). | `{ event, deviceId, eventId, sequence, data, createdAt }` |
 | `voice.health` | Voice readiness changes (see [`modules/voice/README.md`](./modules/voice/README.md)). | `{ event, deviceId, eventId, sequence, data, createdAt }` |
+| `screen.session` | A live screen session becomes `active`, `ended`, or `failed` (see [`modules/screen/README.md`](./modules/screen/README.md)). | `{ event, deviceId, eventId, sequence, data, createdAt }` |
 
 Exact payload shape for device control event webhooks:
 

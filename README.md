@@ -1,14 +1,18 @@
 # SIMP
 
 SIMP (Shizuku-Integrated Mobile Proxy) turns an Android phone into an SMS,
-SIM-to-VoIP, notifications, device-signals, and UI-automation gateway. Phase 0 provides
+SIM-to-VoIP, notifications, device-signals, UI-automation, live-screen, and device-data gateway. Phase 0 provides
 enrollment, signed commands, REST, WebSockets and FCM wake. Phase 1 provides
 Sender SMS, a SIP/TLS + SRTP bridge, and raw call audio over WSS. Phase 2 adds
 `notifications` mirroring, filtering, dismissal and `notifications.action`,
 SIM/device `signals`, call/SMS log sync, and device-event webhooks. Phase 3 adds
 reboot-safe `ui` automation (`AccessibilityService` hierarchy inspection,
 selectors, taps, Unicode text entry, scrolling, multi-stroke gestures, global
-actions, and Android 11+ screenshots). Phases 4 onward are not
+actions, and Android 11+ screenshots). Phase 4 adds `screen` live H.264/H.265
+display streaming and low-latency binary input control via `scrcpy-server-v3.3.3`
+and SIMP's `uid 2000` privileged broker. Phase 5 adds `data` contacts, clipboard,
+filesystem, and installed-app management paired with ephemeral zero-persistence
+binary HTTP streaming (`/devices/{id}/streams/{streamId}`). Phases 6 onward are not
 implemented.
 
 **Start with [phone setup and requirements](docs/phone-gateway.md).** SMS supports
@@ -38,7 +42,9 @@ android/providers/voice/         SIP, call lifecycle and PCM/SRTP media
 android/providers/notifications/ notification mirroring, filtering, dismissal and actions
 android/providers/signals/       battery, network, SIM/radio status and call/SMS log sync
 android/providers/ui/            reboot-safe AccessibilityService UI inspection, actions, gestures and screenshots
-android/privileged/              Shizuku UserService audio broker
+android/providers/screen/        live scrcpy-server-v3.3.3 H.264/H.265 display streaming and binary input relay
+android/providers/data/          contacts, clipboard, files, apps, and zero-persistence HTTP stream transfers
+android/privileged/              Wireless-ADB & Shizuku uid 2000 privileged broker
 android/branding/                APK identity, colors, Firebase config and assets
 server/                          reference REST/WebSocket/FCM control plane (PostgreSQL)
 simp-mcp/                        same control plane with Firestore; its MCP tools wrap the CLI
@@ -84,8 +90,8 @@ Administer either host with the [`simp` CLI](cli/README.md)
 Build a configured Android APK:
 
 ```sh
-tools/make-apk.sh --brand simp --features sms,voice,notifications,signals,ui
-# Any non-empty subset is supported, e.g. --features sms, --features ui, --features notifications, or --release
+tools/make-apk.sh --brand simp --features sms,voice,notifications,signals,ui,screen,data
+# Any non-empty subset is supported, e.g. --features sms, --features ui, --features screen, --features data, or --release
 ```
 
 The wrapper requires your Firebase Android config. Direct Gradle debug builds
@@ -104,8 +110,10 @@ Never put the server secret into the phone.
 Read [spec/README.md](spec/README.md), [transport](spec/core/transport.md),
 [SMS](spec/modules/sms/README.md), [voice](spec/modules/voice/README.md),
 [notifications](spec/modules/notifications/README.md),
-[signals](spec/modules/signals/README.md), and
-[UI automation](spec/modules/ui/README.md).
+[signals](spec/modules/signals/README.md),
+[UI automation](spec/modules/ui/README.md),
+[screen streaming](spec/modules/screen/README.md), and
+[data & app management](spec/modules/data/README.md).
 The SDK core has no database imports. PostgreSQL and Firestore implement the
 same transactional state contract. Existing SMS HTTP routes, status callbacks
 and webhooks remain available; old `smsData` FCM hosts remain supported.
@@ -116,5 +124,15 @@ The SIP/RTP implementation includes MIT-licensed code from
 The UI provider's window-occlusion geometry is adapted from MIT-licensed
 [openclaw-android](https://github.com/8crsk/openclaw-android); provenance and
 license are in the [UI vendor directory](android/providers/ui/src/main/java/com/anytech/simp/providers/ui/vendor/README.md).
+The screen provider bundles the unmodified Apache-2.0
+[`scrcpy-server` v3.3.3](https://github.com/Genymobile/scrcpy/releases/tag/v3.3.3);
+provenance and license are in the [screen vendor directory](android/providers/screen/src/main/java/com/anytech/simp/providers/screen/vendor/README.md).
+The privileged broker and data provider integrate Apache-2.0
+[`topjohnwu/libsu:nio`](https://github.com/topjohnwu/libsu) (`6.0.0`), Apache-2.0
+clipboard wrappers adapted from [`Genymobile/scrcpy`](https://github.com/Genymobile/scrcpy) (`v3.3.3`),
+and MIT streaming `PackageInstaller` helpers adapted from
+[`RikkaApps/Shizuku-API`](https://github.com/RikkaApps/Shizuku-API); provenance and
+licenses are in the [privileged vendor directory](android/privileged/src/main/java/com/anytech/simp/privileged/vendor/README.md)
+and [data vendor directory](android/providers/data/src/main/java/com/anytech/simp/providers/data/vendor/README.md).
 This project originated from [textbee.dev](https://textbee.dev) and was previously
 named Anytech Sender. Sender is now the SMS capability inside SIMP.

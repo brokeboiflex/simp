@@ -83,18 +83,39 @@ public class CommandVerifierTest {
         assertEquals("ui", CommandVerifier.scopeOf("ui.global"));
         assertEquals("ui", CommandVerifier.scopeOf("ui.wait"));
         assertEquals("ui", CommandVerifier.scopeOf("ui.screenshot"));
+        assertEquals("screen", CommandVerifier.scopeOf("screen.start"));
+        assertEquals("screen", CommandVerifier.scopeOf("screen.stop"));
+        assertEquals("data", CommandVerifier.scopeOf("data.contacts.list"));
+        assertEquals("data", CommandVerifier.scopeOf("data.contacts.upsert"));
+        assertEquals("data", CommandVerifier.scopeOf("data.contacts.delete"));
+        assertEquals("data", CommandVerifier.scopeOf("data.clipboard.get"));
+        assertEquals("data", CommandVerifier.scopeOf("data.clipboard.set"));
+        assertEquals("data", CommandVerifier.scopeOf("data.files.list"));
+        assertEquals("data", CommandVerifier.scopeOf("data.files.stat"));
+        assertEquals("data", CommandVerifier.scopeOf("data.files.mkdir"));
+        assertEquals("data", CommandVerifier.scopeOf("data.files.delete"));
+        assertEquals("data", CommandVerifier.scopeOf("data.files.pull"));
+        assertEquals("data", CommandVerifier.scopeOf("data.files.push"));
+        assertEquals("data", CommandVerifier.scopeOf("data.apps.list"));
+        assertEquals("data", CommandVerifier.scopeOf("data.apps.launch"));
+        assertEquals("data", CommandVerifier.scopeOf("data.apps.install"));
+        assertEquals("data", CommandVerifier.scopeOf("data.apps.uninstall"));
         assertNull(CommandVerifier.scopeOf("smsx.send"));
         assertNull(CommandVerifier.scopeOf("notification.list"));
         assertNull(CommandVerifier.scopeOf("notificationsx.list"));
         assertNull(CommandVerifier.scopeOf("signal.status"));
         assertNull(CommandVerifier.scopeOf("signalsx.status"));
         assertNull(CommandVerifier.scopeOf("uix.tree"));
+        assertNull(CommandVerifier.scopeOf("screenx.start"));
+        assertNull(CommandVerifier.scopeOf("datax.files.list"));
         assertNull(CommandVerifier.scopeOf("send"));
         assertNull(CommandVerifier.scopeOf("sms."));
         assertNull(CommandVerifier.scopeOf("voice."));
         assertNull(CommandVerifier.scopeOf("notifications."));
         assertNull(CommandVerifier.scopeOf("signals."));
         assertNull(CommandVerifier.scopeOf("ui."));
+        assertNull(CommandVerifier.scopeOf("screen."));
+        assertNull(CommandVerifier.scopeOf("data."));
         assertNull(CommandVerifier.scopeOf(""));
         assertNull(CommandVerifier.scopeOf(null));
     }
@@ -108,6 +129,10 @@ public class CommandVerifierTest {
         assertEquals("ui.tree", CommandVerifier.verify(ui, DEVICE_ID, API_KEY).get("type").getAsString());
         JsonObject uiShot = signDelivery(commandEnvelope(DEVICE_ID, "ui.screenshot", "ui"), API_KEY);
         assertEquals("ui.screenshot", CommandVerifier.verify(uiShot, DEVICE_ID, API_KEY).get("type").getAsString());
+        JsonObject screenStart = signDelivery(commandEnvelope(DEVICE_ID, "screen.start", "screen"), API_KEY);
+        assertEquals("screen.start", CommandVerifier.verify(screenStart, DEVICE_ID, API_KEY).get("type").getAsString());
+        JsonObject dataPull = signDelivery(commandEnvelope(DEVICE_ID, "data.files.pull", "data"), API_KEY);
+        assertEquals("data.files.pull", CommandVerifier.verify(dataPull, DEVICE_ID, API_KEY).get("type").getAsString());
     }
 
     @Test public void rejectsNullOrEmptyArgumentsWithSecurityException() {

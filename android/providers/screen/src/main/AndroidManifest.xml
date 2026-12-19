@@ -1,0 +1,8 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <activity
+            android:name="com.anytech.simp.providers.screen.ScreenSettingsActivity"
+            android:exported="false"
+            android:label="@string/simp_screen_title" />
+    </application>
+</manifest>

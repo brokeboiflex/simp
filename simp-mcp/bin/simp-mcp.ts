@@ -14,7 +14,7 @@
 
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createClient, type Context } from "@anytech/simp-cli";
-import { MAX_REQUEST_BODY_BYTES } from "@anytech/simp-server";
+import { MAX_STREAM_BYTES } from "@anytech/simp-server";
 import { loadConfig, loadRemoteConfig } from "../src/config";
 import { initFirebase } from "../src/firebase";
 import { buildGateway } from "../src/sender";
@@ -40,7 +40,7 @@ async function main(): Promise<void> {
 
     // Build the gateway from the Firestore-backed stores and serve the phone API.
     const gateway = buildGateway(firebase, config.serverSecret);
-    const http = Bun.serve({ hostname: process.env.HOST ?? "127.0.0.1", port: Number(process.env.PORT ?? 3000), maxRequestBodySize: MAX_REQUEST_BODY_BYTES, fetch: gateway.fetch, websocket: gateway.websocket });
+    const http = Bun.serve({ hostname: process.env.HOST ?? "127.0.0.1", port: Number(process.env.PORT ?? 3000), maxRequestBodySize: MAX_STREAM_BYTES, fetch: gateway.fetch, websocket: gateway.websocket });
 
     // The SDK's delivery loop polls Firestore for due webhook notifications
     // and POSTs them. It runs forever; stop it on shutdown.

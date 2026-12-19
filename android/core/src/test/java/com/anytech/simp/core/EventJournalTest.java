@@ -170,17 +170,19 @@ public class EventJournalTest {
                 EventJournal.overflowEventKeys(all, PREFIX, 2));
     }
 
-    @Test public void eventScopeAcceptsStrictlyTheFiveSpecEventTypes() {
+    @Test public void eventScopeAcceptsStrictlyTheSpecEventTypes() {
         assertEquals("voice", EventJournal.eventScope("voice.call"));
         assertEquals("voice", EventJournal.eventScope("voice.health"));
         assertEquals("notifications", EventJournal.eventScope("notifications.posted"));
         assertEquals("notifications", EventJournal.eventScope("notifications.removed"));
         assertEquals("signals", EventJournal.eventScope("signals.status"));
+        assertEquals("screen", EventJournal.eventScope("screen.session"));
 
         String[] nonEventTypes = {
                 null, "", "sms.send", "mms.send", "voice.dial", "voice.preflight",
                 "notifications.list", "notifications.dismiss", "notifications.configure",
-                "signals.call_log", "signals.sms_log", "signals.battery", "notification.posted"
+                "signals.call_log", "signals.sms_log", "signals.battery", "notification.posted",
+                "screen.start", "screen.stop", "screen.frame"
         };
         for (String type : nonEventTypes) {
             assertNull("Expected null eventScope for " + type, EventJournal.eventScope(type));
@@ -328,12 +330,24 @@ public class EventJournalTest {
         assertTrue(frame.has("order"));
     }
 
+    @Test public void revokingScreenDropsOnlyScreenEvents() {
+        Map<String, Object> all = mixedJournal();
+        all.put(PREFIX + "event:scr1", eventJson("scr1", "screen.session", 8));
+        Set<String> grants = setOf("sms", "voice", "notifications", "signals", "ui");
+        assertEquals(Collections.singletonList(PREFIX + "event:scr1"),
+                EventJournal.revokedEventKeys(all, PREFIX, grants));
+        assertEquals(Collections.singletonList("scr1"),
+                EventJournal.revokedEventIds(all, PREFIX, grants));
+    }
+
     @Test public void providerClassNameResolvesAllProvidersAndRejectsUnknown() {
         assertEquals("com.anytech.simp.providers.sms.SmsProvider", GatewayRuntime.providerClassName("sms"));
         assertEquals("com.anytech.simp.providers.voice.VoiceProvider", GatewayRuntime.providerClassName("voice"));
         assertEquals("com.anytech.simp.providers.notifications.NotificationsProvider", GatewayRuntime.providerClassName("notifications"));
         assertEquals("com.anytech.simp.providers.signals.SignalsProvider", GatewayRuntime.providerClassName("signals"));
         assertEquals("com.anytech.simp.providers.ui.UiProvider", GatewayRuntime.providerClassName("ui"));
+        assertEquals("com.anytech.simp.providers.screen.ScreenProvider", GatewayRuntime.providerClassName("screen"));
+        assertEquals("com.anytech.simp.providers.data.DataProvider", GatewayRuntime.providerClassName("data"));
         IllegalStateException err = assertThrows(IllegalStateException.class, () -> GatewayRuntime.providerClassName("camera"));
         assertEquals("Unknown provider camera", err.getMessage());
     }

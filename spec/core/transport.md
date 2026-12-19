@@ -9,11 +9,12 @@ are relative to the configured API base URL. The reference server also mounts
 
 An envelope has `version: 1`, UUID `id`, `deviceId`, `type`, `scope` (`sms` for
 `sms.*` and `mms.*`, `voice` for `voice.*`, `notifications` for
-`notifications.*`, `signals` for `signals.*`, `ui` for `ui.*`), object `params`,
+`notifications.*`, `signals` for `signals.*`, `ui` for `ui.*`, `screen` for
+`screen.*`, `data` for `data.*`), object `params`,
 `idempotencyKey` (1–128 characters), and integer Unix millisecond `createdAt`
 and `expiresAt`. Commands expire after 120 seconds (`120000` ms) by default
 (minimum `1000` ms / 1 second; maximum `300000` ms for `voice`, `notifications`,
-`signals`, and `ui`; `86400000` ms / 24 hours for `sms` and `mms`). Reusing a key with
+`signals`, `ui`, `screen`, and `data`; `86400000` ms / 24 hours for `sms` and `mms`). Reusing a key with
 different type/params is a 409. Each device executes a command at most once. The
 phone journals an execution claim before performing a side effect; if it crashes
 in that interval, it reports `indeterminate` instead of repeating a call or SMS.
@@ -47,13 +48,13 @@ or carrier delivery. SMS status remains on the existing status endpoint.
 
 `GET /devices/{id}/socket` upgrades to WebSocket using `x-api-key`. Server sends
 pending signed commands on connect and after each heartbeat. Phone sends
-`{kind:"hello",capabilities:["sms","voice","notifications","signals","ui"],health:{...}}`
+`{kind:"hello",capabilities:["sms","voice","notifications","signals","ui","screen","data"],health:{...}}`
 (advertising the device's compiled/available subset of scopes),
 `{kind:"heartbeat",capabilities:[...],health:{...}}` every 25 seconds,
 `{kind:"result",...}` using the REST result fields, and
 `{kind:"event",id,type,data}` for device events (`voice.*` requires the `voice`
-grant, `notifications.*` requires `notifications`, and `signals.*` requires
-`signals`; `ui` is on-demand only and emits no stored device events). Event `id` MUST be a UUID (matched case-insensitively per
+grant, `notifications.*` requires `notifications`, `signals.*` requires
+`signals`, and `screen.*` requires `screen`; `ui` and `data` are on-demand only and emit no stored device events). Event `id` MUST be a UUID (matched case-insensitively per
 `../data-model.md`). The server replies to hello/heartbeat with
 `{kind:"ready",grants,capabilities,health,lastSeenAt}` and results with
 `{kind:"result.ack",commandId}`. The server acknowledges events as
@@ -69,16 +70,16 @@ stored event (preserving its original `sequence` and `createdAt`).
 `POST /devices/{id}/events` (device-key only) rejects disabled devices with
 `403`, accepts `{id, type, data}` with the same UUID `id`, scope grant checks
 (`voice.* -> voice`, `notifications.* -> notifications`,
-`signals.* -> signals`), payload validation, and 8 KiB (`8192`-byte) wire limit
+`signals.* -> signals`, `screen.* -> screen`), payload validation, and 8 KiB (`8192`-byte) wire limit
 as WebSocket event frames, deduplicates by `id`, and returns
 `200 {data: event}`.
 `GET /devices/{id}/events?after=0&type=...` returns retained events with
 `sequence > after` in ascending `sequence` order, each with `sequence`, `id`,
 `type`, `data`, and `createdAt`. `sequence` is a single per-device monotonic
 counter shared across all event types (not per-type). When the optional `type`
-query parameter is supplied, it is an exact match against the five valid event
+query parameter is supplied, it is an exact match against the six valid event
 types (`voice.call`, `voice.health`, `notifications.posted`,
-`notifications.removed`, `signals.status`); any unknown or invalid `type`
+`notifications.removed`, `signals.status`, `screen.session`); any unknown or invalid `type`
 (including empty or wildcard values) MUST return `400 Bad Request`. Filtering by
 `type` preserves each event's original `sequence` (callers advance `after` to
 the highest returned `sequence` and leave it unchanged when empty). Retain the
@@ -102,6 +103,23 @@ connect or execute commands. Reconnect uses exponential delay capped at 30 secon
 FCM carries only `{simpWake:"1"}` for new commands. It contains no executable
 payload or credentials. The phone reconnects/pulls the same queue. Legacy
 `smsData` stays accepted by the SMS provider for existing SDK hosts.
+
+## Ephemeral Paired Binary HTTP Stream Pipe
+
+`GET /devices/{id}/streams/{streamId}` and `PUT /devices/{id}/streams/{streamId}`
+(`streamId` matching `^[A-Za-z0-9_-]{16,64}$`, case-preserved) pair the owning
+device (`x-api-key`) with one authorized consumer (`x-server-secret` or
+`Authorization: Bearer <secret>`) for binary file and APK transfers under the
+`data` grant (`data.files.pull`, `data.files.push`, `data.apps.install`). One
+peer issues `PUT` (`Content-Type: application/octet-stream`) and the opposite
+peer issues `GET`; same-method, same-role, or reused `streamId` attempts return
+`409 Conflict`. The gateway forwards chunks pull-by-pull in memory with
+backpressure (`<= 536870912` bytes / `512 MiB`, `30000` ms rendezvous timeout,
+at most `4` concurrent streams per device, zero database or Firestore writes),
+waits for clean `GET` EOF before returning `200 {data:{streamId,bytes}}` to
+`PUT`, and errors the `GET` stream on any writer disconnect, byte-limit
+violation, grant revocation, device disablement, or gateway shutdown. Full rules
+in [`../modules/data/README.md`](../modules/data/README.md).
 
 ### Hosts without a socket
 
@@ -155,7 +173,7 @@ No database imports belong in SDK core.
 ## Enrollment
 
 `POST /enrollments` (admin) accepts `{scopes:[...]}` (any non-duplicate subset
-of `sms`, `voice`, `notifications`, `signals`, `ui`) and returns a
+of `sms`, `voice`, `notifications`, `signals`, `ui`, `screen`, `data`) and returns a
 one-use opaque token, valid for 15 minutes. A host MAY supply the token: at least
 32 random bytes, or a keyed hash under a secret only it holds of a value unique to
 the enrollment, so it can return the same token to a retried request without storing it. `POST /devices` requires that token

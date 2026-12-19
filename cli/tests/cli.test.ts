@@ -1,7 +1,9 @@
 // Cases follow spec/openapi.yaml and docs/phone-gateway.md; the gateway under
 // test is the reference host on PGlite, reached over real HTTP.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { lstat, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
@@ -43,7 +45,7 @@ async function setup() {
   });
   cleanup.push(async () => {
     gateway.stop();
-    await server.stop(true);
+    void server.stop(true);
     await pg.close();
   });
   const requests: string[] = [];
@@ -1390,6 +1392,21 @@ test("ui scope, all 9 ui commands, screenshot --out/--wait-ms, and strict valida
     "--idempotency-key", "ui-global-1",
   ])).code).toBe(0);
   expect((await f.cli([
+    "ui", "global", phone.id,
+    "--action", "wake",
+    "--idempotency-key", "ui-global-wake",
+  ])).code).toBe(0);
+  expect((await f.cli([
+    "ui", "service", phone.id,
+    "--no-enabled",
+    "--idempotency-key", "ui-service-off",
+  ])).code).toBe(0);
+  expect((await f.cli([
+    "ui", "service", phone.id,
+    "--enabled",
+    "--idempotency-key", "ui-service-on",
+  ])).code).toBe(0);
+  expect((await f.cli([
     "ui", "wait", phone.id,
     "--state", "idle",
     "--timeout-ms", "2000",
@@ -1448,6 +1465,21 @@ test("ui scope, all 9 ui commands, screenshot --out/--wait-ms, and strict valida
     type: "ui.global",
     scope: "ui",
     params: { action: "home" },
+  });
+  expect(byKey["ui-global-wake"]).toMatchObject({
+    type: "ui.global",
+    scope: "ui",
+    params: { action: "wake" },
+  });
+  expect(byKey["ui-service-off"]).toMatchObject({
+    type: "ui.service",
+    scope: "ui",
+    params: { enabled: false },
+  });
+  expect(byKey["ui-service-on"]).toMatchObject({
+    type: "ui.service",
+    scope: "ui",
+    params: { enabled: true },
   });
   expect(byKey["ui-wait-1"]).toMatchObject({
     type: "ui.wait",
@@ -1662,6 +1694,8 @@ test("ui scope, all 9 ui commands, screenshot --out/--wait-ms, and strict valida
   const before = f.requests.length;
   for (const [args, message, stdin] of [
     [["ui", "global", phone.id, "--action", "reboot", "--idempotency-key", "k"], "--action:"],
+    [["ui", "service", phone.id, "--idempotency-key", "k"], "missing --enabled"],
+    [["ui", "service", phone.id, "--enabled", "--no-enabled", "--idempotency-key", "k"], "--enabled given more than once"],
     [["ui", "scroll", phone.id, "--direction", "sideways", "--idempotency-key", "k"], "--direction:"],
     [["ui", "scroll", phone.id, "--direction", "down", "--timeout-ms", "999", "--idempotency-key", "k"], "--timeout-ms:"],
     [["ui", "scroll", phone.id, "--direction", "down", "--wait-ms", "50", "--idempotency-key", "k"], "--wait-ms:"],
@@ -1686,4 +1720,1509 @@ test("ui scope, all 9 ui commands, screenshot --out/--wait-ms, and strict valida
     expect(res.stderr).toContain(message);
   }
   expect(f.requests.length).toBe(before);
+});
+
+test("screen start, stop, events, and record write pure Annex-B H.264 NAL units with non-clobber/non-symlink --out safety", async () => {
+  const f = await setup();
+  const phone = await f.enrollPhone(["sms", "screen"]);
+  expect(
+    (await f.cli(["devices", "capabilities", phone.id])).json().grants,
+  ).toEqual(["sms", "screen"]);
+
+  const pullCommands = async () => {
+    const res = await fetch(new URL(`devices/${phone.id}/commands`, f.server.url), {
+      headers: { "x-api-key": phone.apiKey },
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { data: Array<{ payload: string }> };
+    return body.data.map((d) =>
+      JSON.parse(Buffer.from(d.payload, "base64url").toString("utf8")),
+    );
+  };
+  const complete = async (commandId: string, outcome: Record<string, unknown>) => {
+    const res = await fetch(new URL(`devices/${phone.id}/results`, f.server.url), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": phone.apiKey,
+      },
+      body: JSON.stringify({ commandId, ...outcome }),
+    });
+    expect(res.status).toBe(200);
+  };
+
+  // 1. `screen start` auto-generates a valid sessionId when omitted.
+  const autoStarted = await f.cli(["screen", "start", phone.id]);
+  expect(autoStarted.code).toBe(0);
+  const autoJson = autoStarted.json();
+  expect(autoJson.status).toBe("pending");
+  expect(autoJson.sessionId).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
+  await complete(autoJson.commandId, {
+    status: "succeeded",
+    result: { sessionId: autoJson.sessionId },
+  });
+
+  // 2. `screen start` with explicit options + `--wait-ms` and `screen stop` round-trip cleanly.
+  const explicitStarted = await f.cli([
+    "screen", "start", phone.id,
+    "--session-id", "Sess_Explicit_01",
+    "--codec", "h265",
+    "--max-size", "1280",
+    "--max-fps", "30",
+    "--bit-rate", "4000000",
+    "--no-control",
+    "--no-wake",
+    "--idempotency-key", "scr-start-explicit",
+  ]);
+  expect(explicitStarted.code).toBe(0);
+  expect(explicitStarted.json()).toMatchObject({
+    status: "pending",
+    sessionId: "Sess_Explicit_01",
+  });
+  const pendingStart = (await pullCommands()).find(
+    (c) => c.id === explicitStarted.json().commandId,
+  );
+  expect(pendingStart.params).toEqual({
+    sessionId: "Sess_Explicit_01",
+    codec: "h265",
+    maxSize: 1280,
+    maxFps: 30,
+    bitRate: 4000000,
+    control: false,
+    wake: false,
+  });
+  await complete(explicitStarted.json().commandId, {
+    status: "succeeded",
+    result: { sessionId: "Sess_Explicit_01", codec: "h265" },
+  });
+  const waitedStart = await f.cli([
+    "screen", "start", phone.id,
+    "--session-id", "Sess_Explicit_01",
+    "--codec", "h265",
+    "--max-size", "1280",
+    "--max-fps", "30",
+    "--bit-rate", "4000000",
+    "--no-control",
+    "--no-wake",
+    "--wait-ms", "1000",
+    "--idempotency-key", "scr-start-explicit",
+  ]);
+  expect(waitedStart.code).toBe(0);
+  expect(waitedStart.json()).toMatchObject({
+    commandId: explicitStarted.json().commandId,
+    type: "screen.start",
+    status: "succeeded",
+    sessionId: "Sess_Explicit_01",
+  });
+
+  const stopped = await f.cli([
+    "screen", "stop", phone.id,
+    "--session-id", "Sess_Explicit_01",
+  ]);
+  expect(stopped.code).toBe(0);
+  expect(stopped.json().sessionId).toBe("Sess_Explicit_01");
+  await complete(stopped.json().commandId, {
+    status: "succeeded",
+    result: { sessionId: "Sess_Explicit_01", stopped: true },
+  });
+
+  // 3. `devices events --type screen.session` and `webhooks create --events screen.session` work.
+  const evPost = await fetch(new URL(`devices/${phone.id}/events`, f.server.url), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-api-key": phone.apiKey,
+    },
+    body: JSON.stringify({
+      id: crypto.randomUUID(),
+      type: "screen.session",
+      data: {
+        sessionId: "Sess_Explicit_01",
+        state: "active",
+        codec: "h264",
+        width: 312,
+        height: 720,
+        control: true,
+      },
+    }),
+  });
+  expect(evPost.status).toBe(200);
+  const eventsOut = await f.cli([
+    "devices", "events", phone.id,
+    "--type", "screen.session",
+  ]);
+  expect(eventsOut.code).toBe(0);
+  expect(eventsOut.json()).toHaveLength(1);
+  expect(eventsOut.json()[0].data.sessionId).toBe("Sess_Explicit_01");
+
+  const whOut = await f.cli([
+    "webhooks", "create",
+    "--delivery-url", "https://example.com/screen-hook",
+    "--signing-secret", "1234567890abcdef",
+    "--events", "screen.session",
+  ]);
+  expect(whOut.code).toBe(0);
+
+  // 4. `screen record` streams real scrcpy-server-v3.3.3 packets into pure Annex-B .h264 and always sends screen.stop.
+  const dir = await mkdtemp(join(tmpdir(), "simp-cli-screen-"));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  const sampleStream = new Uint8Array(
+    await readFile(
+      new URL("../../sdk/js/tests/fixtures/scrcpy-v3.3.3-sample.bin", import.meta.url),
+    ),
+  );
+
+  // Background simulated phone loop: detects `screen.start`, opens `/screen/{sessionId}`, streams H.264 chunks.
+  let phoneLoopActive = true;
+  let recordedSessionId: string | undefined;
+  const phoneWorker = (async () => {
+    while (phoneLoopActive) {
+      const cmds = await pullCommands();
+      const startCmd = cmds.find(
+        (c) => c.type === "screen.start" && c.params.sessionId !== "Sess_Explicit_01",
+      );
+      if (startCmd) {
+        recordedSessionId = startCmd.params.sessionId;
+        await complete(startCmd.id, {
+          status: "succeeded",
+          result: { sessionId: recordedSessionId },
+        });
+        const wsUrl = new URL(
+          `devices/${phone.id}/screen/${recordedSessionId}`,
+          f.server.url,
+        )
+          .toString()
+          .replace(/^http/, "ws");
+        const devWs = new WebSocket(wsUrl, {
+          headers: { "x-api-key": phone.apiKey },
+        } as any);
+        await new Promise<void>((resolveOpen, rejectOpen) => {
+          devWs.onopen = () => resolveOpen();
+          devWs.onerror = () => rejectOpen(new Error("devWs failed"));
+        });
+        // Stream real scrcpy-server-v3.3.3 fixture in 2048-byte 0x01 chunks.
+        for (let off = 0; off < sampleStream.byteLength; off += 2048) {
+          const slice = sampleStream.subarray(
+            off,
+            Math.min(sampleStream.byteLength, off + 2048),
+          );
+          const framed = new Uint8Array(1 + slice.byteLength);
+          framed[0] = 0x01;
+          framed.set(slice, 1);
+          devWs.send(framed);
+        }
+        // Keep socket alive until recorder closes after durationMs.
+        await new Promise<void>((resolveClose) => {
+          devWs.onclose = () => resolveClose();
+        });
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 25));
+    }
+  })();
+  cleanup.push(async () => {
+    phoneLoopActive = false;
+    await phoneWorker.catch(() => {});
+  });
+
+  const outH264 = join(dir, "capture.h264");
+  const recorded = await f.cli([
+    "screen", "record", phone.id,
+    "--out", outH264,
+    "--duration-ms", "500",
+    "--codec", "h264",
+    "--max-size", "720",
+    "--max-fps", "15",
+    "--bit-rate", "2000000",
+  ]);
+  phoneLoopActive = false;
+  await phoneWorker;
+
+  expect(recorded.code).toBe(0);
+  const recJson = recorded.json();
+  expect(recJson).toEqual({
+    sessionId: recordedSessionId,
+    codec: "h264",
+    width: 312,
+    height: 720,
+    frames: 2,
+    keyframes: 1,
+    bytesWritten: 13091,
+    endedEarly: false,
+    outPath: outH264,
+  });
+
+  const writtenBytes = await readFile(outH264);
+  expect(writtenBytes.byteLength).toBe(13091);
+  // Starts with H.264 Annex-B 4-byte NAL start code + SPS header (00 00 00 01 67) — zero scrcpy metadata headers!
+  expect([...writtenBytes.subarray(0, 5)]).toEqual([0x00, 0x00, 0x00, 0x01, 0x67]);
+  expect(writtenBytes.includes(Buffer.from("23129RN51X"))).toBe(false);
+
+  // `screen.stop` was dispatched in `finally` for the recorded sessionId.
+  const postRecordPending = await pullCommands();
+  expect(
+    postRecordPending.some(
+      (c) => c.type === "screen.stop" && c.params.sessionId === recordedSessionId,
+    ),
+  ).toBe(true);
+
+  // 5. `--out` non-clobber / non-symlink / missing-parent safety fails fast BEFORE sending any HTTP request.
+  const liveSymlink = join(dir, "live-link.h264");
+  await symlink(outH264, liveSymlink);
+  const danglingSymlink = join(dir, "dangling-link.h264");
+  await symlink(join(dir, "nonexistent-target.h264"), danglingSymlink);
+  const missingParentOut = join(dir, "no-such-dir", "clip.h264");
+
+  const reqBeforeOutChecks = f.requests.length;
+  for (const [badPath, expectedErr] of [
+    [outH264, `cannot write ${outH264}: file already exists`],
+    [liveSymlink, `cannot write ${liveSymlink}: file already exists`],
+    [danglingSymlink, `cannot write ${danglingSymlink}: file already exists`],
+    [
+      missingParentOut,
+      `cannot write ${missingParentOut}: parent directory does not exist`,
+    ],
+  ] as const) {
+    const res = await f.cli([
+      "screen", "record", phone.id,
+      "--out", badPath,
+      "--duration-ms", "500",
+    ]);
+    expect(res.code).toBe(1);
+    expect(res.stderr).toContain(expectedErr);
+  }
+  expect(f.requests.length).toBe(reqBeforeOutChecks);
+  // Existing captured file was not modified or truncated.
+  expect((await readFile(outH264)).byteLength).toBe(13091);
+
+  // 6. CLI usage errors exit 2 before sending any HTTP request.
+  const reqBeforeUsage = f.requests.length;
+  for (const [args, expectedMsg] of [
+    [["screen", "start", phone.id, "--session-id", "short"], "--session-id:"],
+    [["screen", "start", phone.id, "--codec", "av1"], "--codec:"],
+    [["screen", "start", phone.id, "--max-size", "120"], "--max-size:"],
+    [["screen", "stop", phone.id], "missing --session-id"],
+    [["screen", "record", phone.id, "--out", join(dir, "x.h264"), "--duration-ms", "499"], "--duration-ms:"],
+    [["screen", "record", phone.id, "--out", join(dir, "x.h264"), "--duration-ms", "60001"], "--duration-ms:"],
+  ] as const) {
+    const res = await f.cli([...args]);
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain(expectedMsg);
+  }
+  expect(f.requests.length).toBe(reqBeforeUsage);
+});
+
+test("screen record fast-fails when screen.start fails, unlinks --out on 0-frame EOF, reports endedEarly on mid-stream disconnect, and createClient normalizes 0.0.0.0/[::] in openSocket", async () => {
+  // 1. createClient openSocket override & 0.0.0.0 / [::] normalization.
+  const seenSockets: Array<{ url: string; headers: Record<string, string> }> = [];
+  const fakeSocket = () =>
+    ({
+      binaryType: "blob",
+      send() {},
+      close() {},
+      addEventListener() {},
+      removeEventListener() {},
+    }) as unknown as WebSocket;
+
+  const ipv4Client = createClient({
+    url: "http://0.0.0.0:3000/api/v1/sender",
+    secret: "s3cr3t",
+    openSocket: (socketUrl, headers) => {
+      seenSockets.push({ url: socketUrl, headers });
+      return fakeSocket();
+    },
+  });
+  const ws1 = ipv4Client.openSocket("devices/d1/screen/sess_0001");
+  expect(ws1.binaryType).toBe("arraybuffer");
+
+  const ipv6Client = createClient({
+    url: "https://[::]:8443",
+    secret: "s3cr3t",
+    openSocket: (socketUrl, headers) => {
+      seenSockets.push({ url: socketUrl, headers });
+      return fakeSocket();
+    },
+  });
+  ipv6Client.openSocket("devices/d1/screen/sess_0002");
+
+  expect(seenSockets).toEqual([
+    {
+      url: "ws://127.0.0.1:3000/api/v1/sender/devices/d1/screen/sess_0001",
+      headers: { "x-server-secret": "s3cr3t" },
+    },
+    {
+      url: "wss://[::1]:8443/devices/d1/screen/sess_0002",
+      headers: { "x-server-secret": "s3cr3t" },
+    },
+  ]);
+
+  // 2. Live gateway + simulated phone scenarios for `screen record`.
+  const f = await setup();
+  const phone = await f.enrollPhone(["sms", "screen"]);
+  const dir = await mkdtemp(join(tmpdir(), "simp-cli-screen-edge-"));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  const sampleStream = new Uint8Array(
+    await readFile(
+      new URL("../../sdk/js/tests/fixtures/scrcpy-v3.3.3-sample.bin", import.meta.url),
+    ),
+  );
+
+  const pullCommands = async () => {
+    const res = await fetch(new URL(`devices/${phone.id}/commands`, f.server.url), {
+      headers: { "x-api-key": phone.apiKey },
+    });
+    const body = (await res.json()) as { data: Array<{ payload: string }> };
+    return body.data.map((d) =>
+      JSON.parse(Buffer.from(d.payload, "base64url").toString("utf8")),
+    );
+  };
+  const complete = async (commandId: string, outcome: Record<string, unknown>) => {
+    const res = await fetch(new URL(`devices/${phone.id}/results`, f.server.url), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": phone.apiKey,
+      },
+      body: JSON.stringify({ commandId, ...outcome }),
+    });
+    expect(res.status).toBe(200);
+  };
+
+  const handledStartIds = new Set<string>();
+  const drainStops = async () => {
+    for (const cmd of await pullCommands()) {
+      if (cmd.type === "screen.stop") {
+        await complete(cmd.id, {
+          status: "succeeded",
+          result: { sessionId: cmd.params.sessionId, stopped: false },
+        });
+      }
+    }
+  };
+
+  // Scenario A: Phone rejects `screen.start` (e.g. local consent disabled).
+  // `screen record` MUST fail fast (< 2 s, instead of waiting 15 s) and leave no `--out` file on disk.
+  let activeA = true;
+  const workerA = (async () => {
+    while (activeA) {
+      for (const cmd of await pullCommands()) {
+        if (cmd.type === "screen.start" && !handledStartIds.has(cmd.id)) {
+          handledStartIds.add(cmd.id);
+          await complete(cmd.id, {
+            status: "failed",
+            error: "Local screen streaming consent is disabled",
+          });
+          return;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+  })();
+  cleanup.push(async () => {
+    activeA = false;
+    await workerA.catch(() => {});
+  });
+
+  const outFailStart = join(dir, "failed-start.h264");
+  const tStartA = Date.now();
+  const resFailStart = await f.cli([
+    "screen", "record", phone.id,
+    "--out", outFailStart,
+    "--duration-ms", "5000",
+  ]);
+  const elapsedA = Date.now() - tStartA;
+  activeA = false;
+  await workerA;
+  await drainStops();
+
+  expect(resFailStart.code).toBe(1);
+  expect(elapsedA).toBeLessThan(2000);
+  expect(resFailStart.stderr).toContain("Local screen streaming consent is disabled");
+  expect(await lstat(outFailStart).then(() => true, () => false)).toBe(false);
+
+  // Scenario B: Phone sends 76-byte scrcpy metadata header (opening `fh`), then immediately closes with 0 frames.
+  // `screen record` MUST fail with code 1 and unlink the 0-byte `--out` file.
+  let activeB = true;
+  const workerB = (async () => {
+    while (activeB) {
+      for (const cmd of await pullCommands()) {
+        if (cmd.type === "screen.start" && !handledStartIds.has(cmd.id)) {
+          handledStartIds.add(cmd.id);
+          await complete(cmd.id, {
+            status: "succeeded",
+            result: { sessionId: cmd.params.sessionId },
+          });
+          const wsUrl = new URL(
+            `devices/${phone.id}/screen/${cmd.params.sessionId}`,
+            f.server.url,
+          )
+            .toString()
+            .replace(/^http/, "ws");
+          const devWs = new WebSocket(wsUrl, {
+            headers: { "x-api-key": phone.apiKey },
+          } as any);
+          await new Promise<void>((resolveOpen, rejectOpen) => {
+            devWs.onopen = () => resolveOpen();
+            devWs.onerror = () => rejectOpen(new Error("devWs failed"));
+          });
+          // Send ONLY the 76-byte metadata header (0 video packets, 0 bytes written), then close.
+          const metaOnly = new Uint8Array(1 + 76);
+          metaOnly[0] = 0x01;
+          metaOnly.set(sampleStream.subarray(0, 76), 1);
+          devWs.send(metaOnly);
+          await new Promise((r) => setTimeout(r, 20));
+          devWs.close(1000, "EOF after metadata");
+          return;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+  })();
+  cleanup.push(async () => {
+    activeB = false;
+    await workerB.catch(() => {});
+  });
+
+  const outZeroFrames = join(dir, "zero-frames.h264");
+  const resZero = await f.cli([
+    "screen", "record", phone.id,
+    "--out", outZeroFrames,
+    "--duration-ms", "5000",
+  ]);
+  activeB = false;
+  await workerB;
+  await drainStops();
+
+  expect(resZero.code).toBe(1);
+  expect(resZero.stderr).toContain("ended without any video frames");
+  expect(await lstat(outZeroFrames).then(() => true, () => false)).toBe(false);
+
+  // Scenario C: Phone streams metadata + SPS/PPS + 1 IDR keyframe, then closes mid-recording (before 5000 ms durationMs).
+  // `screen record` returns promptly with `endedEarly: true` and keeps the valid 1-frame file on disk.
+  let activeC = true;
+  let earlySessionId: string | undefined;
+  const workerC = (async () => {
+    while (activeC) {
+      for (const cmd of await pullCommands()) {
+        if (cmd.type === "screen.start" && !handledStartIds.has(cmd.id)) {
+          handledStartIds.add(cmd.id);
+          earlySessionId = cmd.params.sessionId;
+          await complete(cmd.id, {
+            status: "succeeded",
+            result: { sessionId: earlySessionId },
+          });
+          const wsUrl = new URL(
+            `devices/${phone.id}/screen/${earlySessionId}`,
+            f.server.url,
+          )
+            .toString()
+            .replace(/^http/, "ws");
+          const devWs = new WebSocket(wsUrl, {
+            headers: { "x-api-key": phone.apiKey },
+          } as any);
+          await new Promise<void>((resolveOpen, rejectOpen) => {
+            devWs.onopen = () => resolveOpen();
+            devWs.onerror = () => rejectOpen(new Error("devWs failed"));
+          });
+          // Bytes 0..11955 = 76B metadata + 44B config packet (32B SPS/PPS) + 11835B IDR packet (11823B NAL).
+          const oneFrameSlice = sampleStream.subarray(0, 11955);
+          const framed = new Uint8Array(1 + oneFrameSlice.byteLength);
+          framed[0] = 0x01;
+          framed.set(oneFrameSlice, 1);
+          devWs.send(framed);
+          await new Promise((r) => setTimeout(r, 30));
+          devWs.close(1000, "Phone stopped early");
+          return;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+  })();
+  cleanup.push(async () => {
+    activeC = false;
+    await workerC.catch(() => {});
+  });
+
+  const outEarly = join(dir, "ended-early.h264");
+  const tStartC = Date.now();
+  const resEarly = await f.cli([
+    "screen", "record", phone.id,
+    "--out", outEarly,
+    "--duration-ms", "5000",
+  ]);
+  const elapsedC = Date.now() - tStartC;
+  activeC = false;
+  await workerC;
+  await drainStops();
+
+  expect(resEarly.code).toBe(0);
+  expect(elapsedC).toBeLessThan(2000);
+  expect(resEarly.json()).toEqual({
+    sessionId: earlySessionId,
+    codec: "h264",
+    width: 312,
+    height: 720,
+    frames: 1,
+    keyframes: 1,
+    bytesWritten: 11855,
+    endedEarly: true,
+    outPath: outEarly,
+  });
+  expect((await readFile(outEarly)).byteLength).toBe(11855);
+});
+
+test("Phase 5 data commands (contacts, clipboard, files, apps) queue, poll, and enforce strict CLI and gateway validation", async () => {
+  const f = await setup();
+  const phone = await f.enrollPhone(["sms", "data"]);
+  expect(
+    (await f.cli(["devices", "capabilities", phone.id])).json().grants,
+  ).toEqual(["sms", "data"]);
+
+  const pullCommands = async () => {
+    const res = await fetch(new URL(`devices/${phone.id}/commands`, f.server.url), {
+      headers: { "x-api-key": phone.apiKey },
+    });
+    const body = (await res.json()) as { data: Array<{ payload: string }> };
+    return body.data.map((d) =>
+      JSON.parse(Buffer.from(d.payload, "base64url").toString("utf8")),
+    );
+  };
+  const complete = async (commandId: string, outcome: Record<string, unknown>) => {
+    const res = await fetch(new URL(`devices/${phone.id}/results`, f.server.url), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": phone.apiKey,
+      },
+      body: JSON.stringify({ commandId, ...outcome }),
+    });
+    expect(res.status).toBe(200);
+  };
+
+  // Queue all 12 non-streaming data commands and verify exact wire types & params.
+  const cases: Array<[string[], string, Record<string, unknown>]> = [
+    [
+      ["contacts", "list", phone.id, "--query", "Ada", "--phone", "+48123", "--limit", "25", "--offset", "5"],
+      "data.contacts.list",
+      { query: "Ada", phone: "+48123", limit: 25, offset: 5 },
+    ],
+    [
+      [
+        "contacts", "upsert", phone.id,
+        "--display-name", "Ada Lovelace",
+        "--phones", JSON.stringify([{ number: "+48123456789", type: "mobile" }]),
+        "--emails", JSON.stringify([{ address: "ada@example.com", type: "work" }]),
+        "--organization", JSON.stringify({ company: "Analytical Engine", title: "Architect" }),
+        "--note", "VIP contact",
+      ],
+      "data.contacts.upsert",
+      {
+        displayName: "Ada Lovelace",
+        phones: [{ number: "+48123456789", type: "mobile" }],
+        emails: [{ address: "ada@example.com", type: "work" }],
+        organization: { company: "Analytical Engine", title: "Architect" },
+        note: "VIP contact",
+      },
+    ],
+    [
+      ["contacts", "delete", phone.id, "--lookup-key", "0r1-2A4C"],
+      "data.contacts.delete",
+      { lookupKey: "0r1-2A4C" },
+    ],
+    [
+      ["clipboard", "get", phone.id, "--idempotency-key", "clip-get-1"],
+      "data.clipboard.get",
+      {},
+    ],
+    [
+      ["clipboard", "set", phone.id, "--text", "Copied 🌍\nLine 2"],
+      "data.clipboard.set",
+      { text: "Copied 🌍\nLine 2" },
+    ],
+    [
+      ["files", "list", phone.id, "--path", "/sdcard/Download", "--limit", "100", "--offset", "10"],
+      "data.files.list",
+      { path: "/sdcard/Download", limit: 100, offset: 10 },
+    ],
+    [
+      ["files", "stat", phone.id, "--path", "/sdcard/Download/report.pdf"],
+      "data.files.stat",
+      { path: "/sdcard/Download/report.pdf" },
+    ],
+    [
+      ["files", "mkdir", phone.id, "--path", "/sdcard/SIMP/exports", "--no-parents"],
+      "data.files.mkdir",
+      { path: "/sdcard/SIMP/exports", parents: false },
+    ],
+    [
+      ["files", "delete", phone.id, "--path", "/sdcard/SIMP/exports", "--recursive"],
+      "data.files.delete",
+      { path: "/sdcard/SIMP/exports", recursive: true },
+    ],
+    [
+      ["apps", "list", phone.id, "--include-system", "--query", "settings", "--limit", "50", "--offset", "0"],
+      "data.apps.list",
+      { includeSystem: true, query: "settings", limit: 50, offset: 0 },
+    ],
+    [
+      ["apps", "launch", phone.id, "--package-name", "com.android.settings"],
+      "data.apps.launch",
+      { packageName: "com.android.settings" },
+    ],
+    [
+      ["apps", "uninstall", phone.id, "--package-name", "com.example.demo", "--keep-data"],
+      "data.apps.uninstall",
+      { packageName: "com.example.demo", keepData: true },
+    ],
+  ];
+
+  const pendingByCmdId = new Map<string, any>();
+  for (const [args] of cases) {
+    const res = await f.cli(args);
+    expect(res.code).toBe(0);
+    expect(res.json().status).toBe("pending");
+    pendingByCmdId.set(res.json().commandId, args);
+  }
+
+  const delivered = await pullCommands();
+  for (const [idx, [, expectedType, expectedParams]] of cases.entries()) {
+    const cmdId = [...pendingByCmdId.keys()][idx]!;
+    const env = delivered.find((c) => c.id === cmdId);
+    expect(env).toBeDefined();
+    expect(env.type).toBe(expectedType);
+    expect(env.params).toEqual(expectedParams);
+    await complete(cmdId, { status: "succeeded", result: { ok: true } });
+  }
+
+  // `--wait-ms` returns the completed command outcome directly.
+  const waitedClip = await f.cli([
+    "clipboard", "get", phone.id,
+    "--wait-ms", "1000",
+    "--idempotency-key", "clip-get-1",
+  ]);
+  expect(waitedClip.code).toBe(0);
+  expect(waitedClip.json()).toMatchObject({
+    type: "data.clipboard.get",
+    status: "succeeded",
+    result: { ok: true },
+  });
+
+  // Protected root recursive delete is rejected by gateway with HTTP 400.
+  const rootDel = await f.cli([
+    "files", "delete", phone.id,
+    "--path", "/sdcard/Download/..",
+    "--recursive",
+  ]);
+  expect(rootDel.code).toBe(1);
+  expect(rootDel.stderr).toContain("HTTP 400: Refusing to delete protected root path");
+
+  // CLI usage errors exit 2 with zero HTTP requests.
+  const reqBefore = f.requests.length;
+  for (const [badArgs, msg] of [
+    [["files", "list", phone.id, "--path", "sdcard/relative"], "--path:"],
+    [["apps", "launch", phone.id, "--package-name", "invalid-pkg"], "--package-name:"],
+    [["contacts", "upsert", phone.id, "--display-name", "   "], "--display-name:"],
+    [["files", "push", phone.id, "--in", "/tmp/a", "--path", "/sdcard/a", "--mode", "bad"], "--mode:"],
+  ] as const) {
+    const res = await f.cli([...badArgs]);
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain(msg);
+  }
+  expect(f.requests.length).toBe(reqBefore);
+});
+
+test("files pull, files push, and apps install stream binary files end-to-end, enforce --out/--in/--apk safety, fast-fail on command rejection, and unlink truncated pulls", async () => {
+  const f = await setup();
+  const phone = await f.enrollPhone(["sms", "data"]);
+  const dir = await mkdtemp(join(tmpdir(), "simp-cli-data-streams-"));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+
+  const pullCommands = async () => {
+    const res = await fetch(new URL(`devices/${phone.id}/commands`, f.server.url), {
+      headers: { "x-api-key": phone.apiKey },
+    });
+    const body = (await res.json()) as { data: Array<{ payload: string }> };
+    return body.data.map((d) =>
+      JSON.parse(Buffer.from(d.payload, "base64url").toString("utf8")),
+    );
+  };
+  const complete = async (commandId: string, outcome: Record<string, unknown>) => {
+    const res = await fetch(new URL(`devices/${phone.id}/results`, f.server.url), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": phone.apiKey,
+      },
+      body: JSON.stringify({ commandId, ...outcome }),
+    });
+    expect(res.status).toBe(200);
+  };
+
+  // 1. `files pull` streams 256 KiB binary file from simulated phone PUT -> local --out and verifies SHA-256.
+  const remoteBytes = new Uint8Array(256 * 1024 + 77);
+  for (let i = 0; i < remoteBytes.byteLength; i++) remoteBytes[i] = (i * 41 + 7) & 0xff;
+  const remoteSha = createHash("sha256").update(remoteBytes).digest("hex");
+
+  const handledIds = new Set<string>();
+  let activePull = true;
+  const pullWorker = (async () => {
+    while (activePull) {
+      for (const cmd of await pullCommands()) {
+        if (cmd.type === "data.files.pull" && !handledIds.has(cmd.id)) {
+          handledIds.add(cmd.id);
+          const putRes = await fetch(
+            new URL(`devices/${phone.id}/streams/${cmd.params.streamId}`, f.server.url),
+            {
+              method: "PUT",
+              headers: {
+                "x-api-key": phone.apiKey,
+                "Content-Type": "application/octet-stream",
+                "Content-Length": String(remoteBytes.byteLength),
+              },
+              body: remoteBytes,
+            },
+          );
+          expect(putRes.status).toBe(200);
+          await complete(cmd.id, {
+            status: "succeeded",
+            result: {
+              path: cmd.params.path,
+              streamId: cmd.params.streamId,
+              size: remoteBytes.byteLength,
+              sha256: remoteSha,
+            },
+          });
+          return;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+  })();
+  cleanup.push(async () => {
+    activePull = false;
+    await pullWorker.catch(() => {});
+  });
+
+  const pulledOut = join(dir, "pulled-photo.bin");
+  const pullRes = await f.cli([
+    "files", "pull", phone.id,
+    "--path", "/sdcard/DCIM/photo.bin",
+    "--out", pulledOut,
+  ]);
+  activePull = false;
+  await pullWorker;
+
+  expect(pullRes.code).toBe(0);
+  expect(pullRes.json()).toMatchObject({
+    type: "data.files.pull",
+    status: "succeeded",
+    path: "/sdcard/DCIM/photo.bin",
+    outPath: pulledOut,
+    bytes: remoteBytes.byteLength,
+    sha256: remoteSha,
+  });
+  expect(new Uint8Array(await readFile(pulledOut))).toEqual(remoteBytes);
+
+  // 2. `--out` non-clobber / symlink / missing-parent safety fails fast with 0 HTTP requests.
+  const liveLink = join(dir, "live-link.bin");
+  await symlink(pulledOut, liveLink);
+  const danglingLink = join(dir, "dangling-link.bin");
+  await symlink(join(dir, "missing-target.bin"), danglingLink);
+  const reqBeforeOut = f.requests.length;
+  for (const badOut of [
+    pulledOut,
+    liveLink,
+    danglingLink,
+    join(dir, "no-parent", "out.bin"),
+  ]) {
+    const res = await f.cli([
+      "files", "pull", phone.id,
+      "--path", "/sdcard/DCIM/photo.bin",
+      "--out", badOut,
+    ]);
+    expect(res.code).toBe(1);
+  }
+  expect(f.requests.length).toBe(reqBeforeOut);
+
+  // 3. `files pull` fast-fails (< 2 s) when phone rejects `data.files.pull`, and unlinks `--out` on SHA-256 mismatch.
+  let activePullFail = true;
+  const pullFailWorker = (async () => {
+    while (activePullFail) {
+      for (const cmd of await pullCommands()) {
+        if (cmd.type === "data.files.pull" && !handledIds.has(cmd.id)) {
+          handledIds.add(cmd.id);
+          if (cmd.params.path.includes("com.anytech.simp")) {
+            await complete(cmd.id, {
+              status: "failed",
+              error: "Refusing access to SIMP private app directory",
+            });
+          } else {
+            await fetch(
+              new URL(`devices/${phone.id}/streams/${cmd.params.streamId}`, f.server.url),
+              {
+                method: "PUT",
+                headers: {
+                  "x-api-key": phone.apiKey,
+                  "Content-Type": "application/octet-stream",
+                },
+                body: new Uint8Array([1, 2, 3, 4]),
+              },
+            );
+            await complete(cmd.id, {
+              status: "succeeded",
+              result: {
+                path: cmd.params.path,
+                streamId: cmd.params.streamId,
+                size: 999, // Mismatched byte count -> must unlink!
+                sha256: "0".repeat(64),
+              },
+            });
+          }
+        }
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+  })();
+  cleanup.push(async () => {
+    activePullFail = false;
+    await pullFailWorker.catch(() => {});
+  });
+
+  const forbiddenOut = join(dir, "forbidden.bin");
+  const tPullFail = Date.now();
+  const forbiddenPull = await f.cli([
+    "files", "pull", phone.id,
+    "--path", "/data/data/com.anytech.simp/shared_prefs/simp.xml",
+    "--out", forbiddenOut,
+  ]);
+  expect(forbiddenPull.code).toBe(1);
+  expect(Date.now() - tPullFail).toBeLessThan(2000);
+  expect(forbiddenPull.stderr).toContain("Refusing access to SIMP private app directory");
+  expect(await lstat(forbiddenOut).then(() => true, () => false)).toBe(false);
+
+  const mismatchOut = join(dir, "corrupt.bin");
+  const mismatchPull = await f.cli([
+    "files", "pull", phone.id,
+    "--path", "/sdcard/corrupt.bin",
+    "--out", mismatchOut,
+  ]);
+  activePullFail = false;
+  await pullFailWorker;
+  expect(mismatchPull.code).toBe(1);
+  expect(mismatchPull.stderr).toContain("byte count mismatch");
+  expect(await lstat(mismatchOut).then(() => true, () => false)).toBe(false);
+
+  // 4. `files push` and `apps install` stream local files to simulated phone GET + fast-fail when phone rejects command.
+  const pushBytes = new Uint8Array(300 * 1024 + 19);
+  for (let i = 0; i < pushBytes.byteLength; i++) pushBytes[i] = (i * 59 + 3) & 0xff;
+  const pushSha = createHash("sha256").update(pushBytes).digest("hex");
+  const localUpload = join(dir, "upload.bin");
+  await writeFile(localUpload, pushBytes);
+
+  const apkBytes = new Uint8Array(180 * 1024 + 11);
+  apkBytes.set([0x50, 0x4b, 0x03, 0x04], 0); // ZIP/APK magic header
+  for (let i = 4; i < apkBytes.byteLength; i++) apkBytes[i] = (i * 29 + 13) & 0xff;
+  const apkSha = createHash("sha256").update(apkBytes).digest("hex");
+  const localApk = join(dir, "demo.apk");
+  await writeFile(localApk, apkBytes);
+
+  const emptyApk = join(dir, "empty.apk");
+  await writeFile(emptyApk, new Uint8Array(0));
+
+  // Local --in / --apk validation before network requests.
+  const reqBeforeLocal = f.requests.length;
+  expect(
+    (await f.cli(["files", "push", phone.id, "--in", dir, "--path", "/sdcard/dir.bin"])).code,
+  ).toBe(1);
+  expect(
+    (await f.cli(["apps", "install", phone.id, "--apk", emptyApk])).code,
+  ).toBe(1);
+  expect(f.requests.length).toBe(reqBeforeLocal);
+
+  let activePush = true;
+  const pushWorker = (async () => {
+    while (activePush) {
+      for (const cmd of await pullCommands()) {
+        if (handledIds.has(cmd.id)) continue;
+        if (cmd.type === "data.files.push") {
+          handledIds.add(cmd.id);
+          if (cmd.params.path.includes("reject")) {
+            await complete(cmd.id, {
+              status: "failed",
+              error: "Destination file already exists (create_new)",
+            });
+            continue;
+          }
+          const getRes = await fetch(
+            new URL(`devices/${phone.id}/streams/${cmd.params.streamId}`, f.server.url),
+            { headers: { "x-api-key": phone.apiKey } },
+          );
+          expect(getRes.status).toBe(200);
+          const got = new Uint8Array(await getRes.arrayBuffer());
+          const sha = createHash("sha256").update(got).digest("hex");
+          await complete(cmd.id, {
+            status: "succeeded",
+            result: {
+              path: cmd.params.path,
+              streamId: cmd.params.streamId,
+              size: got.byteLength,
+              sha256: sha,
+              mode: cmd.params.mode ?? "overwrite",
+            },
+          });
+        } else if (cmd.type === "data.apps.install") {
+          handledIds.add(cmd.id);
+          if (cmd.params.allowDowngrade === false) {
+            await complete(cmd.id, {
+              status: "failed",
+              error: "INSTALL_FAILED_VERSION_DOWNGRADE",
+            });
+            continue;
+          }
+          const getRes = await fetch(
+            new URL(`devices/${phone.id}/streams/${cmd.params.streamId}`, f.server.url),
+            { headers: { "x-api-key": phone.apiKey } },
+          );
+          expect(getRes.status).toBe(200);
+          const got = new Uint8Array(await getRes.arrayBuffer());
+          const sha = createHash("sha256").update(got).digest("hex");
+          await complete(cmd.id, {
+            status: "succeeded",
+            result: {
+              installed: true,
+              packageName: "com.example.demo",
+              versionName: "1.2.0",
+              versionCode: 12,
+              streamId: cmd.params.streamId,
+              bytes: got.byteLength,
+              sha256: sha,
+            },
+          });
+        }
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+  })();
+  cleanup.push(async () => {
+    activePush = false;
+    await pushWorker.catch(() => {});
+  });
+
+  const pushed = await f.cli([
+    "files", "push", phone.id,
+    "--in", localUpload,
+    "--path", "/sdcard/Download/upload.bin",
+    "--mode", "create_new",
+  ]);
+  expect(pushed.code).toBe(0);
+  expect(pushed.json()).toMatchObject({
+    type: "data.files.push",
+    status: "succeeded",
+    bytes: pushBytes.byteLength,
+    result: {
+      path: "/sdcard/Download/upload.bin",
+      size: pushBytes.byteLength,
+      sha256: pushSha,
+      mode: "create_new",
+    },
+  });
+
+  // Fast-fail (< 2 s) when phone rejects `data.files.push`!
+  const tPushFail = Date.now();
+  const rejectedPush = await f.cli([
+    "files", "push", phone.id,
+    "--in", localUpload,
+    "--path", "/sdcard/Download/reject.bin",
+    "--mode", "create_new",
+  ]);
+  expect(rejectedPush.code).toBe(1);
+  expect(Date.now() - tPushFail).toBeLessThan(2000);
+  expect(rejectedPush.stderr).toContain("Destination file already exists");
+
+  // `apps install` success + fast-fail when phone rejects install!
+  const installed = await f.cli([
+    "apps", "install", phone.id,
+    "--apk", localApk,
+    "--allow-downgrade",
+    "--grant-runtime-permissions",
+  ]);
+  expect(installed.code).toBe(0);
+  expect(installed.json()).toMatchObject({
+    type: "data.apps.install",
+    status: "succeeded",
+    bytes: apkBytes.byteLength,
+    result: {
+      installed: true,
+      packageName: "com.example.demo",
+      bytes: apkBytes.byteLength,
+      sha256: apkSha,
+    },
+  });
+
+  const tInstallFail = Date.now();
+  const rejectedInstall = await f.cli([
+    "apps", "install", phone.id,
+    "--apk", localApk,
+    "--no-allow-downgrade",
+  ]);
+  activePush = false;
+  await pushWorker;
+
+  expect(rejectedInstall.code).toBe(1);
+  expect(Date.now() - tInstallFail).toBeLessThan(2000);
+  expect(rejectedInstall.stderr).toContain("INSTALL_FAILED_VERSION_DOWNGRADE");
+});
+
+test("files pull enforces mandatory size & sha256 result fields, handles 0-byte pull/push, survives warm keep-alive mid-stream abort, and derives deterministic streamId for --idempotency-key", async () => {
+  const f = await setup();
+  const phone = await f.enrollPhone(["sms", "data"]);
+  const dir = await mkdtemp(join(tmpdir(), "simp-cli-data-regression-"));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+
+  const EMPTY_SHA256 =
+    "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+  const pullCommands = async () => {
+    if (!running) return [];
+    try {
+      const res = await fetch(new URL(`devices/${phone.id}/commands`, f.server.url), {
+        headers: { "x-api-key": phone.apiKey },
+      });
+      if (!res.ok) return [];
+      const body = (await res.json()) as { data: Array<{ payload: string }> };
+      return body.data.map((d) =>
+        JSON.parse(Buffer.from(d.payload, "base64url").toString("utf8")),
+      );
+    } catch {
+      return [];
+    }
+  };
+  const complete = async (commandId: string, outcome: Record<string, unknown>) => {
+    const res = await fetch(new URL(`devices/${phone.id}/results`, f.server.url), {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": phone.apiKey,
+      },
+      body: JSON.stringify({ commandId, ...outcome }),
+    });
+    expect(res.status).toBe(200);
+  };
+
+  const handled = new Set<string>();
+  let running = true;
+  let holdIdempotentPull = true;
+  let workerError: unknown;
+  const seenStreamIds: Record<string, string[]> = {};
+
+  const worker = (async () => {
+    try {
+      while (running) {
+        for (const cmd of await pullCommands()) {
+          if (!running || handled.has(cmd.id)) continue;
+          if (cmd.type === "data.files.pull") {
+            const p = cmd.params.path as string;
+            if (p === "/sdcard/idem-pull.bin" && holdIdempotentPull) {
+              // Leave pending until second CLI invocation proves deterministic streamId reuse!
+              continue;
+            }
+            handled.add(cmd.id);
+            (seenStreamIds[p] ??= []).push(cmd.params.streamId);
+
+            if (p === "/sdcard/missing-sha.bin") {
+              const payload = new Uint8Array([1, 2, 3, 4]);
+              await fetch(
+                new URL(`devices/${phone.id}/streams/${cmd.params.streamId}`, f.server.url),
+                {
+                  method: "PUT",
+                  headers: {
+                    "x-api-key": phone.apiKey,
+                    "Content-Type": "application/octet-stream",
+                  },
+                  body: payload,
+                },
+              );
+              await complete(cmd.id, {
+                status: "succeeded",
+                result: {
+                  path: p,
+                  streamId: cmd.params.streamId,
+                  size: payload.byteLength,
+                  // sha256 deliberately omitted!
+                },
+              });
+            } else if (p === "/sdcard/missing-size.bin") {
+              const payload = new Uint8Array([5, 6, 7, 8]);
+              const sha = createHash("sha256").update(payload).digest("hex");
+              await fetch(
+                new URL(`devices/${phone.id}/streams/${cmd.params.streamId}`, f.server.url),
+                {
+                  method: "PUT",
+                  headers: {
+                    "x-api-key": phone.apiKey,
+                    "Content-Type": "application/octet-stream",
+                  },
+                  body: payload,
+                },
+              );
+              await complete(cmd.id, {
+                status: "succeeded",
+                result: {
+                  path: p,
+                  streamId: cmd.params.streamId,
+                  // size deliberately omitted!
+                  sha256: sha,
+                },
+              });
+            } else if (p === "/sdcard/empty.bin") {
+              const putRes = await fetch(
+                new URL(`devices/${phone.id}/streams/${cmd.params.streamId}`, f.server.url),
+                {
+                  method: "PUT",
+                  headers: {
+                    "x-api-key": phone.apiKey,
+                    "Content-Type": "application/octet-stream",
+                    "Content-Length": "0",
+                  },
+                  body: new Uint8Array(0),
+                },
+              );
+              expect(putRes.status).toBe(200);
+              await complete(cmd.id, {
+                status: "succeeded",
+                result: {
+                  path: p,
+                  streamId: cmd.params.streamId,
+                  size: 0,
+                  sha256: EMPTY_SHA256,
+                },
+              });
+            } else if (p === "/sdcard/warm-trunc.bin") {
+              const port = Number(f.server.url.port);
+              await new Promise<void>((resolve) => {
+                const chunk64k = Buffer.alloc(65536, 0x61);
+                const sock = net.connect(port, "127.0.0.1", () => {
+                  sock.write(
+                    `PUT /devices/${phone.id}/streams/${cmd.params.streamId} HTTP/1.1\r\n` +
+                      `Host: 127.0.0.1:${port}\r\n` +
+                      `x-api-key: ${phone.apiKey}\r\n` +
+                      `Content-Type: application/octet-stream\r\n` +
+                      `Transfer-Encoding: chunked\r\n\r\n` +
+                      `${chunk64k.byteLength.toString(16)}\r\n`,
+                  );
+                  sock.write(chunk64k);
+                  sock.write("\r\n");
+                  setTimeout(() => {
+                    sock.destroy();
+                    resolve();
+                  }, 40);
+                });
+              });
+            } else if (p === "/sdcard/idem-pull.bin") {
+              const payload = new Uint8Array([42, 43, 44]);
+              const sha = createHash("sha256").update(payload).digest("hex");
+              const putRes = await fetch(
+                new URL(`devices/${phone.id}/streams/${cmd.params.streamId}`, f.server.url),
+                {
+                  method: "PUT",
+                  headers: {
+                    "x-api-key": phone.apiKey,
+                    "Content-Type": "application/octet-stream",
+                  },
+                  body: payload,
+                },
+              );
+              expect(putRes.status).toBe(200);
+              await complete(cmd.id, {
+                status: "succeeded",
+                result: {
+                  path: p,
+                  streamId: cmd.params.streamId,
+                  size: payload.byteLength,
+                  sha256: sha,
+                },
+              });
+            }
+          } else if (cmd.type === "data.files.push") {
+            handled.add(cmd.id);
+            const p = cmd.params.path as string;
+            (seenStreamIds[p] ??= []).push(cmd.params.streamId);
+            const getRes = await fetch(
+              new URL(`devices/${phone.id}/streams/${cmd.params.streamId}`, f.server.url),
+              { headers: { "x-api-key": phone.apiKey } },
+            );
+            expect(getRes.status).toBe(200);
+            const got = new Uint8Array(await getRes.arrayBuffer());
+            const sha = createHash("sha256").update(got).digest("hex");
+            await complete(cmd.id, {
+              status: "succeeded",
+              result: {
+                path: p,
+                streamId: cmd.params.streamId,
+                size: got.byteLength,
+                sha256: sha,
+                mode: cmd.params.mode ?? "overwrite",
+              },
+            });
+          } else if (cmd.type === "data.apps.install") {
+            handled.add(cmd.id);
+            (seenStreamIds["install"] ??= []).push(cmd.params.streamId);
+            const getRes = await fetch(
+              new URL(`devices/${phone.id}/streams/${cmd.params.streamId}`, f.server.url),
+              { headers: { "x-api-key": phone.apiKey } },
+            );
+            expect(getRes.status).toBe(200);
+            const got = new Uint8Array(await getRes.arrayBuffer());
+            await complete(cmd.id, {
+              status: "succeeded",
+              result: {
+                installed: true,
+                packageName: "com.example.idem",
+                streamId: cmd.params.streamId,
+                bytes: got.byteLength,
+              },
+            });
+          }
+        }
+        await new Promise((r) => setTimeout(r, 15));
+      }
+    } catch (err) {
+      workerError = err;
+    }
+  })();
+  // Stop worker BEFORE f.server stops in afterEach.
+  cleanup.unshift(async () => {
+    running = false;
+    await worker.catch(() => {});
+  });
+
+  // (a) Missing sha256 or missing size in phone's succeeded result MUST fail and unlink --out!
+  const missingShaOut = join(dir, "missing-sha.bin");
+  const missingShaRes = await f.cli([
+    "files", "pull", phone.id,
+    "--path", "/sdcard/missing-sha.bin",
+    "--out", missingShaOut,
+  ]);
+  expect(missingShaRes.code).toBe(1);
+  expect(missingShaRes.stderr).toContain("missing valid 64-hex sha256");
+  expect(await lstat(missingShaOut).then(() => true, () => false)).toBe(false);
+
+  const missingSizeOut = join(dir, "missing-size.bin");
+  const missingSizeRes = await f.cli([
+    "files", "pull", phone.id,
+    "--path", "/sdcard/missing-size.bin",
+    "--out", missingSizeOut,
+  ]);
+  expect(missingSizeRes.code).toBe(1);
+  expect(missingSizeRes.stderr).toContain("missing valid integer size");
+  expect(await lstat(missingSizeOut).then(() => true, () => false)).toBe(false);
+
+  // (b) 0-byte `files pull` & 0-byte `files push` succeed with empty SHA-256.
+  const emptyPullOut = join(dir, "pulled-empty.bin");
+  const emptyPullRes = await f.cli([
+    "files", "pull", phone.id,
+    "--path", "/sdcard/empty.bin",
+    "--out", emptyPullOut,
+  ]);
+  expect(emptyPullRes.code).toBe(0);
+  expect(emptyPullRes.json()).toMatchObject({
+    type: "data.files.pull",
+    status: "succeeded",
+    bytes: 0,
+    sha256: EMPTY_SHA256,
+    outPath: emptyPullOut,
+  });
+  expect((await readFile(emptyPullOut)).byteLength).toBe(0);
+
+  const emptyPushIn = join(dir, "push-empty.bin");
+  await writeFile(emptyPushIn, new Uint8Array(0));
+  const emptyPushRes = await f.cli([
+    "files", "push", phone.id,
+    "--in", emptyPushIn,
+    "--path", "/sdcard/pushed-empty.bin",
+  ]);
+  expect(emptyPushRes.code).toBe(0);
+  expect(emptyPushRes.json()).toMatchObject({
+    type: "data.files.push",
+    status: "succeeded",
+    bytes: 0,
+    result: {
+      path: "/sdcard/pushed-empty.bin",
+      size: 0,
+      sha256: EMPTY_SHA256,
+    },
+  });
+
+  // (c) Deterministic streamId when --idempotency-key is supplied across files pull, files push, and apps install.
+  // Simulate a transient network failure on `GET /streams/` AFTER `POST /commands` queued `data.files.pull` on attempt 1,
+  // then retry with the SAME `--idempotency-key pull-key-1`: attempt 2 MUST reuse the exact same deterministic streamId & commandId!
+  const idemPullOut = join(dir, "idem-pull.bin");
+  const failStreamOnceCode = await runCli(
+    [
+      "files", "pull", phone.id,
+      "--path", "/sdcard/idem-pull.bin",
+      "--out", idemPullOut,
+      "--idempotency-key", "pull-key-1",
+    ],
+    {
+      env: { SIMP_URL: f.server.url.href, SERVER_SECRET: secret },
+      io: {
+        out: () => {},
+        err: () => {},
+        errIsTTY: false,
+        readStdin: async () => "",
+      },
+      fetch: (request) => {
+        if (new URL(request.url).pathname.includes("/streams/")) {
+          throw new Error("simulated client network blip before stream attach");
+        }
+        return fetch(request);
+      },
+    },
+  );
+  expect(failStreamOnceCode).toBe(1);
+  expect(await lstat(idemPullOut).then(() => true, () => false)).toBe(false);
+
+  holdIdempotentPull = false;
+  const secondPullTry = await f.cli([
+    "files", "pull", phone.id,
+    "--path", "/sdcard/idem-pull.bin",
+    "--out", idemPullOut,
+    "--idempotency-key", "pull-key-1",
+  ]);
+  expect(secondPullTry.code).toBe(0);
+  const expectedPullStreamId = createHash("sha256")
+    .update("simp-stream:data.files.pull:pull-key-1")
+    .digest("base64url")
+    .slice(0, 32);
+  expect(secondPullTry.json().streamId).toBe(expectedPullStreamId);
+  expect(seenStreamIds["/sdcard/idem-pull.bin"]).toEqual([expectedPullStreamId]);
+  expect(new Uint8Array(await readFile(idemPullOut))).toEqual(
+    new Uint8Array([42, 43, 44]),
+  );
+
+  // Replaying `files pull` with an already-`succeeded` `--idempotency-key` fast-fails (< 200 ms)
+  // without issuing any `/streams/` request and leaves no `--out` file on disk!
+  const replayPullOut = join(dir, "idem-pull-replay.bin");
+  const reqCountBeforeReplay = f.requests.length;
+  const replayStart = Date.now();
+  const replayPullTry = await f.cli([
+    "files", "pull", phone.id,
+    "--path", "/sdcard/idem-pull.bin",
+    "--out", replayPullOut,
+    "--idempotency-key", "pull-key-1",
+  ]);
+  const replayElapsed = Date.now() - replayStart;
+  expect(replayPullTry.code).toBe(1);
+  expect(replayElapsed).toBeLessThan(200);
+  expect(replayPullTry.stderr).toContain("already succeeded");
+  expect(replayPullTry.stderr).toContain("pull-key-1");
+  expect(replayPullTry.stderr).toContain("ephemeral stream bytes were already consumed");
+  expect(replayPullTry.stderr).toContain("--idempotency-key");
+  expect(
+    f.requests
+      .slice(reqCountBeforeReplay)
+      .some((r) => r.includes("/streams/")),
+  ).toBe(false);
+  expect(await lstat(replayPullOut).then(() => true, () => false)).toBe(false);
+
+  // `files push` and `apps install` with explicit --idempotency-key derive deterministic streamId and replay idempotently without 409!
+  const nonEmptyIn = join(dir, "idem-upload.bin");
+  await writeFile(nonEmptyIn, new Uint8Array([10, 20, 30, 40]));
+  const push1 = await f.cli([
+    "files", "push", phone.id,
+    "--in", nonEmptyIn,
+    "--path", "/sdcard/idem-push.bin",
+    "--idempotency-key", "push-key-1",
+  ]);
+  expect(push1.code).toBe(0);
+  const expectedPushStreamId = createHash("sha256")
+    .update("simp-stream:data.files.push:push-key-1")
+    .digest("base64url")
+    .slice(0, 32);
+  expect(push1.json().streamId).toBe(expectedPushStreamId);
+
+  const push2 = await f.cli([
+    "files", "push", phone.id,
+    "--in", nonEmptyIn,
+    "--path", "/sdcard/idem-push.bin",
+    "--idempotency-key", "push-key-1",
+  ]);
+  expect(push2.code).toBe(0);
+  expect(push2.json().commandId).toBe(push1.json().commandId);
+  expect(push2.json().streamId).toBe(expectedPushStreamId);
+
+  const apkFile = join(dir, "idem.apk");
+  await writeFile(apkFile, new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3]));
+  const install1 = await f.cli([
+    "apps", "install", phone.id,
+    "--apk", apkFile,
+    "--idempotency-key", "install-key-1",
+  ]);
+  expect(install1.code).toBe(0);
+  const expectedInstallStreamId = createHash("sha256")
+    .update("simp-stream:data.apps.install:install-key-1")
+    .digest("base64url")
+    .slice(0, 32);
+  expect(install1.json().streamId).toBe(expectedInstallStreamId);
+
+  const install2 = await f.cli([
+    "apps", "install", phone.id,
+    "--apk", apkFile,
+    "--idempotency-key", "install-key-1",
+  ]);
+  expect(install2.code).toBe(0);
+  expect(install2.json().commandId).toBe(install1.json().commandId);
+  expect(install2.json().streamId).toBe(expectedInstallStreamId);
+
+  // `files push` succeeds cleanly when phone GET acts like Android OkHttp FixedLengthSource (closing TCP socket right after byte N).
+  const fixedPushPayload = new Uint8Array(140 * 1024 + 29);
+  for (let i = 0; i < fixedPushPayload.byteLength; i++) {
+    fixedPushPayload[i] = (i * 67 + 11) & 0xff;
+  }
+  const fixedPushSha = createHash("sha256").update(fixedPushPayload).digest("hex");
+  const fixedPushIn = join(dir, "okhttp-fixed-push.bin");
+  await writeFile(fixedPushIn, fixedPushPayload);
+  const fixedPushRes = await f.cli([
+    "files", "push", phone.id,
+    "--in", fixedPushIn,
+    "--path", "/sdcard/okhttp-fixed-push.bin",
+  ]);
+  expect(fixedPushRes.code).toBe(0);
+  expect(fixedPushRes.json()).toMatchObject({
+    type: "data.files.push",
+    status: "succeeded",
+    bytes: fixedPushPayload.byteLength,
+    result: {
+      path: "/sdcard/okhttp-fixed-push.bin",
+      size: fixedPushPayload.byteLength,
+      sha256: fixedPushSha,
+    },
+  });
+
+  // (d) Warm HTTP/1.1 keep-alive truncated `files pull` (using real default createClient transport, PUT aborts after 64 KiB)
+  // fails cleanly, never splices 409 JSON bytes, and unlinks --out!
+  const warmTruncOut = join(dir, "warm-trunc.bin");
+  const realErr: string[] = [];
+  const warmTruncCode = await runCli(
+    [
+      "files", "pull", phone.id,
+      "--path", "/sdcard/warm-trunc.bin",
+      "--out", warmTruncOut,
+    ],
+    {
+      env: { SIMP_URL: f.server.url.href, SERVER_SECRET: secret },
+      io: {
+        out: () => {},
+        err: (t) => realErr.push(t),
+        errIsTTY: false,
+        readStdin: async () => "",
+      },
+    },
+  );
+  running = false;
+  await worker;
+  expect(workerError).toBeUndefined();
+  expect(warmTruncCode).toBe(1);
+  expect(await lstat(warmTruncOut).then(() => true, () => false)).toBe(false);
 });

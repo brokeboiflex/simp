@@ -12,7 +12,7 @@ task clean(type: Delete) {
 }
 
 import groovy.json.JsonSlurper
-def allowedFeatures = ['sms', 'voice', 'notifications', 'signals', 'ui']
+def allowedFeatures = ['sms', 'voice', 'notifications', 'signals', 'ui', 'screen', 'data']
 def rawFeatures = hasProperty('simpFeatures') ? (findProperty('simpFeatures') ?: '').toString() : allowedFeatures.join(',')
 ext.simpFeatures = rawFeatures.split(',', -1).toList()
 if (!simpFeatures || !simpFeatures.every { it in allowedFeatures }) {
