@@ -8,6 +8,6 @@ test:
 server:
 	bun --cwd server src/main.ts
 apk:
-	tools/make-apk.sh --brand $${BRAND:-simp} --features $${FEATURES:-sms,voice,notifications,signals}
+	tools/make-apk.sh --brand $${BRAND:-simp} --features $${FEATURES:-sms,voice,notifications,signals,ui}
 preflight:
 	tools/check-device.sh

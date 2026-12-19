@@ -63,6 +63,7 @@ shell history or the process list.
 | `voice preflight\|configure\|dial\|answer\|hangup\|dtmf <deviceId> …` | `voice_<type>` | `POST /devices/:id/commands` |
 | `notifications list\|dismiss\|action\|configure <deviceId> …` | `notifications_<type>` | `POST /devices/:id/commands` |
 | `signals status\|call-log\|sms-log <deviceId> …` | `signals_status`, `signals_call_log`, `signals_sms_log` | `POST /devices/:id/commands` |
+| `ui tree\|find\|tap\|type\|scroll\|gesture\|global\|wait\|screenshot <deviceId> …` | `ui_<type>` | `POST /devices/:id/commands` |
 | `commands get <deviceId> <commandId>` | `command_result` | `GET /devices/:id/commands/:commandId` |
 | `webhooks create\|list\|get\|update` | `create_webhook`, … | `/webhooks` |
 | `webhooks notifications [--event …]` | `list_notifications` | `GET /webhooks/notifications` |
@@ -93,11 +94,13 @@ attachments and 5 MiB; the phone also applies its carrier's limit. Each message'
 prints `path` instead of `data`. Files are read and written by the machine running
 `simp` or simp-mcp, so an MCP client can attach any file that process can read.
 
-The `voice`, `notifications` and `signals` commands queue signed commands for
-the phone and print `{commandId, status}`. `--idempotency-key` is required: use
+The `voice`, `notifications`, `signals` and `ui` commands queue signed commands for
+the phone and print `{commandId, status}` (the `ui` commands also accept optional
+`--wait-ms` to poll `commands get` in a single turn, and `ui screenshot --out <file>`
+writes the captured WebP/JPEG image to a new local file). `--idempotency-key` is required: use
 a fresh key for each intended action and reuse it only to retry that same
 request. `voice dial` places a real SIM call. Read the outcome (including
-returned notification snapshots, device signals, and call/SMS logs) with
+returned notification snapshots, device signals, call/SMS logs, and UI trees/screenshots) with
 `simp commands get`, and read retained device events (`voice.call`,
 `voice.health`, `notifications.posted`, `notifications.removed`,
 `signals.status`) with `simp devices events [--type …]` or subscribe to them
@@ -105,7 +108,7 @@ with `simp webhooks create --events …` (alongside `message.*` SMS events).
 `notifications action` invokes an action button or inline reply (`--reply-text`)
 from a notification's `actions` list. The command parameters, which can contain
 SIP credentials, are never printed. Server grants (`sms`, `voice`,
-`notifications`, `signals`) require explicit Android local consent on the phone.
+`notifications`, `signals`, `ui`) require explicit Android local consent on the phone.
 
 Gateway rules the CLI relies on ([`../spec/`](../spec/)):
 
@@ -151,7 +154,9 @@ simp devices list | jq -r '.[].id'
 simp sms send "$DEVICE_ID" --recipients +48123456789 --message "Gateway test" --sim-number 1
 simp sms send "$DEVICE_ID" --recipients +48123456789 --subject "MMS test" --attach photo.jpg
 simp sms media "$DEVICE_ID" "$MEDIA_ID" --out received.jpg
-simp devices scopes "$DEVICE_ID" --scopes sms --scopes voice --scopes notifications --scopes signals
+simp devices scopes "$DEVICE_ID" --scopes sms --scopes voice --scopes notifications --scopes signals --scopes ui
+simp ui tree "$DEVICE_ID" --wait-ms 5000 --idempotency-key ui-tree-1
+simp ui screenshot "$DEVICE_ID" --out screen.webp --idempotency-key ui-shot-1
 simp voice configure "$DEVICE_ID" --idempotency-key sip-1 --input sip.json
 simp voice dial "$DEVICE_ID" --number +48123456789 --mode sip --sip-target 1000 --idempotency-key call-001
 simp notifications list "$DEVICE_ID" --limit 20 --idempotency-key notif-list-1

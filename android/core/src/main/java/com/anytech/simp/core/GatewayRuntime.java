@@ -57,6 +57,7 @@ public final class GatewayRuntime {
     private String identity = "";
     private volatile Set<String> grants = Collections.emptySet();
     private final Set<String> started = new HashSet<>();
+    private final Set<String> inFlightCommands = new HashSet<>();
     private final Map<String, Runnable> eventCallbacks = new HashMap<>();
     static String providerClassName(String feature) {
         switch (feature) {
@@ -64,6 +65,7 @@ public final class GatewayRuntime {
             case "voice": return "com.anytech.simp.providers.voice.VoiceProvider";
             case "notifications": return "com.anytech.simp.providers.notifications.NotificationsProvider";
             case "signals": return "com.anytech.simp.providers.signals.SignalsProvider";
+            case "ui": return "com.anytech.simp.providers.ui.UiProvider";
             default: throw new IllegalStateException("Unknown provider " + feature);
         }
     }
@@ -397,25 +399,31 @@ public final class GatewayRuntime {
                     continue;
                 }
                 JsonObject record = parsed.getAsJsonObject();
-                String id = record.has("id") && record.get("id").isJsonPrimitive() && record.getAsJsonPrimitive("id").isString()
-                        ? record.get("id").getAsString() : null;
-                Long expiresAt = record.has("expiresAt") && record.get("expiresAt").isJsonPrimitive() && record.getAsJsonPrimitive("expiresAt").isNumber()
-                        ? record.get("expiresAt").getAsLong() : null;
+                String id = JournalRecords.stringField(record, "id");
+                Long expiresAt = JournalRecords.longField(record, "expiresAt");
                 if (id == null || expiresAt == null) {
                     journal.edit().remove(key).commit();
                     Log.w("SIMP", "Dropped incomplete journaled command");
                     continue;
                 }
-                if (record.has("ack") && expiresAt < now) { journal.edit().remove(key).commit(); continue; }
-                if (!record.has("frame")) {
+                if (JournalRecords.isExpiredAck(record, now)) { journal.edit().remove(key).commit(); continue; }
+                if (record.has("ack")) {
+                    if (record.has("frame")) {
+                        journal.edit().putString(key, JournalRecords.markAcknowledged(record).toString()).commit();
+                    }
+                    continue;
+                }
+                if (JournalRecords.needsCrashRecovery(id, record, inFlightCommands)) {
                     JsonObject result = result(id, "indeterminate", "App restarted during execution; command was not repeated", null);
                     record.add("frame", result); journal.edit().putString(key, record.toString()).commit();
+                } else if (!record.has("frame")) {
+                    continue;
                 } else if (!record.get("frame").isJsonObject()) {
                     journal.edit().remove(key).commit();
                     Log.w("SIMP", "Dropped journaled command with malformed frame");
                     continue;
                 }
-                if (!record.has("ack")) send(record.getAsJsonObject("frame"));
+                send(record.getAsJsonObject("frame"));
             } catch (Exception e) {
                 journal.edit().remove(key).commit();
                 Log.w("SIMP", "Dropped malformed journaled command");
@@ -447,7 +455,19 @@ public final class GatewayRuntime {
             JsonElement idEl = frame.get("commandId");
             if (idEl == null || !idEl.isJsonPrimitive() || !idEl.getAsJsonPrimitive().isString()) return;
             String key = prefix() + "command:" + idEl.getAsString();
-            if (journal.contains(key)) { JsonObject rec = JsonParser.parseString(journal.getString(key, "{}")).getAsJsonObject(); rec.addProperty("ack", true); journal.edit().putString(key, rec.toString()).commit(); }
+            if (journal.contains(key)) {
+                JsonElement parsed = JsonParser.parseString(journal.getString(key, "{}"));
+                if (!parsed.isJsonObject()) {
+                    journal.edit().remove(key).commit();
+                    return;
+                }
+                JsonObject acked = JournalRecords.markAcknowledged(parsed.getAsJsonObject());
+                if (JournalRecords.isExpiredAck(acked, System.currentTimeMillis())) {
+                    journal.edit().remove(key).commit();
+                } else {
+                    journal.edit().putString(key, acked.toString()).commit();
+                }
+            }
         } else if (kind.equals("command")) {
             dispatch(CommandVerifier.verify(frame, deviceId(), apiKey()));
         }
@@ -478,26 +498,39 @@ public final class GatewayRuntime {
         return changed;
     }
     private static JsonObject result(String id, String status, String error, JsonObject output) {
-        JsonObject result = new JsonObject(); result.addProperty("kind", "result"); result.addProperty("commandId", id); result.addProperty("status", status);
-        if (error != null) result.addProperty("error", error); if (output != null) result.add("result", output); return result;
+        return JournalRecords.boundResultFrame(id, JournalRecords.buildResult(id, status, error, output));
     }
     private void dispatch(JsonObject command) {
-        String id = command.get("id").getAsString(); String key = prefix() + "command:" + id;
-        if (journal.contains(key)) { JsonObject old = JsonParser.parseString(journal.getString(key, "{}")).getAsJsonObject(); if (old.has("frame")) send(old.getAsJsonObject("frame")); return; }
-        long expiresAt = command.get("expiresAt").getAsLong();
-        JsonObject record = new JsonObject(); record.addProperty("id", id); record.addProperty("expiresAt", expiresAt);
-        if (!journal.edit().putString(key, record.toString()).commit()) return;
-        JsonObject outcome;
-        try {
-            if (expiresAt <= System.currentTimeMillis()) throw new IllegalStateException("Command expired");
-            if (!enabled()) throw new IllegalStateException("Gateway is disabled");
-            String scope = command.get("scope").getAsString(); CapabilityProvider provider = providers.get(scope);
-            if (provider == null || !grants.contains(scope)) throw new SecurityException("Capability is not available or granted");
-            JsonObject output = provider.execute(command.get("type").getAsString(), command.getAsJsonObject("params"));
-            outcome = result(id, "succeeded", null, output);
-        } catch (Exception e) { outcome = result(id, "failed", e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage(), null); }
-        record.add("frame", outcome);
-        if (journal.edit().putString(key, record.toString()).commit()) send(outcome);
+        final String id = command.get("id").getAsString();
+        final String commandPrefix = prefix();
+        final String commandIdentity = identity;
+        final String key = commandPrefix + "command:" + id;
+        if (journal.contains(key)) {
+            JsonObject old = JsonParser.parseString(journal.getString(key, "{}")).getAsJsonObject();
+            if (old.has("frame") && old.get("frame").isJsonObject()) send(old.getAsJsonObject("frame"));
+            return;
+        }
+        final long expiresAt = command.get("expiresAt").getAsLong();
+        JournalRecords.dispatchClaimed(
+                id,
+                key,
+                expiresAt,
+                inFlightCommands,
+                work,
+                (recordKey, serialized) -> journal.edit().putString(recordKey, serialized).commit(),
+                outcome -> {
+                    if (!stopped && commandIdentity.equals(identity)) send(outcome);
+                },
+                callback -> {
+                    if (expiresAt <= System.currentTimeMillis()) throw new IllegalStateException("Command expired");
+                    if (!enabled()) throw new IllegalStateException("Gateway is disabled");
+                    String scope = command.get("scope").getAsString();
+                    CapabilityProvider provider = providers.get(scope);
+                    if (provider == null || !grants.contains(scope)) {
+                        throw new SecurityException("Capability is not available or granted");
+                    }
+                    provider.executeAsync(command.get("type").getAsString(), command.getAsJsonObject("params"), callback);
+                });
     }
     public void legacySms(String payload) { work.execute(() -> {
         if (!enabled() || !providers.containsKey("sms")) return;

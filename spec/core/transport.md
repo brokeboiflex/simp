@@ -9,11 +9,11 @@ are relative to the configured API base URL. The reference server also mounts
 
 An envelope has `version: 1`, UUID `id`, `deviceId`, `type`, `scope` (`sms` for
 `sms.*` and `mms.*`, `voice` for `voice.*`, `notifications` for
-`notifications.*`, `signals` for `signals.*`), object `params`,
+`notifications.*`, `signals` for `signals.*`, `ui` for `ui.*`), object `params`,
 `idempotencyKey` (1–128 characters), and integer Unix millisecond `createdAt`
 and `expiresAt`. Commands expire after 120 seconds (`120000` ms) by default
 (minimum `1000` ms / 1 second; maximum `300000` ms for `voice`, `notifications`,
-and `signals`; `86400000` ms / 24 hours for `sms` and `mms`). Reusing a key with
+`signals`, and `ui`; `86400000` ms / 24 hours for `sms` and `mms`). Reusing a key with
 different type/params is a 409. Each device executes a command at most once. The
 phone journals an execution claim before performing a side effect; if it crashes
 in that interval, it reports `indeterminate` instead of repeating a call or SMS.
@@ -47,13 +47,13 @@ or carrier delivery. SMS status remains on the existing status endpoint.
 
 `GET /devices/{id}/socket` upgrades to WebSocket using `x-api-key`. Server sends
 pending signed commands on connect and after each heartbeat. Phone sends
-`{kind:"hello",capabilities:["sms","voice","notifications","signals"],health:{...}}`
+`{kind:"hello",capabilities:["sms","voice","notifications","signals","ui"],health:{...}}`
 (advertising the device's compiled/available subset of scopes),
 `{kind:"heartbeat",capabilities:[...],health:{...}}` every 25 seconds,
 `{kind:"result",...}` using the REST result fields, and
 `{kind:"event",id,type,data}` for device events (`voice.*` requires the `voice`
 grant, `notifications.*` requires `notifications`, and `signals.*` requires
-`signals`). Event `id` MUST be a UUID (matched case-insensitively per
+`signals`; `ui` is on-demand only and emits no stored device events). Event `id` MUST be a UUID (matched case-insensitively per
 `../data-model.md`). The server replies to hello/heartbeat with
 `{kind:"ready",grants,capabilities,health,lastSeenAt}` and results with
 `{kind:"result.ack",commandId}`. The server acknowledges events as
@@ -143,15 +143,19 @@ in `simp_state`. Device keys are `device:<uuid>` with the lowercase device ID
 `enrollment:<token-sha256>`. Idempotency keys use
 `idempotency:<deviceId>:<key-sha256>` and preserve the original envelope/expiry
 even after the command history is compacted. A retry never extends its expiry.
-Device state retains at most 500 events and 100 completed commands; older history
-may be compacted sooner to keep the state below Firestore's document-size limit.
+Device state retains at most 500 events and 100 completed commands (capped
+independently at 262144 UTF-8 bytes of completed commands while always keeping
+the just-completed / newest completed command). Older history may be compacted
+sooner to keep the state below Firestore's document-size limit; older completed
+commands are pruned **before** any retained event is evicted so large command
+results (such as `ui.screenshot` or `ui.tree`) never starve `events`.
 A full pending queue returns 429 instead of discarding an unexecuted command.
 No database imports belong in SDK core.
 
 ## Enrollment
 
 `POST /enrollments` (admin) accepts `{scopes:[...]}` (any non-duplicate subset
-of `sms`, `voice`, `notifications`, `signals`) and returns a
+of `sms`, `voice`, `notifications`, `signals`, `ui`) and returns a
 one-use opaque token, valid for 15 minutes. A host MAY supply the token: at least
 32 random bytes, or a keyed hash under a secret only it holds of a value unique to
 the enrollment, so it can return the same token to a retried request without storing it. `POST /devices` requires that token

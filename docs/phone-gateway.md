@@ -16,12 +16,13 @@ certification. The current evidence is in [validation.md](validation.md).
 | MMS send/receive | As SMS, plus MMS service on the SIM, mobile data allowed for the carrier's MMS APN, `RECEIVE_MMS`, and a default SMS app that downloads MMS automatically | Mobile data off, carrier MMS size limit, default SMS app with auto-download disabled |
 | Notifications | Android 7+ (API 24), local Notification mirroring toggle, Android Notification Access granted in system settings, server `notifications` grant | Local toggle off, Notification Access revoked, missing `notifications` grant, `allowPackages`/`denyPackages` filtering, Android 14+ BAL on Activity-launching actions |
 | Signals & logs | Android 7+ (API 24), local Signals & logs toggle, server `signals` grant, plus `READ_PHONE_STATE`/`READ_PHONE_NUMBERS` (SIM/radio), `READ_CALL_LOG` (call log), `READ_SMS` (SMS log) as needed | Local toggle off, missing `signals` grant, denied log/phone permissions (missing log permissions fail only the corresponding log query) |
+| UI automation | Android 7+ (API 24; Android 11+ / API 30 for `ui.screenshot`), local UI automation toggle, Android Accessibility Access granted in system settings (on Android 13+ sideloaded APKs, allow restricted settings in App info first), server `ui` grant | Local toggle off, Accessibility Access revoked, missing `ui` grant, `FLAG_SECURE` windows on screenshots, or SIMP's own UI in the foreground |
 | SIP or raw SIM audio | Android 11+ (API 30), all local voice consent steps below, usable telephony RX/TX or Android 13+ call-redirection implementation | Some vendor audio HALs expose routes but return silence or reject injection |
 | Shizuku privilege | Shizuku v13+ with working UserService startup, running as shell or root, SIMP explicitly authorized | Debugging disabled, Shizuku killed, incompatible vendor framework, or phone reboot; see [Reboot & unattended operation](#reboot--unattended-operation) |
 | Always-on operation | Gateway and background service enabled, network access to backend/PBX, vendor battery optimization exemption, continuous power | Force stop prevents broadcasts and wake delivery; PIN/BFU lock or Doze/OEM restrictions can block boot or sockets |
 | SIM selection | An active, enabled subscription; explicit one-based physical SIM slot or an unambiguous Android default | eSIM/carrier restrictions or ambiguous dual-SIM defaults |
 
-No model whitelist is used. SMS, notifications, and signals do not need Shizuku, root, or the default phone
+No model whitelist is used. SMS, notifications, signals, and UI automation do not need Shizuku, root, or the default phone
 role. Voice uses a shell-attributed Shizuku UserService, tries Android 13+
 call-redirection audio, then direct telephony RX/TX routing. Later calls try the
 route that last started first, saving the failed attempt's startup time. It fails with a
@@ -97,7 +98,7 @@ set `JAVA_HOME=/opt/homebrew/opt/openjdk@17` for Gradle; `firebase-tools`'
 Firestore emulator separately requires JDK 21+.
 
 ```sh
-tools/make-apk.sh --brand simp --features sms,voice,notifications,signals
+tools/make-apk.sh --brand simp --features sms,voice,notifications,signals,ui
 adb install android/app/build/outputs/apk/dev/debug/app-dev-debug.apk
 ```
 

@@ -2,8 +2,9 @@
 
 Read [core/transport.md](core/transport.md), [core/auth.md](core/auth.md),
 [Sender SMS](modules/sms/README.md), [voice](modules/voice/README.md),
-[notifications](modules/notifications/README.md) and
-[signals](modules/signals/README.md) first for the Phase 0–2 control plane.
+[notifications](modules/notifications/README.md),
+[signals](modules/signals/README.md) and
+[ui](modules/ui/README.md) first for the Phase 0–3 control plane.
 Existing SMS contracts below remain in force.
 
 This directory is the **authoritative source of truth** for the Anytech Sender

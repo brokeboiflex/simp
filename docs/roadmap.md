@@ -3,10 +3,10 @@
 **SIMP** = **S**hizuku-**I**ntegrated **M**obile **P**roxy.
 
 Status: **Phases 0–2 implemented and accepted live on one single-SIM Android 14
-phone** (SDK `0.3.0`, CLI/MCP `0.2.0`, Android `1.2.0` / `versionCode 3`;
-updated 2026-12-16; dual-active-SIM hardware and other Android/OEM images
-remain unverified). See [setup and requirements](phone-gateway.md) and
-[validation evidence](validation.md). Phases 3 onward remain proposals.
+phone; Phase 3 (`ui`) implemented across spec, SDK, CLI/MCP and Android** (dual-active-SIM
+hardware and other Android/OEM images remain unverified). See
+[setup and requirements](phone-gateway.md) and
+[validation evidence](validation.md). Phases 4 onward remain proposals.
 
 Scope: this repo ships the phone apps (built per brand and feature set), the
 protocol in `spec/` and SDKs. It does not operate a hosted service; `server/`
@@ -94,10 +94,10 @@ simp/
       sms/                    # today's sms + fcm + webhook specs, moved here
       voice/                  # NEW — SIP trunk + raw audio stream
       notifications/          # notification mirroring, filtering, dismissal and actions
-      signals/                # battery, network, SIM/radio status and call/SMS log sync
-      ui-automation/          # future
-      screen/                 # future
-      device-data/            # future
+      signals/                  # battery, network, SIM/radio status and call/SMS log sync
+      ui/                       # UI automation (AccessibilityService hierarchy, actions, gestures, screenshots)
+      screen/                   # future — screen stream + input (scrcpy-server + @yume-chan/scrcpy)
+      data/                     # future — contacts, clipboard, files, apps
     openapi.yaml
     proto/                    # gRPC definitions (later)
   android/                    # the bridge app
@@ -190,18 +190,62 @@ webhooks, live FCM wake on socketless HTTP pull, `adb reboot` survival, and live
 `simp-mcp` stdio (dual-active-SIM hardware and other Android/OEM images remain
 unverified; see [validation evidence](validation.md#phase-2-acceptance-2026-12-16)).
 
-### Phase 3 — UI automation · ~3–4 weeks
-`AccessibilityService` provider: read the on-screen element tree; tap, type,
-scroll; run scripted flows. Command protocol for element queries and actions.
+### Phase 3 — UI automation (`ui`) · ~1.5–2 weeks (reuse-first)
+Reboot-safe `AccessibilityService` provider (`:providers:ui`, no ADB or Shizuku
+required): uses a lean hybrid `AccessibilityService` hierarchy and compact schema
+combining [Maestro](https://github.com/mobile-dev-inc/Maestro)'s `ui_schema`,
+`isShowingHintText`, and `WebView` visibility rules with
+[openclaw-android](https://github.com/8crsk/openclaw-android)'s z-ordered window
+occlusion subtraction and numeric bounds, plus `snapshotId + nodeId` addressing
+and password-oracle redaction. Calls Android SDK primitives directly for node
+actions and full UTF-8 text entry
+(`AccessibilityNodeInfo.performAction` / `ACTION_SET_TEXT`), multi-touch
+gestures (`AccessibilityService.dispatchGesture`), global navigation keys
+(`performGlobalAction`), and headless single-frame screenshots on Android 11+
+(`AccessibilityService.takeScreenshot`). Avoids AGPL `mobilerun-portal` and
+two-APK `am instrument` runners (`appium-uiautomator2-server`) that would break
+single-APK branding and reboot survival.
 
-### Phase 4 — Screen capture + input · ~3–4 weeks
-`MediaProjection` screen stream over WebSocket + input injection via Shizuku
-(scrcpy-style). The highest-bandwidth capability; depends on the persistent
-channel from Phase 0.
+### Phase 4 — Screen capture + input (`screen`) · ~1.5–2 weeks (reuse-first; `uid 2000` spike verified 2026-12-19)
+Replaces custom `MediaProjection` capture (which forces an interactive on-screen
+consent prompt on every new capture session on Android 14+) by embedding the
+unmodified official [`scrcpy-server-v3.3.3`](https://github.com/Genymobile/scrcpy/releases/tag/v3.3.3)
+JAR (Apache-2.0) and launching it via `app_process` inside SIMP's Shizuku
+`UserService` (`uid 2000`). The broker bridges `scrcpy-server`'s abstract
+`LocalSocket` video and control streams over `ParcelFileDescriptor` socket pairs
+to the app, which multiplexes them onto a paired binary gateway WebSocket
+(`/devices/{id}/screen/{sessionId}`, generalizing Phase 1's raw-audio relay).
+TypeScript/browser consumers parse video frames and serialize binary control
+messages directly with [`@yume-chan/scrcpy@2.3.0`](https://www.npmjs.com/package/@yume-chan/scrcpy)
+(MIT) and `@yume-chan/scrcpy-decoder-webcodecs` / `tinyh264`.
 
-### Phase 5 — Device data & app management · ~2–3 weeks
-Contacts, clipboard, files/media, app install/launch/uninstall. Mostly through
-the Shizuku broker.
+*2026-12-19 on-device spike (`Xiaomi 23129RN51X`, Android 14 / API 34):*
+verified `uid 2000` APK asset read, `LocalServerSocket` + `app_process` launch
+of unmodified `scrcpy-server-v3.3.3`, headless `DisplayManager` wake + capture
+(`312x720` via `c2.mtk.avc.encoder`, zero `MediaProjection` prompt, zero SELinux
+denials on capture/encode/input), `ParcelFileDescriptor.createSocketPair()`
+bridging, `@yume-chan/scrcpy@2.3.0` H.264 stream parsing, and bidirectional
+`ScrcpyControlMessageSerializer` touch-swipe injection unlocking the lockscreen.
+Full `Shizuku.bindUserService` wiring and gateway WebSocket relay remain to be
+implemented.
+
+### Phase 5 — Device data & app management (`data`) · ~1.5–2 weeks (reuse-first)
+Splits `:providers:data` into a reboot-safe standard-permission tier and a
+Shizuku `uid 2000` tier, transferring arbitrary-sized files and APKs through an
+ephemeral paired HTTP stream pipe (`/devices/{id}/streams/{streamId}`) with zero
+database/Firestore blob storage:
+- **Contacts** (no Shizuku): [`vestrel00/contacts-android` `0.3.2`](https://github.com/vestrel00/contacts-android/tree/0.3.2) (Apache-2.0).
+- **Clipboard** (foreground `ClipboardManager`, or background `uid 2000`):
+  vendored [`FakeContext`](https://github.com/Genymobile/scrcpy/blob/v3.3.3/server/src/main/java/com/genymobile/scrcpy/FakeContext.java)
+  and [`ClipboardManager`](https://github.com/Genymobile/scrcpy/blob/v3.3.3/server/src/main/java/com/genymobile/scrcpy/wrappers/ClipboardManager.java)
+  from `scrcpy` `v3.3.3` (Apache-2.0).
+- **Files/media** (local storage, or shell-visible paths under `uid 2000` /
+  future root): [`topjohnwu/libsu:nio` `6.0.0`](https://github.com/topjohnwu/libsu/tree/master/nio)
+  (`FileSystemManager.getService()` / `getRemote()`, Apache-2.0).
+- **Apps**: `PackageManager` for list/launch (no Shizuku), plus vendored
+  [`PackageInstallerUtils`](https://github.com/RikkaApps/Shizuku-API/blob/master/demo/src/main/java/rikka/shizuku/demo/util/PackageInstallerUtils.java)
+  from `RikkaApps/Shizuku-API` (MIT) for silent `uid 2000` streaming APK
+  install/uninstall.
 
 ### Phase 6+ — SDKs & bindings
 gRPC binding, more SDK languages.

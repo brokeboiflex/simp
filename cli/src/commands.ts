@@ -5,8 +5,8 @@
  * spec/openapi.yaml. Schemas check shape only; the gateway owns the rules.
  */
 
-import { readFile, writeFile } from "node:fs/promises";
-import { basename, extname, resolve } from "node:path";
+import { lstat, readFile, stat, writeFile } from "node:fs/promises";
+import { basename, dirname, extname, resolve } from "node:path";
 import { z } from "zod/v4";
 import type { Client } from "./client";
 
@@ -48,8 +48,8 @@ function setupLink(url: string, credential: Record<string, string>): string {
 // Any 8-4-4-4-12 hex, any case: the gateway's own check (spec/data-model.md, `id`).
 const deviceId = z.guid().describe("Device id.");
 const scopes = z
-  .array(z.enum(["sms", "voice", "notifications", "signals"]))
-  .describe("Capability scopes: sms, voice, notifications, signals.");
+  .array(z.enum(["sms", "voice", "notifications", "signals", "ui"]))
+  .describe("Capability scopes: sms, voice, notifications, signals, ui.");
 const phoneUrl = z
   .url({ protocol: /^https?$/ })
   .optional()
@@ -159,11 +159,12 @@ function deviceInfo(clearable: boolean) {
 }
 
 /**
- * Queued device commands (`voice.*`, `notifications.*`, `signals.*`) share one
- * route; the result omits params, which can hold SIP credentials or filters.
+ * Queued device commands (`voice.*`, `notifications.*`, `signals.*`, `ui.*`)
+ * share one route; the result omits params, which can hold SIP credentials,
+ * filters, or typed text.
  */
 function deviceCommand(
-  scope: "voice" | "notifications" | "signals",
+  scope: "voice" | "notifications" | "signals" | "ui",
   name: string,
   description: string,
   params: z.ZodRawShape,
@@ -212,6 +213,224 @@ const signals = (
   description: string,
   params: z.ZodRawShape,
 ) => deviceCommand("signals", name, description, params);
+const uiWaitMs = z
+  .number()
+  .int()
+  .min(100)
+  .max(30000)
+  .optional()
+  .describe(
+    "Poll up to this many ms for the phone to finish and return the command outcome (client-side only).",
+  );
+const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+async function pollCommand(
+  client: Client,
+  deviceId: string,
+  commandId: string,
+  budgetMs: number,
+): Promise<Record<string, any>> {
+  const deadline = Date.now() + budgetMs;
+  const delays = [100, 150, 250, 500, 1000];
+  let attempt = 0;
+  let record: Record<string, any> | undefined;
+  while (true) {
+    const remaining = deadline - Date.now();
+    if (record !== undefined && remaining <= 0) return record;
+    const wait = Math.min(
+      delays[Math.min(attempt, delays.length - 1)]!,
+      Math.max(0, remaining),
+    );
+    if (wait > 0) await sleep(wait);
+    attempt++;
+    record = (await client.request(
+      "GET",
+      route("devices", deviceId, "commands", commandId),
+    )) as Record<string, any>;
+    if (record.status !== "pending") return record;
+  }
+}
+
+function formatPolledCommand(record: Record<string, any>) {
+  if (record.status === "pending") {
+    return { commandId: record.id, status: "pending" };
+  }
+  if (record.status !== "succeeded") {
+    return {
+      commandId: record.id,
+      type: record.type,
+      status: record.status,
+      ...(record.error !== undefined ? { error: record.error } : {}),
+      ...(record.finishedAt !== undefined ? { finishedAt: record.finishedAt } : {}),
+    };
+  }
+  return {
+    commandId: record.id,
+    type: record.type,
+    status: record.status,
+    result: record.result,
+    ...(record.finishedAt !== undefined ? { finishedAt: record.finishedAt } : {}),
+  };
+}
+
+const ui = (
+  name: string,
+  description: string,
+  params: z.ZodRawShape,
+) =>
+  define({
+    path: ["ui", name.replaceAll("_", "-")],
+    tool: `ui_${name}`,
+    description: `${description} Without waitMs, returns the queued command id; with waitMs, polls and returns the command outcome.`,
+    positional: ["deviceId"],
+    input: z.object({ deviceId, ...params, waitMs: uiWaitMs, idempotencyKey }),
+    async run({ client }, input) {
+      const { deviceId, idempotencyKey, waitMs, ...rest } = input as Record<
+        string,
+        any
+      >;
+      const queued = (await client.request(
+        "POST",
+        route("devices", deviceId, "commands"),
+        {
+          body: { type: `ui.${name}`, params: rest, idempotencyKey },
+        },
+      )) as Record<string, any>;
+      if (waitMs === undefined) {
+        return { commandId: queued.id, status: queued.status };
+      }
+      if (queued.status !== "pending") {
+        return formatPolledCommand(queued);
+      }
+      return formatPolledCommand(
+        await pollCommand(client, deviceId, queued.id, waitMs),
+      );
+    },
+  });
+
+const uiSnapshotRef = {
+  snapshotId: z
+    .string()
+    .min(1)
+    .max(128)
+    .optional()
+    .describe("Snapshot id returned by ui_tree or ui_find (pair with nodeId)."),
+  nodeId: z
+    .number()
+    .int()
+    .min(1)
+    .max(100000)
+    .optional()
+    .describe("Node id from the referenced snapshot (pair with snapshotId)."),
+};
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const codePointRange = (min: number, max: number) =>
+  z.string().refine((v) => {
+    if (v.length > max * 2 || LONE_SURROGATE_RE.test(v)) return false;
+    const len = [...v].length;
+    return len >= min && len <= max;
+  }, `Expected well-formed ${min}-${max} Unicode characters`);
+
+const uiSelector = {
+  text: codePointRange(1, 512).optional().describe("Exact node text match."),
+  textContains: codePointRange(1, 512)
+    .optional()
+    .describe("Case-insensitive substring match on node text."),
+  description: codePointRange(1, 512)
+    .optional()
+    .describe("Exact contentDescription match."),
+  descriptionContains: codePointRange(1, 512)
+    .optional()
+    .describe("Case-insensitive substring match on contentDescription."),
+  hint: codePointRange(1, 512)
+    .optional()
+    .describe("Exact hintText match (Android 8+)."),
+  resourceId: z
+    .string()
+    .min(1)
+    .max(256)
+    .optional()
+    .describe("Full viewIdResourceName or suffix after :id/."),
+  className: z
+    .string()
+    .min(1)
+    .max(256)
+    .optional()
+    .describe("Full class name or simple class name suffix (e.g. Button)."),
+  packageName: z
+    .string()
+    .min(1)
+    .max(256)
+    .optional()
+    .describe("Exact Android package name."),
+  clickable: z.boolean().optional().describe("Match clickable state."),
+  editable: z.boolean().optional().describe("Match editable state."),
+  scrollable: z.boolean().optional().describe("Match scrollable state."),
+  focused: z.boolean().optional().describe("Match focused state."),
+  checked: z.boolean().optional().describe("Match checked state."),
+  enabled: z.boolean().optional().describe("Match enabled state."),
+};
+const uiTypeSelector = {
+  textContains: uiSelector.textContains,
+  description: uiSelector.description,
+  descriptionContains: uiSelector.descriptionContains,
+  hint: uiSelector.hint,
+  resourceId: uiSelector.resourceId,
+  className: uiSelector.className,
+  packageName: uiSelector.packageName,
+  clickable: uiSelector.clickable,
+  editable: uiSelector.editable,
+  scrollable: uiSelector.scrollable,
+  focused: uiSelector.focused,
+  checked: uiSelector.checked,
+  enabled: uiSelector.enabled,
+};
+const uiWindowOptions = {
+  singleWindow: z
+    .boolean()
+    .optional()
+    .describe("Only inspect rootInActiveWindow instead of all interactive windows."),
+  includeInvisible: z
+    .boolean()
+    .optional()
+    .describe("Include nodes reported invisible to the user."),
+  includeOccluded: z
+    .boolean()
+    .optional()
+    .describe("Include nodes occluded behind higher-z windows (dialogs, IME)."),
+};
+const uiIndex = z
+  .number()
+  .int()
+  .min(0)
+  .max(499)
+  .optional()
+  .describe("0-based match index when selector matches multiple nodes (default 0).");
+const uiStrokePoint = z.strictObject({
+  x: z.number().int().min(0).max(32767).describe("Screen X pixel coordinate."),
+  y: z.number().int().min(0).max(32767).describe("Screen Y pixel coordinate."),
+});
+const uiStroke = z.strictObject({
+  points: z
+    .array(uiStrokePoint)
+    .min(1)
+    .max(64)
+    .describe("1 point for tap/hold, 2+ points for swipe/drag/curve."),
+  startTimeMs: z
+    .number()
+    .int()
+    .min(0)
+    .max(10000)
+    .optional()
+    .describe("Delay before stroke starts, in ms (default 0)."),
+  durationMs: z
+    .number()
+    .int()
+    .min(1)
+    .max(10000)
+    .describe("Stroke duration in ms (1-10000)."),
+});
 
 const logCursor = {
   since: z
@@ -262,7 +481,7 @@ export const commands: Command[] = [
     path: ["enroll"],
     tool: "create_enrollment",
     description:
-      "Create a one-use 15-minute phone enrollment token for capability scopes (sms, voice, notifications, signals). Explicit Android local consent is also required. Returns it with setupLink, a credential that SIMP on the phone scans as a QR code to set its server URL and register.",
+      "Create a one-use 15-minute phone enrollment token for capability scopes (sms, voice, notifications, signals, ui). Explicit Android local consent is also required. Returns it with setupLink, a credential that SIMP on the phone scans as a QR code to set its server URL and register.",
     input: z.object({ scopes, phoneUrl }),
     async run({ client }, { scopes, phoneUrl }) {
       const enrollment = (await client.request("POST", "enrollments", {
@@ -340,7 +559,7 @@ export const commands: Command[] = [
     path: ["devices", "capabilities"],
     tool: "device_capabilities",
     description:
-      "Read phone capabilities, grants, last heartbeat, online state, and provider health (SMS, voice, notifications, signals).",
+      "Read phone capabilities, grants, last heartbeat, online state, and provider health (SMS, voice, notifications, signals, ui).",
     positional: ["deviceId"],
     input: z.object({ deviceId }),
     run: ({ client }, { deviceId }) =>
@@ -350,12 +569,12 @@ export const commands: Command[] = [
     path: ["devices", "scopes"],
     tool: "set_device_scopes",
     description:
-      "Grant or revoke a device's capability scopes (sms, voice, notifications, signals). Explicit Android local consent is also required.",
+      "Grant or revoke a device's capability scopes (sms, voice, notifications, signals, ui). Explicit Android local consent is also required.",
     positional: ["deviceId"],
     input: z.object({
       deviceId,
       scopes: scopes.describe(
-        "Capability scopes: sms, voice, notifications, signals. Pass [] to revoke all.",
+        "Capability scopes: sms, voice, notifications, signals, ui. Pass [] to revoke all.",
       ),
     }),
     run: ({ client }, { deviceId, scopes }) =>
@@ -801,6 +1020,317 @@ export const commands: Command[] = [
       .max(2000)
       .optional()
       .describe("Max characters per message body (0-2000, default 1000)."),
+  }),
+
+  ui(
+    "tree",
+    "Queue an on-demand UI hierarchy snapshot from Android AccessibilityService (compact LLM JSON, indented text, or verbose JSON).",
+    {
+      format: z
+        .enum(["compact", "text", "json"])
+        .optional()
+        .describe("Output format: compact (default), text, or json."),
+      ...uiWindowOptions,
+      maxDepth: z
+        .number()
+        .int()
+        .min(1)
+        .max(50)
+        .optional()
+        .describe("Maximum traversal depth (1-50, default 30)."),
+      maxNodes: z
+        .number()
+        .int()
+        .min(1)
+        .max(500)
+        .optional()
+        .describe("Maximum nodes returned (1-500, default 250)."),
+      packageName: z
+        .string()
+        .min(1)
+        .max(256)
+        .optional()
+        .describe("Restrict hierarchy to windows belonging to this package."),
+    },
+  ),
+  ui(
+    "find",
+    "Queue a selector query across interactive windows without transferring the full UI tree. Returns flat matching nodes and a snapshotId.",
+    {
+      ...uiSelector,
+      ...uiWindowOptions,
+      limit: z
+        .number()
+        .int()
+        .min(1)
+        .max(100)
+        .optional()
+        .describe("Maximum matching nodes returned (1-100, default 25)."),
+    },
+  ),
+  ui(
+    "tap",
+    "Queue a tap, double-tap, or long-press targeting a snapshot node (snapshotId+nodeId), a selector (+ optional index), or screen coordinates (x+y).",
+    {
+      ...uiSnapshotRef,
+      ...uiSelector,
+      index: uiIndex,
+      x: z.number().int().min(0).max(32767).optional().describe("Screen X pixel coordinate (pair with y)."),
+      y: z.number().int().min(0).max(32767).optional().describe("Screen Y pixel coordinate (pair with x)."),
+      longPress: z.boolean().optional().describe("Perform a long press instead of a tap."),
+      doubleTap: z.boolean().optional().describe("Perform a double tap (cannot combine with longPress or durationMs)."),
+      durationMs: z
+        .number()
+        .int()
+        .min(1)
+        .max(10000)
+        .optional()
+        .describe("Gesture duration in ms (400-10000 when longPress is true, else 1-10000)."),
+      fallbackToGesture: z
+        .boolean()
+        .optional()
+        .describe("Fall back to coordinate gesture tap if ACTION_CLICK/LONG_CLICK fails (default true)."),
+    },
+  ),
+  ui(
+    "type",
+    "Queue full Unicode text entry, append, or clear on an editable node via ACTION_SET_TEXT (defaults to the focused editable field).",
+    {
+      ...uiSnapshotRef,
+      ...uiTypeSelector,
+      index: uiIndex,
+      text: codePointRange(0, 4000)
+        .optional()
+        .describe("Text to set or append (required for replace/append; omit for clear)."),
+      mode: z
+        .enum(["replace", "append", "clear"])
+        .optional()
+        .describe("Update mode: replace (default), append, or clear."),
+      submit: z
+        .boolean()
+        .optional()
+        .describe("Send ACTION_IME_ENTER after updating text (Android 11+)."),
+    },
+  ),
+  ui(
+    "scroll",
+    "Queue a directional scroll on a container or screen, optionally looping until a target node appears.",
+    {
+      direction: z
+        .enum(["up", "down", "left", "right"])
+        .describe("Content direction to reveal: down, up, right, or left."),
+      ...uiSnapshotRef,
+      steps: z
+        .number()
+        .int()
+        .min(1)
+        .max(20)
+        .optional()
+        .describe("Scroll attempts (1-20; default 1, or 10 when find* is set)."),
+      durationMs: z
+        .number()
+        .int()
+        .min(100)
+        .max(2000)
+        .optional()
+        .describe("Swipe duration in ms when falling back to gesture (default 300)."),
+      settleMs: z
+        .number()
+        .int()
+        .min(100)
+        .max(2000)
+        .optional()
+        .describe("Wait after each scroll step in ms (default 400)."),
+      timeoutMs: z
+        .number()
+        .int()
+        .min(1000)
+        .max(30000)
+        .optional()
+        .describe("Total on-device scroll time limit in ms (1000-30000, default 15000)."),
+      findTextContains: codePointRange(1, 512)
+        .optional()
+        .describe("Stop when a visible node's text contains this substring (case-insensitive)."),
+      findDescriptionContains: codePointRange(1, 512)
+        .optional()
+        .describe("Stop when a visible node's contentDescription contains this substring."),
+      findResourceId: z
+        .string()
+        .min(1)
+        .max(256)
+        .optional()
+        .describe("Stop when a visible node matches this resourceId or :id/ suffix."),
+    },
+  ),
+  ui(
+    "gesture",
+    "Queue an arbitrary single- or multi-touch gesture (taps, swipes, drags, curves, pinch/zoom).",
+    {
+      strokes: z
+        .array(uiStroke)
+        .min(1)
+        .max(10)
+        .describe("JSON array of 1-10 strokes ({points:[{x,y}], startTimeMs?, durationMs})."),
+    },
+  ),
+  ui(
+    "global",
+    "Queue an Android global navigation action via AccessibilityService.performGlobalAction.",
+    {
+      action: z
+        .enum([
+          "back",
+          "home",
+          "recents",
+          "notifications",
+          "quick_settings",
+          "power_dialog",
+          "lock_screen",
+          "dismiss_notification_shade",
+          "toggle_split_screen",
+        ])
+        .describe("Global action name (lock_screen requires API 28+; dismiss_notification_shade API 31+)."),
+    },
+  ),
+  ui(
+    "wait",
+    "Queue a poll waiting for a selector to appear/disappear or for UI accessibility events to settle.",
+    {
+      state: z
+        .enum(["present", "gone", "idle"])
+        .optional()
+        .describe("Condition to wait for: present (default), gone, or idle."),
+      ...uiSelector,
+      timeoutMs: z
+        .number()
+        .int()
+        .min(100)
+        .max(30000)
+        .optional()
+        .describe("Max wait time in ms (100-30000, default 5000)."),
+      pollIntervalMs: z
+        .number()
+        .int()
+        .min(100)
+        .max(2000)
+        .optional()
+        .describe("Poll interval in ms for present/gone (100-2000, default 250)."),
+      quietPeriodMs: z
+        .number()
+        .int()
+        .min(100)
+        .max(5000)
+        .optional()
+        .describe("Required quiet window in ms for state=idle (100-5000, default 500)."),
+    },
+  ),
+  define({
+    path: ["ui", "screenshot"],
+    tool: "ui_screenshot",
+    description:
+      "Queue a headless single-frame screenshot (Android 11+, downscaled WebP/JPEG within the 128 KiB result budget). Without waitMs/out, returns the queued command id; with waitMs, polls and returns metadata plus inline base64 data (MCP ImageContent); with out, polls (default 15000 ms) and writes decoded bytes to a new file without overwriting.",
+    positional: ["deviceId"],
+    input: z.object({
+      deviceId,
+      format: z
+        .enum(["webp", "jpeg"])
+        .optional()
+        .describe("Image format: webp (default) or jpeg."),
+      maxDimension: z
+        .number()
+        .int()
+        .min(160)
+        .max(2048)
+        .optional()
+        .describe("Longest image side in pixels (160-2048, default 1024)."),
+      quality: z
+        .number()
+        .int()
+        .min(10)
+        .max(95)
+        .optional()
+        .describe("Initial encoder quality (10-95, default 70)."),
+      maxBytes: z
+        .number()
+        .int()
+        .min(4096)
+        .max(90000)
+        .optional()
+        .describe("Raw encoded image byte cap (4096-90000, default 72000)."),
+      waitMs: uiWaitMs.describe(
+        "Poll up to this many ms for the phone to finish (default 15000 when out is set).",
+      ),
+      out: z
+        .string()
+        .min(1)
+        .optional()
+        .describe(
+          "New file for decoded image bytes on the machine running simp or simp-mcp. Never overwrites an existing file.",
+        ),
+      idempotencyKey,
+    }),
+    async run({ client }, { deviceId, idempotencyKey, waitMs, out, ...params }) {
+      const targetPath = out === undefined ? undefined : resolve(out);
+      if (targetPath !== undefined) {
+        const parent = dirname(targetPath);
+        const parentIsDir = await stat(parent).then(
+          (s) => s.isDirectory(),
+          () => false,
+        );
+        if (!parentIsDir) {
+          throw new Error(
+            `cannot write ${targetPath}: parent directory does not exist`,
+          );
+        }
+        const exists = await lstat(targetPath).then(() => true, () => false);
+        if (exists) throw new Error(`cannot write ${targetPath}: file already exists`);
+      }
+      const queued = (await client.request(
+        "POST",
+        route("devices", deviceId, "commands"),
+        {
+          body: { type: "ui.screenshot", params, idempotencyKey },
+        },
+      )) as Record<string, any>;
+      if (targetPath === undefined && waitMs === undefined) {
+        return { commandId: queued.id, status: queued.status };
+      }
+      const budgetMs = waitMs ?? 15000;
+      const record =
+        queued.status !== "pending"
+          ? queued
+          : await pollCommand(client, deviceId, queued.id, budgetMs);
+      if (targetPath === undefined) {
+        return formatPolledCommand(record);
+      }
+      if (record.status === "pending") {
+        throw new Error(
+          `screenshot command ${queued.id} is still pending after ${budgetMs} ms; read it later with command_result`,
+        );
+      }
+      if (record.status !== "succeeded") {
+        throw new Error(
+          `screenshot command ${queued.id} ${record.status}${record.error ? `: ${record.error}` : ""}`,
+        );
+      }
+      const res = record.result;
+      if (!res || typeof res !== "object" || typeof res.data !== "string" || !res.data.length) {
+        throw new Error(`screenshot command ${queued.id} returned no image data`);
+      }
+      const { data, ...metadata } = res as Record<string, unknown>;
+      await writeFile(targetPath, Buffer.from(String(data), "base64"), {
+        flag: "wx",
+      }).catch((error: Error) => {
+        throw new Error(`cannot write ${targetPath}: ${error.message}`);
+      });
+      return {
+        commandId: record.id,
+        type: record.type,
+        status: record.status,
+        result: { ...metadata, path: targetPath },
+        ...(record.finishedAt !== undefined ? { finishedAt: record.finishedAt } : {}),
+      };
+    },
   }),
 
   define({

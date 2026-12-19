@@ -1,7 +1,7 @@
 // Cases follow spec/openapi.yaml and docs/phone-gateway.md; the gateway under
 // test is the reference host on PGlite, reached over real HTTP.
 import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PGlite } from "@electric-sql/pglite";
@@ -1292,6 +1292,396 @@ test("notifications action (button + inline reply) and device-event webhooks rou
     [["webhooks", "create", "--delivery-url", "https://example.invalid/h", "--signing-secret", "0123456789abcdef", "--events", "bogus.event"], "--events"],
   ] as Array<[string[], string]>) {
     const res = await f.cli(args);
+    expect(res.code).toBe(2);
+    expect(res.stderr).toContain(message);
+  }
+  expect(f.requests.length).toBe(before);
+});
+
+test("ui scope, all 9 ui commands, screenshot --out/--wait-ms, and strict validation round-trip over HTTP", async () => {
+  const f = await setup();
+  const phone = await f.enrollPhone(["sms", "ui"]);
+  expect((await f.cli(["devices", "capabilities", phone.id])).json().grants).toEqual(["sms", "ui"]);
+  expect(
+    (await f.cli([
+      "devices", "scopes", phone.id,
+      "--scopes", "sms",
+      "--scopes", "voice",
+      "--scopes", "notifications",
+      "--scopes", "signals",
+      "--scopes", "ui",
+    ])).json(),
+  ).toEqual({ grants: ["sms", "voice", "notifications", "signals", "ui"] });
+
+  const pullPending = async () => {
+    const res: any = await (
+      await fetch(new URL(`devices/${phone.id}/commands`, f.server.url), {
+        headers: { "x-api-key": phone.apiKey },
+      })
+    ).json();
+    return res.data.map((d: any) =>
+      JSON.parse(Buffer.from(d.payload, "base64url").toString()),
+    );
+  };
+  const complete = async (commandId: string, body: Record<string, unknown>) => {
+    const res = await fetch(new URL(`devices/${phone.id}/results`, f.server.url), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "x-api-key": phone.apiKey },
+      body: JSON.stringify({ commandId, ...body }),
+    });
+    expect(res.status).toBe(200);
+  };
+
+  // Queue all 9 ui commands (including immediate ui screenshot without out/waitMs).
+  expect((await f.cli([
+    "ui", "tree", phone.id,
+    "--format", "compact",
+    "--single-window",
+    "--max-depth", "20",
+    "--max-nodes", "150",
+    "--package-name", "com.example.app",
+    "--idempotency-key", "ui-tree-1",
+  ])).code).toBe(0);
+  expect((await f.cli([
+    "ui", "find", phone.id,
+    "--text-contains", "Save",
+    "--clickable",
+    "--limit", "10",
+    "--idempotency-key", "ui-find-1",
+  ])).code).toBe(0);
+  expect((await f.cli([
+    "ui", "tap", phone.id,
+    "--snapshot-id", "snap-1",
+    "--node-id", "4",
+    "--long-press",
+    "--duration-ms", "650",
+    "--no-fallback-to-gesture",
+    "--idempotency-key", "ui-tap-1",
+  ])).code).toBe(0);
+  expect((await f.cli([
+    "ui", "type", phone.id,
+    "--hint", "Message",
+    "--text", "Hello 🌍\nWorld",
+    "--mode", "append",
+    "--submit",
+    "--idempotency-key", "ui-type-1",
+  ])).code).toBe(0);
+  expect((await f.cli([
+    "ui", "scroll", phone.id,
+    "--direction", "down",
+    "--find-text-contains", "About",
+    "--steps", "5",
+    "--duration-ms", "300",
+    "--settle-ms", "200",
+    "--timeout-ms", "8000",
+    "--idempotency-key", "ui-scroll-1",
+  ])).code).toBe(0);
+  expect((await f.cli([
+    "ui", "gesture", phone.id,
+    "--strokes", JSON.stringify([
+      { points: [{ x: 300, y: 800 }, { x: 150, y: 800 }], startTimeMs: 0, durationMs: 300 },
+      { points: [{ x: 700, y: 800 }, { x: 850, y: 800 }], startTimeMs: 0, durationMs: 300 },
+    ]),
+    "--idempotency-key", "ui-gesture-1",
+  ])).code).toBe(0);
+  expect((await f.cli([
+    "ui", "global", phone.id,
+    "--action", "home",
+    "--idempotency-key", "ui-global-1",
+  ])).code).toBe(0);
+  expect((await f.cli([
+    "ui", "wait", phone.id,
+    "--state", "idle",
+    "--timeout-ms", "2000",
+    "--quiet-period-ms", "400",
+    "--idempotency-key", "ui-wait-1",
+  ])).code).toBe(0);
+  const queuedShot = await f.cli([
+    "ui", "screenshot", phone.id,
+    "--format", "webp",
+    "--max-dimension", "1024",
+    "--quality", "70",
+    "--max-bytes", "72000",
+    "--idempotency-key", "ui-shot-1",
+  ]);
+  expect(queuedShot.code).toBe(0);
+  expect(queuedShot.json()).toMatchObject({ commandId: expect.any(String), status: "pending" });
+
+  // Verify exact signed envelopes queued on the gateway.
+  const byKey = Object.fromEntries((await pullPending()).map((c: any) => [c.idempotencyKey, c]));
+  expect(byKey["ui-tree-1"]).toMatchObject({
+    type: "ui.tree",
+    scope: "ui",
+    params: { format: "compact", singleWindow: true, maxDepth: 20, maxNodes: 150, packageName: "com.example.app" },
+  });
+  expect(byKey["ui-find-1"]).toMatchObject({
+    type: "ui.find",
+    scope: "ui",
+    params: { textContains: "Save", clickable: true, limit: 10 },
+  });
+  expect(byKey["ui-tap-1"]).toMatchObject({
+    type: "ui.tap",
+    scope: "ui",
+    params: { snapshotId: "snap-1", nodeId: 4, longPress: true, durationMs: 650, fallbackToGesture: false },
+  });
+  expect(byKey["ui-type-1"]).toMatchObject({
+    type: "ui.type",
+    scope: "ui",
+    params: { hint: "Message", text: "Hello 🌍\nWorld", mode: "append", submit: true },
+  });
+  expect(byKey["ui-scroll-1"]).toMatchObject({
+    type: "ui.scroll",
+    scope: "ui",
+    params: { direction: "down", findTextContains: "About", steps: 5, durationMs: 300, settleMs: 200, timeoutMs: 8000 },
+  });
+  expect(byKey["ui-gesture-1"]).toMatchObject({
+    type: "ui.gesture",
+    scope: "ui",
+    params: {
+      strokes: [
+        { points: [{ x: 300, y: 800 }, { x: 150, y: 800 }], startTimeMs: 0, durationMs: 300 },
+        { points: [{ x: 700, y: 800 }, { x: 850, y: 800 }], startTimeMs: 0, durationMs: 300 },
+      ],
+    },
+  });
+  expect(byKey["ui-global-1"]).toMatchObject({
+    type: "ui.global",
+    scope: "ui",
+    params: { action: "home" },
+  });
+  expect(byKey["ui-wait-1"]).toMatchObject({
+    type: "ui.wait",
+    scope: "ui",
+    params: { state: "idle", timeoutMs: 2000, quietPeriodMs: 400 },
+  });
+  expect(byKey["ui-shot-1"]).toMatchObject({
+    type: "ui.screenshot",
+    scope: "ui",
+    params: { format: "webp", maxDimension: 1024, quality: 70, maxBytes: 72000 },
+  });
+
+  // All non-screenshot ui commands also accept --wait-ms (client-side only, never in command params)
+  // and short-circuit immediately without a GET when POST already returns a terminal command.
+  const treeResult = { snapshotId: "snap-w", nodeCount: 1, truncated: false, format: "compact", elements: [] };
+  await complete(byKey["ui-tree-1"].id, { status: "succeeded", result: treeResult });
+  const reqBeforeTree = f.requests.length;
+  const waitedTree = await f.cli([
+    "ui", "tree", phone.id,
+    "--format", "compact",
+    "--single-window",
+    "--max-depth", "20",
+    "--max-nodes", "150",
+    "--package-name", "com.example.app",
+    "--wait-ms", "500",
+    "--idempotency-key", "ui-tree-1",
+  ]);
+  expect(waitedTree.code).toBe(0);
+  expect(waitedTree.json()).toMatchObject({
+    commandId: byKey["ui-tree-1"].id,
+    type: "ui.tree",
+    status: "succeeded",
+    result: treeResult,
+  });
+  expect(f.requests.slice(reqBeforeTree).filter((r) => r.startsWith("GET "))).toEqual([]);
+  expect(byKey["ui-tree-1"].params.waitMs).toBeUndefined();
+
+  await complete(byKey["ui-global-1"].id, { status: "failed", error: "Accessibility service disconnected" });
+  const waitedFailed = await f.cli([
+    "ui", "global", phone.id,
+    "--action", "home",
+    "--wait-ms", "500",
+    "--idempotency-key", "ui-global-1",
+  ]);
+  expect(waitedFailed.code).toBe(0);
+  expect(waitedFailed.json()).toMatchObject({
+    commandId: byKey["ui-global-1"].id,
+    type: "ui.global",
+    status: "failed",
+    error: "Accessibility service disconnected",
+  });
+
+  const reqBeforeWait = f.requests.length;
+  const waitedPending = await f.cli([
+    "ui", "wait", phone.id,
+    "--state", "idle",
+    "--timeout-ms", "2000",
+    "--quiet-period-ms", "400",
+    "--wait-ms", "150",
+    "--idempotency-key", "ui-wait-1",
+  ]);
+  expect(waitedPending.code).toBe(0);
+  expect(waitedPending.json()).toEqual({ commandId: byKey["ui-wait-1"].id, status: "pending" });
+  const waitGets = f.requests.slice(reqBeforeWait).filter((r) => r.startsWith("GET "));
+  expect(waitGets.length).toBeLessThanOrEqual(2);
+  expect(waitGets.length).toBeGreaterThanOrEqual(1);
+
+  // Unicode code-point limits: astral emoji above UTF-16 max (2001/512) pass locally and over HTTP.
+  const emoji2001 = "🌍".repeat(2001);
+  const emoji512 = "🌍".repeat(512);
+  const emojiType = await f.cli([
+    "ui", "type", phone.id,
+    "--text", emoji2001,
+    "--idempotency-key", "ui-type-emoji",
+  ]);
+  expect(emojiType.code).toBe(0);
+  const emojiFind = await f.cli([
+    "ui", "find", phone.id,
+    "--text", emoji512,
+    "--idempotency-key", "ui-find-emoji",
+  ]);
+  expect(emojiFind.code).toBe(0);
+
+  // `ui screenshot --wait-ms` returns metadata + inline base64 data; `--out` saves exact bytes without data.
+  const dir = await mkdtemp(join(tmpdir(), "simp-cli-ui-"));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+  const shotBytes = Buffer.from([0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]);
+  const shotResult = {
+    format: "webp",
+    mimeType: "image/webp",
+    width: 576,
+    height: 1280,
+    originalWidth: 720,
+    originalHeight: 1600,
+    quality: 70,
+    byteLength: shotBytes.length,
+    collectedAt: 1760000000000,
+    data: shotBytes.toString("base64"),
+  };
+  await complete(queuedShot.json().commandId, { status: "succeeded", result: shotResult });
+
+  const inlineShotReqStart = f.requests.length;
+  const inlineShot = await f.cli([
+    "ui", "screenshot", phone.id,
+    "--format", "webp",
+    "--max-dimension", "1024",
+    "--quality", "70",
+    "--max-bytes", "72000",
+    "--wait-ms", "1000",
+    "--idempotency-key", "ui-shot-1",
+  ]);
+  expect(inlineShot.code).toBe(0);
+  expect(f.requests.slice(inlineShotReqStart).filter((r) => r.startsWith("GET "))).toEqual([]);
+  expect(inlineShot.json()).toMatchObject({
+    commandId: queuedShot.json().commandId,
+    type: "ui.screenshot",
+    status: "succeeded",
+    result: shotResult,
+  });
+
+  const outPath = join(dir, "screen.webp");
+  const savedShot = await f.cli([
+    "ui", "screenshot", phone.id,
+    "--format", "webp",
+    "--max-dimension", "1024",
+    "--quality", "70",
+    "--max-bytes", "72000",
+    "--out", outPath,
+    "--idempotency-key", "ui-shot-1",
+  ]);
+  expect(savedShot.code).toBe(0);
+  expect(savedShot.json()).toMatchObject({
+    commandId: queuedShot.json().commandId,
+    type: "ui.screenshot",
+    status: "succeeded",
+    result: {
+      format: "webp",
+      mimeType: "image/webp",
+      width: 576,
+      height: 1280,
+      byteLength: shotBytes.length,
+      path: outPath,
+    },
+  });
+  expect(savedShot.json().result.data).toBeUndefined();
+  expect((await readFile(outPath)).equals(shotBytes)).toBe(true);
+
+  // Existing --out file, dangling symlink, and missing parent directory all fail fast BEFORE sending any HTTP request.
+  const danglingLink = join(dir, "dangling.webp");
+  await symlink(join(dir, "missing-target.webp"), danglingLink);
+  const reqCount = f.requests.length;
+  const overwrite = await f.cli([
+    "ui", "screenshot", phone.id,
+    "--out", outPath,
+    "--idempotency-key", "ui-shot-never-sent",
+  ]);
+  expect(overwrite.code).toBe(1);
+  expect(overwrite.stderr).toContain(`cannot write ${outPath}: file already exists`);
+  const dangling = await f.cli([
+    "ui", "screenshot", phone.id,
+    "--out", danglingLink,
+    "--idempotency-key", "ui-shot-dangling",
+  ]);
+  expect(dangling.code).toBe(1);
+  expect(dangling.stderr).toContain(`cannot write ${danglingLink}: file already exists`);
+  const missingParent = join(dir, "does-not-exist", "screen.webp");
+  const badDir = await f.cli([
+    "ui", "screenshot", phone.id,
+    "--out", missingParent,
+    "--idempotency-key", "ui-shot-bad-dir",
+  ]);
+  expect(badDir.code).toBe(1);
+  expect(badDir.stderr).toContain(`cannot write ${missingParent}: parent directory does not exist`);
+  expect(f.requests.length).toBe(reqCount);
+
+  // Failed screenshot with --out exits 1 and writes no file; pending timeout exits 1 and writes no file.
+  const failShot = await f.cli([
+    "ui", "screenshot", phone.id,
+    "--idempotency-key", "ui-shot-fail",
+  ]);
+  await complete(failShot.json().commandId, { status: "failed", error: "FLAG_SECURE" });
+  const failOut = join(dir, "fail.webp");
+  const failSaved = await f.cli([
+    "ui", "screenshot", phone.id,
+    "--out", failOut,
+    "--idempotency-key", "ui-shot-fail",
+  ]);
+  expect([failSaved.code, failSaved.stderr]).toEqual([
+    1,
+    expect.stringContaining("FLAG_SECURE"),
+  ]);
+  const pendingOut = join(dir, "pending.webp");
+  const pendingSaved = await f.cli([
+    "ui", "screenshot", phone.id,
+    "--wait-ms", "150",
+    "--out", pendingOut,
+    "--idempotency-key", "ui-shot-timeout",
+  ]);
+  expect([pendingSaved.code, pendingSaved.stderr]).toEqual([
+    1,
+    expect.stringContaining("still pending after 150 ms"),
+  ]);
+
+  // Missing ui grant exits 1 with HTTP 403; gateway validation exits 1 with HTTP 400.
+  const smsOnly = await f.enrollPhone(["sms"]);
+  const denied = await f.cli(["ui", "tree", smsOnly.id, "--idempotency-key", "ui-denied"]);
+  expect([denied.code, denied.stderr]).toEqual([1, "simp: HTTP 403: Device has no ui grant"]);
+  const badTap = await f.cli(["ui", "tap", phone.id, "--x", "10", "--idempotency-key", "ui-bad-tap"]);
+  expect([badTap.code, badTap.stderr]).toEqual([1, "simp: HTTP 400: x and y must be provided together"]);
+
+  // Usage and strict --input errors exit 2 before sending any HTTP request.
+  const before = f.requests.length;
+  for (const [args, message, stdin] of [
+    [["ui", "global", phone.id, "--action", "reboot", "--idempotency-key", "k"], "--action:"],
+    [["ui", "scroll", phone.id, "--direction", "sideways", "--idempotency-key", "k"], "--direction:"],
+    [["ui", "scroll", phone.id, "--direction", "down", "--timeout-ms", "999", "--idempotency-key", "k"], "--timeout-ms:"],
+    [["ui", "scroll", phone.id, "--direction", "down", "--wait-ms", "50", "--idempotency-key", "k"], "--wait-ms:"],
+    [["ui", "tree", phone.id, "--wait-ms", "30001", "--idempotency-key", "k"], "--wait-ms:"],
+    [["ui", "find", phone.id, "--text", "🌍".repeat(513), "--idempotency-key", "k"], "1-512 Unicode characters"],
+    [["ui", "type", phone.id, "--text", "🌍".repeat(4001), "--idempotency-key", "k"], "0-4000 Unicode characters"],
+    [["ui", "type", phone.id, "--text", "\uD800", "--idempotency-key", "k"], "well-formed"],
+    [["ui", "find", phone.id, "--text", "\uDC00", "--idempotency-key", "k"], "well-formed"],
+    [["ui", "screenshot", phone.id, "--max-bytes", "90001", "--idempotency-key", "k"], "--max-bytes:"],
+    [
+      ["ui", "gesture", phone.id, "--strokes", JSON.stringify([{ points: [{ x: 1, y: 2, z: 3 }], durationMs: 100 }]), "--idempotency-key", "k"],
+      'Unrecognized key: "z"',
+    ],
+    [
+      ["ui", "type", phone.id, "--input", "-"],
+      '--input: Unrecognized key: "node_id"',
+      JSON.stringify({ node_id: 1, text: "hi", idempotencyKey: "k" }),
+    ],
+  ] as Array<[string[], string, string?]>) {
+    const res = await f.cli(args, stdin === undefined ? {} : { stdin });
     expect(res.code).toBe(2);
     expect(res.stderr).toContain(message);
   }

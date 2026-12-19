@@ -3,7 +3,7 @@ openapi: 3.1.0
 info:
   title: SIMP HTTP API
   version: 0.3.0
-  summary: SMS, voice, notifications, and signals control between the SIMP Android app and backend hosts.
+  summary: SMS, voice, notifications, signals, and UI automation control between the SIMP Android app and backend hosts.
   description: |
     This document is the source of truth for the HTTP surface of the SIMP protocol. Every backend SDK (`sdk/js/`, future `sdk/python/`,
     `sdk/go/`, ...) MUST serve these routes with these shapes.
@@ -670,7 +670,7 @@ paths:
       tags: [Devices]
       operationId: createEnrollment
       summary: Create one-use enrollment
-      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals) for wire shapes and lifecycle.
+      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals, modules/ui) for wire shapes and lifecycle.
       security:
         - ServerSecret: []
       requestBody:
@@ -704,7 +704,7 @@ paths:
       tags: [Devices]
       operationId: submitCommand
       summary: Queue a signed capability command
-      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals) for wire shapes and lifecycle.
+      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals, modules/ui) for wire shapes and lifecycle.
       security:
         - ServerSecret: []
       requestBody:
@@ -730,7 +730,7 @@ paths:
       tags: [Devices]
       operationId: pendingCommands
       summary: Pull pending signed commands
-      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals) for wire shapes and lifecycle.
+      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals, modules/ui) for wire shapes and lifecycle.
       security:
         - DeviceApiKey: []
       responses:
@@ -760,7 +760,7 @@ paths:
       tags: [Devices]
       operationId: getCommand
       summary: Read command outcome
-      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals) for wire shapes and lifecycle.
+      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals, modules/ui) for wire shapes and lifecycle.
       security:
         - ServerSecret: []
         - DeviceApiKey: []
@@ -785,7 +785,7 @@ paths:
       tags: [Devices]
       operationId: completeCommand
       summary: Acknowledge command execution
-      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals) for wire shapes and lifecycle.
+      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals, modules/ui) for wire shapes and lifecycle.
       security:
         - DeviceApiKey: []
       requestBody:
@@ -883,7 +883,7 @@ paths:
       tags: [Devices]
       operationId: getDeviceCapabilities
       summary: Read device capabilities and health
-      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals) for wire shapes and lifecycle.
+      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals, modules/ui) for wire shapes and lifecycle.
       security:
         - ServerSecret: []
         - DeviceApiKey: []
@@ -904,7 +904,7 @@ paths:
       tags: [Devices]
       operationId: setDeviceScopes
       summary: Set capability grants
-      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals) for wire shapes and lifecycle.
+      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals, modules/ui) for wire shapes and lifecycle.
       security:
         - ServerSecret: []
       requestBody:
@@ -928,9 +928,9 @@ paths:
                     properties:
                       grants:
                         type: array
-                        maxItems: 4
+                        maxItems: 5
                         uniqueItems: true
-                        items: { enum: [sms, voice, notifications, signals] }
+                        items: { enum: [sms, voice, notifications, signals, ui] }
         "400": { $ref: "#/components/responses/BadRequest" }
         "403": { $ref: "#/components/responses/Forbidden" }
 
@@ -941,7 +941,7 @@ paths:
       tags: [Devices]
       operationId: openDeviceSocket
       summary: Upgrade the device control WebSocket
-      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals) for wire shapes and lifecycle.
+      description: See core/transport.md and module specs (modules/sms, modules/voice, modules/notifications, modules/signals, modules/ui) for wire shapes and lifecycle.
       security:
         - DeviceApiKey: []
       responses:

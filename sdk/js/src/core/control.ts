@@ -12,7 +12,7 @@ export interface StateStore {
   /** Loads the object without locking or persisting it; `view` must not rely on changing it. */
   read<T>(key: string, view: (state: Record<string, any>) => T): Promise<T>;
 }
-export const ALL_SCOPES = ["sms", "voice", "notifications", "signals"] as const;
+export const ALL_SCOPES = ["sms", "voice", "notifications", "signals", "ui"] as const;
 export type Scope = (typeof ALL_SCOPES)[number];
 export const EVENT_TYPES = [
   "voice.call",
@@ -27,6 +27,7 @@ export const MAX_RESULT_BYTES = 131072;
 export const MAX_HEALTH_BYTES = 16384;
 export const MAX_EVENT_BYTES = 8192;
 const MAX_PENDING_BYTES = 700000;
+const MAX_COMPLETED_COMMAND_BYTES = 262144;
 export interface Command {
   version: 1; id: string; deviceId: string; type: string; scope: Scope;
   params: Record<string, any>; idempotencyKey: string; createdAt: number; expiresAt: number;
@@ -52,7 +53,7 @@ export function object(value: unknown): asserts value is Record<string, any> {
 const scopeSet = new Set<string>(ALL_SCOPES);
 export function scopes(value: unknown): Scope[] {
   if (!Array.isArray(value) || value.some(v => typeof v !== "string" || !scopeSet.has(v)))
-    throw badRequest("scopes must contain only sms, voice, notifications, and/or signals");
+    throw badRequest("scopes must contain only sms, voice, notifications, signals, and/or ui");
   if (new Set(value).size !== value.length) throw badRequest("scopes must not repeat a scope");
   return [...value] as Scope[];
 }
@@ -62,6 +63,7 @@ export function scopeOf(type: string): Scope | undefined {
   if (type.startsWith("voice.")) return "voice";
   if (type.startsWith("notifications.")) return "notifications";
   if (type.startsWith("signals.")) return "signals";
+  if (type.startsWith("ui.")) return "ui";
   return undefined;
 }
 const commandTypes = new Set([
@@ -69,6 +71,7 @@ const commandTypes = new Set([
   "voice.preflight", "voice.configure", "voice.dial", "voice.answer", "voice.hangup", "voice.dtmf",
   "notifications.list", "notifications.dismiss", "notifications.action", "notifications.configure",
   "signals.status", "signals.call_log", "signals.sms_log",
+  "ui.tree", "ui.find", "ui.tap", "ui.type", "ui.scroll", "ui.gesture", "ui.global", "ui.wait", "ui.screenshot",
 ]);
 const eventTypes = new Set<string>(EVENT_TYPES);
 const PACKAGE_RE = /^[a-zA-Z0-9._-]{1,256}$/;
@@ -76,11 +79,31 @@ const CALL_LOG_TYPES = new Set(["incoming", "outgoing", "missed", "rejected", "b
 const SMS_LOG_BOXES = new Set(["inbox", "sent", "draft", "outbox", "failed", "all"]);
 const NOTIFICATION_REMOVED_REASONS = new Set(["click", "cancel", "cancel_all", "app_cancel", "timeout", "listener_cancel", "other"]);
 const SIGNAL_STATUS_REASONS = new Set(["initial", "battery", "network", "sim", "periodic"]);
+const UI_TREE_FORMATS = new Set(["compact", "text", "json"]);
+const UI_DIRECTIONS = new Set(["up", "down", "left", "right"]);
+const UI_TYPE_MODES = new Set(["replace", "append", "clear"]);
+const UI_WAIT_STATES = new Set(["present", "gone", "idle"]);
+const UI_SCREENSHOT_FORMATS = new Set(["webp", "jpeg"]);
+const UI_GLOBAL_ACTIONS = new Set([
+  "back", "home", "recents", "notifications", "quick_settings",
+  "power_dialog", "lock_screen", "dismiss_notification_shade", "toggle_split_screen",
+]);
+const UI_SELECTOR_TEXT_KEYS = ["text", "textContains", "description", "descriptionContains", "hint"] as const;
+const UI_SELECTOR_CLEAN_KEYS = ["resourceId", "className"] as const;
+const UI_SELECTOR_BOOL_KEYS = ["clickable", "editable", "scrollable", "focused", "checked", "enabled"] as const;
+const UI_SELECTOR_KEYS = [...UI_SELECTOR_TEXT_KEYS, ...UI_SELECTOR_CLEAN_KEYS, "packageName", ...UI_SELECTOR_BOOL_KEYS] as const;
+const UI_TYPE_SELECTOR_KEYS = UI_SELECTOR_KEYS.filter(key => key !== "text") as readonly (typeof UI_SELECTOR_KEYS)[number][];
 const isPackageName = (v: unknown): v is string => typeof v === "string" && PACKAGE_RE.test(v);
 const isCleanString = (v: unknown, min: number, max: number): v is string =>
   typeof v === "string" && v.length >= min && v.length <= max && !/[\r\n\0]/.test(v);
 const isNonBlankCleanString = (v: unknown, max: number): v is string =>
   isCleanString(v, 1, max) && v.trim().length > 0;
+const LONE_SURROGATE_RE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
+const isNoNulString = (v: unknown, min: number, max: number): v is string => {
+  if (typeof v !== "string" || v.length > max * 2 || /\0/.test(v) || LONE_SURROGATE_RE.test(v)) return false;
+  const codePoints = [...v].length;
+  return codePoints >= min && codePoints <= max;
+};
 const isNonNegInt = (v: unknown): v is number => Number.isSafeInteger(v) && (v as number) >= 0;
 const isIntInRange = (v: unknown, min: number, max: number): v is number =>
   Number.isInteger(v) && (v as number) >= min && (v as number) <= max;
@@ -88,6 +111,31 @@ const utf8Bytes = (value: unknown) => Buffer.byteLength(JSON.stringify(value), "
 function allowedKeys(obj: Record<string, any>, keys: readonly string[], label: string) {
   const allowed = new Set(keys);
   for (const key of Object.keys(obj)) if (!allowed.has(key)) throw badRequest(`Unknown ${label} parameter: ${key}`);
+}
+function hasUiSelector(p: Record<string, any>, keys: readonly string[] = UI_SELECTOR_KEYS): boolean {
+  return keys.some(key => p[key] !== undefined);
+}
+function validateUiSelector(p: Record<string, any>, allowText = true) {
+  for (const key of UI_SELECTOR_TEXT_KEYS) {
+    if (!allowText && key === "text") continue;
+    if (p[key] !== undefined && !isNoNulString(p[key], 1, 512)) throw badRequest(`Invalid ${key}`);
+  }
+  for (const key of UI_SELECTOR_CLEAN_KEYS) {
+    if (p[key] !== undefined && !isNonBlankCleanString(p[key], 256)) throw badRequest(`Invalid ${key}`);
+  }
+  if (p.packageName !== undefined && !isPackageName(p.packageName)) throw badRequest("Invalid packageName");
+  for (const key of UI_SELECTOR_BOOL_KEYS) {
+    if (p[key] !== undefined && typeof p[key] !== "boolean") throw badRequest(`Invalid ${key}`);
+  }
+}
+function hasUiNodeRef(p: Record<string, any>): boolean {
+  const hasSnap = p.snapshotId !== undefined;
+  const hasNode = p.nodeId !== undefined;
+  if (hasSnap !== hasNode) throw badRequest("snapshotId and nodeId must be provided together");
+  if (!hasSnap) return false;
+  if (!isNonBlankCleanString(p.snapshotId, 128)) throw badRequest("Invalid snapshotId");
+  if (!isIntInRange(p.nodeId, 1, 100000)) throw badRequest("Invalid nodeId");
+  return true;
 }
 function validateLogWindow(p: Record<string, any>) {
   if (p.since !== undefined && !isNonNegInt(p.since)) throw badRequest("Invalid since");
@@ -194,6 +242,135 @@ export function validateCommand(input: CommandInput): Scope {
     if (p.address !== undefined && !isCleanString(p.address, 1, 64)) throw badRequest("Invalid address");
     if (p.maxBodyLength !== undefined && !isIntInRange(p.maxBodyLength, 0, 2000)) throw badRequest("Invalid maxBodyLength");
   }
+  if (input.type === "ui.tree") {
+    allowedKeys(p, ["format", "singleWindow", "includeInvisible", "includeOccluded", "maxDepth", "maxNodes", "packageName"], input.type);
+    if (p.format !== undefined && (typeof p.format !== "string" || !UI_TREE_FORMATS.has(p.format))) throw badRequest("Invalid format");
+    for (const key of ["singleWindow", "includeInvisible", "includeOccluded"] as const) {
+      if (p[key] !== undefined && typeof p[key] !== "boolean") throw badRequest(`Invalid ${key}`);
+    }
+    if (p.maxDepth !== undefined && !isIntInRange(p.maxDepth, 1, 50)) throw badRequest("Invalid maxDepth");
+    if (p.maxNodes !== undefined && !isIntInRange(p.maxNodes, 1, 500)) throw badRequest("Invalid maxNodes");
+    if (p.packageName !== undefined && !isPackageName(p.packageName)) throw badRequest("Invalid packageName");
+  }
+  if (input.type === "ui.find") {
+    allowedKeys(p, [...UI_SELECTOR_KEYS, "singleWindow", "includeInvisible", "includeOccluded", "limit"], input.type);
+    validateUiSelector(p);
+    if (!hasUiSelector(p)) throw badRequest("ui.find requires at least one selector field");
+    for (const key of ["singleWindow", "includeInvisible", "includeOccluded"] as const) {
+      if (p[key] !== undefined && typeof p[key] !== "boolean") throw badRequest(`Invalid ${key}`);
+    }
+    if (p.limit !== undefined && !isIntInRange(p.limit, 1, 100)) throw badRequest("Invalid limit");
+  }
+  if (input.type === "ui.tap") {
+    allowedKeys(p, ["snapshotId", "nodeId", ...UI_SELECTOR_KEYS, "index", "x", "y", "longPress", "doubleTap", "durationMs", "fallbackToGesture"], input.type);
+    const nodeRef = hasUiNodeRef(p);
+    const hasX = p.x !== undefined;
+    const hasY = p.y !== undefined;
+    if (hasX !== hasY) throw badRequest("x and y must be provided together");
+    const coords = hasX;
+    if (coords && (!isIntInRange(p.x, 0, 32767) || !isIntInRange(p.y, 0, 32767))) throw badRequest("Invalid coordinates");
+    validateUiSelector(p);
+    const selector = hasUiSelector(p);
+    const modes = Number(nodeRef) + Number(coords) + Number(selector);
+    if (modes !== 1) throw badRequest("ui.tap requires exactly one of snapshotId+nodeId, x+y, or selector");
+    if (p.index !== undefined) {
+      if (!selector) throw badRequest("index requires a selector");
+      if (!isIntInRange(p.index, 0, 499)) throw badRequest("Invalid index");
+    }
+    if (p.longPress !== undefined && typeof p.longPress !== "boolean") throw badRequest("Invalid longPress");
+    if (p.doubleTap !== undefined && typeof p.doubleTap !== "boolean") throw badRequest("Invalid doubleTap");
+    if (p.longPress === true && p.doubleTap === true) throw badRequest("longPress and doubleTap cannot both be true");
+    if (p.durationMs !== undefined) {
+      if (p.doubleTap === true) throw badRequest("durationMs cannot be used with doubleTap");
+      const minDuration = p.longPress === true ? 400 : 1;
+      if (!isIntInRange(p.durationMs, minDuration, 10000)) throw badRequest("Invalid durationMs");
+    }
+    if (p.fallbackToGesture !== undefined) {
+      if (typeof p.fallbackToGesture !== "boolean") throw badRequest("Invalid fallbackToGesture");
+      if (coords) throw badRequest("fallbackToGesture cannot be used with coordinates");
+    }
+  }
+  if (input.type === "ui.type") {
+    allowedKeys(p, ["snapshotId", "nodeId", ...UI_TYPE_SELECTOR_KEYS, "index", "text", "mode", "submit"], input.type);
+    const nodeRef = hasUiNodeRef(p);
+    validateUiSelector(p, false);
+    const selector = hasUiSelector(p, UI_TYPE_SELECTOR_KEYS);
+    if (nodeRef && selector) throw badRequest("ui.type cannot combine snapshotId+nodeId with selector fields");
+    if (p.index !== undefined) {
+      if (!selector) throw badRequest("index requires a selector");
+      if (!isIntInRange(p.index, 0, 499)) throw badRequest("Invalid index");
+    }
+    if (p.mode !== undefined && (typeof p.mode !== "string" || !UI_TYPE_MODES.has(p.mode))) throw badRequest("Invalid mode");
+    const mode = p.mode ?? "replace";
+    if (mode === "clear") {
+      if (p.text !== undefined) throw badRequest("text must be omitted when mode is clear");
+    } else {
+      const minLen = mode === "append" ? 1 : 0;
+      if (!isNoNulString(p.text, minLen, 4000)) throw badRequest("Invalid text");
+    }
+    if (p.submit !== undefined && typeof p.submit !== "boolean") throw badRequest("Invalid submit");
+  }
+  if (input.type === "ui.scroll") {
+    allowedKeys(p, ["direction", "snapshotId", "nodeId", "steps", "durationMs", "settleMs", "timeoutMs", "findTextContains", "findDescriptionContains", "findResourceId"], input.type);
+    if (typeof p.direction !== "string" || !UI_DIRECTIONS.has(p.direction)) throw badRequest("Invalid direction");
+    hasUiNodeRef(p);
+    if (p.findTextContains !== undefined && !isNoNulString(p.findTextContains, 1, 512)) throw badRequest("Invalid findTextContains");
+    if (p.findDescriptionContains !== undefined && !isNoNulString(p.findDescriptionContains, 1, 512)) throw badRequest("Invalid findDescriptionContains");
+    if (p.findResourceId !== undefined && !isNonBlankCleanString(p.findResourceId, 256)) throw badRequest("Invalid findResourceId");
+    if (p.steps !== undefined && !isIntInRange(p.steps, 1, 20)) throw badRequest("Invalid steps");
+    if (p.durationMs !== undefined && !isIntInRange(p.durationMs, 100, 2000)) throw badRequest("Invalid durationMs");
+    if (p.settleMs !== undefined && !isIntInRange(p.settleMs, 100, 2000)) throw badRequest("Invalid settleMs");
+    if (p.timeoutMs !== undefined && !isIntInRange(p.timeoutMs, 1000, 30000)) throw badRequest("Invalid timeoutMs");
+  }
+  if (input.type === "ui.gesture") {
+    allowedKeys(p, ["strokes"], input.type);
+    if (!Array.isArray(p.strokes) || p.strokes.length < 1 || p.strokes.length > 10) throw badRequest("Invalid strokes");
+    for (const stroke of p.strokes) {
+      if (!isPlainObject(stroke)) throw badRequest("Invalid stroke");
+      allowedKeys(stroke, ["points", "startTimeMs", "durationMs"], "ui.gesture stroke");
+      if (!Array.isArray(stroke.points) || stroke.points.length < 1 || stroke.points.length > 64) throw badRequest("Invalid stroke points");
+      for (const pt of stroke.points) {
+        if (!isPlainObject(pt)) throw badRequest("Invalid stroke point");
+        allowedKeys(pt, ["x", "y"], "ui.gesture point");
+        if (!isIntInRange(pt.x, 0, 32767) || !isIntInRange(pt.y, 0, 32767)) throw badRequest("Invalid stroke point coordinates");
+      }
+      if (stroke.startTimeMs !== undefined && !isIntInRange(stroke.startTimeMs, 0, 10000)) throw badRequest("Invalid startTimeMs");
+      const startTimeMs = stroke.startTimeMs ?? 0;
+      if (!isIntInRange(stroke.durationMs, 1, 10000)) throw badRequest("Invalid durationMs");
+      if (startTimeMs + stroke.durationMs > 15000) throw badRequest("Gesture duration exceeds 15000 ms");
+    }
+  }
+  if (input.type === "ui.global") {
+    allowedKeys(p, ["action"], input.type);
+    if (typeof p.action !== "string" || !UI_GLOBAL_ACTIONS.has(p.action)) throw badRequest("Invalid global action");
+  }
+  if (input.type === "ui.wait") {
+    allowedKeys(p, ["state", ...UI_SELECTOR_KEYS, "timeoutMs", "pollIntervalMs", "quietPeriodMs"], input.type);
+    if (p.state !== undefined && (typeof p.state !== "string" || !UI_WAIT_STATES.has(p.state))) throw badRequest("Invalid state");
+    const state = p.state ?? "present";
+    validateUiSelector(p);
+    const selector = hasUiSelector(p);
+    if (p.timeoutMs !== undefined && !isIntInRange(p.timeoutMs, 100, 30000)) throw badRequest("Invalid timeoutMs");
+    const timeoutMs = p.timeoutMs ?? 5000;
+    if (state === "idle") {
+      if (selector) throw badRequest("Selector fields cannot be used when state is idle");
+      if (p.pollIntervalMs !== undefined) throw badRequest("pollIntervalMs cannot be used when state is idle");
+      if (p.quietPeriodMs !== undefined && !isIntInRange(p.quietPeriodMs, 100, 5000)) throw badRequest("Invalid quietPeriodMs");
+      const quietPeriodMs = p.quietPeriodMs ?? 500;
+      if (quietPeriodMs > timeoutMs) throw badRequest("quietPeriodMs must be <= timeoutMs");
+    } else {
+      if (!selector) throw badRequest("ui.wait requires at least one selector field");
+      if (p.quietPeriodMs !== undefined) throw badRequest("quietPeriodMs can only be used when state is idle");
+      if (p.pollIntervalMs !== undefined && !isIntInRange(p.pollIntervalMs, 100, 2000)) throw badRequest("Invalid pollIntervalMs");
+    }
+  }
+  if (input.type === "ui.screenshot") {
+    allowedKeys(p, ["format", "maxDimension", "quality", "maxBytes"], input.type);
+    if (p.format !== undefined && (typeof p.format !== "string" || !UI_SCREENSHOT_FORMATS.has(p.format))) throw badRequest("Invalid format");
+    if (p.maxDimension !== undefined && !isIntInRange(p.maxDimension, 160, 2048)) throw badRequest("Invalid maxDimension");
+    if (p.quality !== undefined && !isIntInRange(p.quality, 10, 95)) throw badRequest("Invalid quality");
+    if (p.maxBytes !== undefined && !isIntInRange(p.maxBytes, 4096, 90000)) throw badRequest("Invalid maxBytes");
+  }
   if (utf8Bytes(input) > MAX_COMMAND_BYTES) throw badRequest("Command too large");
   return scope;
 }
@@ -227,22 +404,88 @@ export class ControlPlane {
       const s = stateDefaults(raw); const result = fn(s);
       s.events = s.events.slice(-500);
       const doneAll = s.commands.filter(c => c.status !== "pending");
-      const done = preserve?.commandId
-        ? [...doneAll.filter(c => c.id !== preserve.commandId).slice(-99), ...doneAll.filter(c => c.id === preserve.commandId)]
-        : doneAll.slice(-100);
-      s.commands = [...done, ...s.commands.filter(c => c.status === "pending")];
-      const size = () => Buffer.byteLength(JSON.stringify(s), "utf8");
-      while (size() > 700000) {
-        const idx = s.events.findIndex(e => e.id !== preserve?.eventId);
-        if (idx === -1) break;
-        s.events.splice(idx, 1);
+      const pending = s.commands.filter(c => c.status === "pending");
+      // Scan doneAll BEFORE slicing to 100 so 100+ simultaneously expiring pending
+      // commands never push the newest non-expired completed command out of history.
+      let latestCompleted: CommandRecord | undefined;
+      for (const c of doneAll) {
+        if (c.status === "expired") continue;
+        if (!latestCompleted || (c.finishedAt ?? 0) >= (latestCompleted.finishedAt ?? 0)) {
+          latestCompleted = c;
+        }
       }
-      while (size() > 800000) {
-        const idx = s.commands.findIndex(c => c.status !== "pending" && c.id !== preserve?.commandId);
-        if (idx === -1) break;
-        s.commands.splice(idx, 1);
+      const keepCommandId = preserve?.commandId ?? latestCompleted?.id ?? doneAll[doneAll.length - 1]?.id;
+      let done: CommandRecord[];
+      if (preserve?.commandId) {
+        done = [
+          ...doneAll.filter(c => c.id !== preserve.commandId).slice(-99),
+          ...doneAll.filter(c => c.id === preserve.commandId),
+        ];
+      } else if (doneAll.length <= 100) {
+        done = doneAll;
+      } else {
+        const tail = doneAll.slice(-100);
+        if (keepCommandId && !tail.some(c => c.id === keepCommandId)) {
+          const kept = doneAll.find(c => c.id === keepCommandId);
+          done = kept ? [kept, ...doneAll.slice(-99)] : tail;
+        } else {
+          done = tail;
+        }
       }
-      if (size() > 900000) throw new HttpError(429, "Device queue is full");
+      // Cap completed-command history independently so large results like ui.screenshot
+      // or ui.tree never crowd out events.
+      let doneBytes = utf8Bytes(done);
+      if (doneBytes > MAX_COMPLETED_COMMAND_BYTES && done.length > 1) {
+        const droppedDone = new Set<string>();
+        let keptDone = done.length;
+        for (const c of done) {
+          if (doneBytes <= MAX_COMPLETED_COMMAND_BYTES || keptDone <= 1) break;
+          if (c.id === keepCommandId) continue;
+          doneBytes -= utf8Bytes(c) + 1;
+          droppedDone.add(c.id);
+          keptDone--;
+        }
+        if (droppedDone.size) done = done.filter(c => !droppedDone.has(c.id));
+      }
+      s.commands = [...done, ...pending];
+      let bytes = utf8Bytes(s);
+      if (bytes > 700000) {
+        const droppedCmds = new Set<string>();
+        let keptCmds = s.commands.length;
+        for (const c of s.commands) {
+          if (bytes <= 700000) break;
+          if (c.status === "pending" || c.id === keepCommandId) continue;
+          bytes -= utf8Bytes(c) + (keptCmds > 1 ? 1 : 0);
+          droppedCmds.add(c.id);
+          keptCmds--;
+        }
+        if (droppedCmds.size) s.commands = s.commands.filter(c => !droppedCmds.has(c.id));
+        const droppedEvents = new Set<string>();
+        let keptEvents = s.events.length;
+        for (const e of s.events) {
+          if (bytes <= 700000) break;
+          if (e.id === preserve?.eventId) continue;
+          bytes -= utf8Bytes(e) + (keptEvents > 1 ? 1 : 0);
+          droppedEvents.add(e.id);
+          keptEvents--;
+        }
+        if (droppedEvents.size) s.events = s.events.filter(e => !droppedEvents.has(e.id));
+        // Re-measure once before enforcing the 900 KB emergency ceiling.
+        bytes = utf8Bytes(s);
+        if (bytes > 900000) {
+          const emergencyDrop = new Set<string>();
+          for (const c of s.commands) {
+            if (bytes <= 900000) break;
+            if (c.status === "pending") continue;
+            bytes -= utf8Bytes(c) + (keptCmds > 1 ? 1 : 0);
+            emergencyDrop.add(c.id);
+            keptCmds--;
+          }
+          if (emergencyDrop.size) s.commands = s.commands.filter(c => !emergencyDrop.has(c.id));
+          bytes = utf8Bytes(s);
+        }
+      }
+      if (bytes > 900000) throw new HttpError(429, "Device queue is full");
       return result;
     });
   }
@@ -287,7 +530,7 @@ export class ControlPlane {
       const nextPending = command.status === "pending" ? [...pending, command] : pending;
       // Reserve headroom below the 900 KB state cap for a 128 KiB command result and 16 KiB health update.
       if (utf8Bytes(nextPending) > MAX_PENDING_BYTES) throw new HttpError(429, "Device queue is full");
-      s.commands = [...s.commands.filter(c => c.status !== "pending").slice(-100), ...pending];
+      s.commands = [...s.commands.filter(c => c.status !== "pending"), ...pending];
       s.commands.push(command); return command;
     });
     // A failed wake must never roll back the durable queue or cause a duplicate send.
@@ -316,6 +559,7 @@ export class ControlPlane {
     if (utf8Bytes(input) > MAX_RESULT_BYTES) throw badRequest("Result too large");
     const now = this.now();
     const commandId = canonicalId(input.commandId);
+    const preserve: { commandId?: string } = {};
     return this.tx(deviceId, s => {
       const c = s.commands.find(c => c.id === commandId);
       if (!c) throw notFound("Command not found");
@@ -323,8 +567,9 @@ export class ControlPlane {
       c.status = input.status; c.finishedAt = now;
       if (input.result !== undefined) c.result = input.result;
       if (typeof input.error === "string") c.error = input.error.slice(0, 1000);
+      preserve.commandId = commandId;
       return c;
-    }, { commandId });
+    }, preserve);
   }
   async presence(deviceId: string, capabilities: unknown, health: unknown) {
     deviceId = canonicalId(deviceId);

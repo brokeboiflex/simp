@@ -112,7 +112,7 @@ async function setup() {
 test("tools are exactly the CLI commands, keeping the earlier tool names", async () => {
   const f = await setup();
   const { tools } = await f.mcp.listTools();
-  expect(tools).toHaveLength(38);
+  expect(tools).toHaveLength(47);
   expect(tools.map((t) => t.name).sort()).toEqual(
     commands.map((c) => c.tool).sort(),
   );
@@ -158,6 +158,15 @@ test("tools are exactly the CLI commands, keeping the earlier tool names", async
     "signals_status",
     "signals_call_log",
     "signals_sms_log",
+    "ui_tree",
+    "ui_find",
+    "ui_tap",
+    "ui_type",
+    "ui_scroll",
+    "ui_gesture",
+    "ui_global",
+    "ui_wait",
+    "ui_screenshot",
   ])
     expect(names).toContain(name);
   const send = tools.find((t) => t.name === "send_sms")!;
@@ -481,4 +490,188 @@ test("Firestore webhook store increments successfulDeliveryCount and deliveryFai
   expect(writes[1].patch.successfulDeliveryCount).toBeUndefined();
   expect(writes[1].patch.deliveryAttemptCount).toEqual(FieldValue.increment(1));
   expect(writes[1].patch.lastDeliveryFailureAt).toBeDefined();
+});
+
+test("ui tools match CLI output, return MCP ImageContent for inline screenshots, and enforce strict validation", async () => {
+  const f = await setup();
+  const scoped = await f.call("set_device_scopes", {
+    deviceId: f.id,
+    scopes: ["sms", "voice", "notifications", "signals", "ui"],
+  });
+  expect(scoped.isError).toBe(false);
+  expect(JSON.parse(scoped.text)).toEqual({
+    grants: ["sms", "voice", "notifications", "signals", "ui"],
+  });
+
+  const cases: Array<[string, Record<string, unknown>, string[]]> = [
+    [
+      "ui_tree",
+      { deviceId: f.id, format: "compact", maxDepth: 15, maxNodes: 100, idempotencyKey: "mcp-ui-tree" },
+      ["ui", "tree", f.id, "--format", "compact", "--max-depth", "15", "--max-nodes", "100", "--idempotency-key", "mcp-ui-tree"],
+    ],
+    [
+      "ui_find",
+      { deviceId: f.id, textContains: "Save", clickable: true, limit: 10, idempotencyKey: "mcp-ui-find" },
+      ["ui", "find", f.id, "--text-contains", "Save", "--clickable", "--limit", "10", "--idempotency-key", "mcp-ui-find"],
+    ],
+    [
+      "ui_tap",
+      { deviceId: f.id, snapshotId: "snap-1", nodeId: 3, idempotencyKey: "mcp-ui-tap" },
+      ["ui", "tap", f.id, "--snapshot-id", "snap-1", "--node-id", "3", "--idempotency-key", "mcp-ui-tap"],
+    ],
+    [
+      "ui_type",
+      { deviceId: f.id, hint: "Email", text: "a@b.com", mode: "replace", submit: true, idempotencyKey: "mcp-ui-type" },
+      ["ui", "type", f.id, "--hint", "Email", "--text", "a@b.com", "--mode", "replace", "--submit", "--idempotency-key", "mcp-ui-type"],
+    ],
+    [
+      "ui_scroll",
+      { deviceId: f.id, direction: "down", findTextContains: "Privacy", steps: 8, timeoutMs: 9000, idempotencyKey: "mcp-ui-scroll" },
+      ["ui", "scroll", f.id, "--direction", "down", "--find-text-contains", "Privacy", "--steps", "8", "--timeout-ms", "9000", "--idempotency-key", "mcp-ui-scroll"],
+    ],
+    [
+      "ui_gesture",
+      {
+        deviceId: f.id,
+        strokes: [{ points: [{ x: 100, y: 200 }, { x: 100, y: 600 }], durationMs: 300 }],
+        idempotencyKey: "mcp-ui-gesture",
+      },
+      [
+        "ui", "gesture", f.id,
+        "--strokes", JSON.stringify([{ points: [{ x: 100, y: 200 }, { x: 100, y: 600 }], durationMs: 300 }]),
+        "--idempotency-key", "mcp-ui-gesture",
+      ],
+    ],
+    [
+      "ui_global",
+      { deviceId: f.id, action: "back", idempotencyKey: "mcp-ui-global" },
+      ["ui", "global", f.id, "--action", "back", "--idempotency-key", "mcp-ui-global"],
+    ],
+    [
+      "ui_wait",
+      { deviceId: f.id, state: "idle", timeoutMs: 2000, quietPeriodMs: 300, idempotencyKey: "mcp-ui-wait" },
+      ["ui", "wait", f.id, "--state", "idle", "--timeout-ms", "2000", "--quiet-period-ms", "300", "--idempotency-key", "mcp-ui-wait"],
+    ],
+    [
+      "ui_screenshot",
+      { deviceId: f.id, format: "jpeg", maxDimension: 800, quality: 65, maxBytes: 50000, idempotencyKey: "mcp-ui-shot" },
+      ["ui", "screenshot", f.id, "--format", "jpeg", "--max-dimension", "800", "--quality", "65", "--max-bytes", "50000", "--idempotency-key", "mcp-ui-shot"],
+    ],
+  ];
+  for (const [toolName, args, cliArgs] of cases) {
+    const tool = await f.call(toolName, args);
+    expect(tool.isError).toBe(false);
+    expect(tool.text).toBe(await f.cli(cliArgs));
+  }
+
+  // Completed ui_tree / ui_tap / etc. support single-turn waitMs polling in MCP.
+  const queuedTree = await f.gateway.control.submit(f.id, {
+    type: "ui.tree",
+    params: { format: "text" },
+    idempotencyKey: "mcp-ui-tree-wait",
+  });
+  await f.gateway.control.complete(f.id, {
+    commandId: queuedTree.id,
+    status: "succeeded",
+    result: { snapshotId: "s-mcp", format: "text", text: "[1] Button text=\"OK\"" },
+  });
+  const waitedTree = await f.call("ui_tree", {
+    deviceId: f.id,
+    format: "text",
+    waitMs: 500,
+    idempotencyKey: "mcp-ui-tree-wait",
+  });
+  expect(waitedTree.isError).toBe(false);
+  expect(JSON.parse(waitedTree.text)).toMatchObject({
+    commandId: queuedTree.id,
+    type: "ui.tree",
+    status: "succeeded",
+    result: { snapshotId: "s-mcp", format: "text", text: "[1] Button text=\"OK\"" },
+  });
+  // Verify every single ui_* tool advertises waitMs in its MCP inputSchema.
+  const { tools } = await f.mcp.listTools();
+  for (const name of [
+    "ui_tree", "ui_find", "ui_tap", "ui_type", "ui_scroll",
+    "ui_gesture", "ui_global", "ui_wait", "ui_screenshot",
+  ]) {
+    const tool = tools.find((t) => t.name === name)!;
+    expect(Object.keys(tool.inputSchema.properties ?? {})).toContain("waitMs");
+  }
+
+  // Completed ui.screenshot returns metadata TextContent + ImageContent (no base64 blob dumped into text).
+  const queued = await f.gateway.control.submit(f.id, {
+    type: "ui.screenshot",
+    params: { format: "webp", maxDimension: 1024, quality: 70, maxBytes: 72000 },
+    idempotencyKey: "mcp-ui-shot-img",
+  });
+  const shotData = Buffer.from("fake-webp-bytes").toString("base64");
+  await f.gateway.control.complete(f.id, {
+    commandId: queued.id,
+    status: "succeeded",
+    result: {
+      format: "webp",
+      mimeType: "image/webp",
+      width: 576,
+      height: 1280,
+      originalWidth: 720,
+      originalHeight: 1600,
+      quality: 70,
+      byteLength: 15,
+      collectedAt: 1760000000000,
+      data: shotData,
+    },
+  });
+
+  const viaResult: any = await f.mcp.callTool({
+    name: "command_result",
+    arguments: { deviceId: f.id, commandId: queued.id },
+  });
+  expect(viaResult.isError).toBeFalsy();
+  expect(viaResult.content).toHaveLength(2);
+  expect(viaResult.content[0].type).toBe("text");
+  expect(JSON.parse(viaResult.content[0].text).result.data).toBeUndefined();
+  expect(JSON.parse(viaResult.content[0].text).result.width).toBe(576);
+  expect(viaResult.content[1]).toEqual({
+    type: "image",
+    mimeType: "image/webp",
+    data: shotData,
+  });
+
+  const viaShot: any = await f.mcp.callTool({
+    name: "ui_screenshot",
+    arguments: {
+      deviceId: f.id,
+      format: "webp",
+      maxDimension: 1024,
+      quality: 70,
+      maxBytes: 72000,
+      waitMs: 500,
+      idempotencyKey: "mcp-ui-shot-img",
+    },
+  });
+  expect(viaShot.isError).toBeFalsy();
+  expect(viaShot.content).toHaveLength(2);
+  expect(JSON.parse(viaShot.content[0].text).result.data).toBeUndefined();
+  expect(viaShot.content[1]).toEqual({
+    type: "image",
+    mimeType: "image/webp",
+    data: shotData,
+  });
+
+  // Strict schema & gateway rejections surface as MCP tool errors.
+  expect((await f.call("ui_type", { deviceId: f.id, text: "🌍".repeat(2001), idempotencyKey: "mcp-emoji-ok" })).isError).toBe(false);
+  expect((await f.call("ui_find", { deviceId: f.id, text: "🌍".repeat(512), idempotencyKey: "mcp-emoji-find-ok" })).isError).toBe(false);
+  expect((await f.call("ui_find", { deviceId: f.id, text: "🌍".repeat(513), idempotencyKey: "mcp-emoji-find-bad" })).isError).toBe(true);
+  expect((await f.call("ui_type", { deviceId: f.id, text: "🌍".repeat(4001), idempotencyKey: "mcp-emoji-bad" })).isError).toBe(true);
+  expect((await f.call("ui_screenshot", { deviceId: f.id, format: "png", idempotencyKey: "bad-1" })).isError).toBe(true);
+  expect((await f.call("ui_tree", { deviceId: f.id, max_depth: 5, idempotencyKey: "bad-2" })).isError).toBe(true);
+  expect(await f.call("ui_type", { deviceId: f.id, mode: "clear", text: "nope", idempotencyKey: "bad-3" })).toEqual({
+    isError: true,
+    text: "HTTP 400: text must be omitted when mode is clear",
+  });
+  await f.gateway.control.grant(f.id, ["sms"]);
+  expect(await f.call("ui_tree", { deviceId: f.id, idempotencyKey: "bad-4" })).toEqual({
+    isError: true,
+    text: "HTTP 403: Device has no ui grant",
+  });
 });

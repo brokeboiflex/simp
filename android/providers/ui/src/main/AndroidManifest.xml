@@ -1,0 +1,20 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <service
+            android:name="com.anytech.simp.providers.ui.SimpAccessibilityService"
+            android:exported="true"
+            android:label="SIMP UI automation"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/simp_accessibility_service" />
+        </service>
+        <activity
+            android:name="com.anytech.simp.providers.ui.UiSettingsActivity"
+            android:exported="false"
+            android:label="UI automation" />
+    </application>
+</manifest>

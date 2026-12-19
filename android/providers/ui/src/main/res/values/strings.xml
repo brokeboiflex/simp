@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="simp_ui_accessibility_description">Lets your paired SIMP server inspect on-screen elements and perform requested UI actions when UI automation is enabled in SIMP.</string>
+</resources>

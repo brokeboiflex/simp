@@ -17,4 +17,6 @@ audio. Notifications health (`health.notifications`) reports local enablement,
 Notification Access, listener connection state, active count, status, and filter
 summary. Signals health (`health.signals`) reports local enablement, status,
 granted runtime permissions, and a compact summary of battery, network, and SIM
-state.
+state. UI automation health (`health.ui`) reports local enablement,
+Accessibility Access, service connection state, screenshot API support, API
+level, status, and optional active package name.

@@ -328,11 +328,12 @@ public class EventJournalTest {
         assertTrue(frame.has("order"));
     }
 
-    @Test public void providerClassNameResolvesAllFourProvidersAndRejectsUnknown() {
+    @Test public void providerClassNameResolvesAllProvidersAndRejectsUnknown() {
         assertEquals("com.anytech.simp.providers.sms.SmsProvider", GatewayRuntime.providerClassName("sms"));
         assertEquals("com.anytech.simp.providers.voice.VoiceProvider", GatewayRuntime.providerClassName("voice"));
         assertEquals("com.anytech.simp.providers.notifications.NotificationsProvider", GatewayRuntime.providerClassName("notifications"));
         assertEquals("com.anytech.simp.providers.signals.SignalsProvider", GatewayRuntime.providerClassName("signals"));
+        assertEquals("com.anytech.simp.providers.ui.UiProvider", GatewayRuntime.providerClassName("ui"));
         IllegalStateException err = assertThrows(IllegalStateException.class, () -> GatewayRuntime.providerClassName("camera"));
         assertEquals("Unknown provider camera", err.getMessage());
     }

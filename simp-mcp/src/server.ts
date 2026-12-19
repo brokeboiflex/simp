@@ -7,6 +7,49 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { commands, describeError, type Context } from "@anytech/simp-cli";
 
+function formatToolResult(value: unknown) {
+  if (value && typeof value === "object" && !Array.isArray(value)) {
+    const record = value as Record<string, unknown>;
+    const result = record.result;
+    if (
+      record.type === "ui.screenshot" &&
+      record.status === "succeeded" &&
+      result &&
+      typeof result === "object" &&
+      !Array.isArray(result)
+    ) {
+      const payload = result as Record<string, unknown>;
+      const mimeType = payload.mimeType;
+      const imageData = payload.data;
+      if (
+        (mimeType === "image/webp" || mimeType === "image/jpeg") &&
+        typeof imageData === "string" &&
+        imageData.length > 0
+      ) {
+        const { data: _omitted, ...metadata } = payload;
+        return {
+          content: [
+            {
+              type: "text" as const,
+              text: JSON.stringify({ ...record, result: metadata }, null, 2),
+            },
+            {
+              type: "image" as const,
+              data: imageData,
+              mimeType,
+            },
+          ],
+        };
+      }
+    }
+  }
+  return {
+    content: [
+      { type: "text" as const, text: JSON.stringify(value ?? null, null, 2) },
+    ],
+  };
+}
+
 export function buildServer(context: Context): McpServer {
   const server = new McpServer({
     name: "simp-mcp",
@@ -20,11 +63,7 @@ export function buildServer(context: Context): McpServer {
       async (input) => {
         try {
           const data = await command.run(context, input);
-          return {
-            content: [
-              { type: "text" as const, text: JSON.stringify(data ?? null, null, 2) },
-            ],
-          };
+          return formatToolResult(data);
         } catch (error) {
           return {
             content: [{ type: "text" as const, text: describeError(error) }],

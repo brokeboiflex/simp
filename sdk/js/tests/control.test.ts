@@ -149,28 +149,31 @@ describe("spec/core control contract", () => {
     await expect(cp.submit(f.id, { type: "mms.send", params, idempotencyKey: "no-grant" })).rejects.toThrow("no sms grant");
   });
 
-  test("all four scopes work in enrollment, registration, and grants; unknown or duplicate scopes fail", async () => {
-    expect(ALL_SCOPES).toEqual(["sms", "voice", "notifications", "signals"]);
-    expect(scopes(["sms", "voice", "notifications", "signals"])).toEqual(["sms", "voice", "notifications", "signals"]);
+  test("all five scopes work in enrollment, registration, and grants; unknown or duplicate scopes fail", async () => {
+    expect(ALL_SCOPES).toEqual(["sms", "voice", "notifications", "signals", "ui"]);
+    expect(scopes(["sms", "voice", "notifications", "signals", "ui"])).toEqual(["sms", "voice", "notifications", "signals", "ui"]);
     expect(scopes([])).toEqual([]);
     expect(() => scopes(["notifications", "notifications"])).toThrow("repeat");
+    expect(() => scopes(["ui", "ui"])).toThrow("repeat");
     expect(() => scopes(["sms", "camera"])).toThrow("scopes");
     expect(() => scopes("sms")).toThrow("scopes");
     expect(scopeOf("notifications.list")).toBe("notifications");
     expect(scopeOf("notifications.action")).toBe("notifications");
     expect(scopeOf("signals.call_log")).toBe("signals");
+    expect(scopeOf("ui.tree")).toBe("ui");
+    expect(scopeOf("ui.screenshot")).toBe("ui");
     expect(scopeOf("mms.send")).toBe("sms");
     expect(scopeOf("voice.dial")).toBe("voice");
     expect(scopeOf("unknown.op")).toBeUndefined();
 
     const f = devicesFixture(); const cp = new ControlPlane(f.devices, memoryState());
-    const { token } = await cp.enrollment(["sms", "voice", "notifications", "signals"]);
+    const { token } = await cp.enrollment(["sms", "voice", "notifications", "signals", "ui"]);
     const consumed = await cp.consumeEnrollment(token);
-    expect(consumed.scopes).toEqual(["sms", "voice", "notifications", "signals"]);
+    expect(consumed.scopes).toEqual(["sms", "voice", "notifications", "signals", "ui"]);
     const registered = await cp.register({ fcmToken: "phone-token" }, consumed.scopes);
-    expect((await cp.capabilities(registered.device.id)).grants).toEqual(["sms", "voice", "notifications", "signals"]);
-    await cp.grant(registered.device.id, ["notifications", "signals"]);
-    expect((await cp.capabilities(registered.device.id)).grants).toEqual(["notifications", "signals"]);
+    expect((await cp.capabilities(registered.device.id)).grants).toEqual(["sms", "voice", "notifications", "signals", "ui"]);
+    await cp.grant(registered.device.id, ["notifications", "signals", "ui"]);
+    expect((await cp.capabilities(registered.device.id)).grants).toEqual(["notifications", "signals", "ui"]);
     await expect(cp.grant(registered.device.id, ["signals", "signals"])).rejects.toThrow("repeat");
     await expect(cp.enrollment(["bogus"])).rejects.toThrow("scopes");
   });
@@ -722,6 +725,546 @@ describe("spec/core control contract", () => {
         },
       });
       expect(created[i].nextDeliveryAttemptAt).toBeInstanceOf(Date);
+    }
+  });
+
+  test("ui.* commands validate parameters, boundaries, TTL, grants, advertised capabilities, and emit no event types", async () => {
+    const f = devicesFixture(); const cp = new ControlPlane(f.devices, memoryState());
+    // Advertised ui capability without server grant still fails with 403.
+    await cp.presence(f.id, ["sms", "ui"], {});
+    await expect(
+      cp.submit(f.id, { type: "ui.tree", params: {}, idempotencyKey: "ui-no-grant" }),
+    ).rejects.toThrow("no ui grant");
+
+    await cp.grant(f.id, ["ui"]);
+
+    // ui emits zero stored device event types.
+    await expect(
+      cp.event(f.id, { id: crypto.randomUUID(), type: "ui.tree", data: {} }),
+    ).rejects.toMatchObject({ status: 400, message: "Invalid event" });
+    await expect(cp.events(f.id, 0, "ui.tree")).rejects.toThrow("Invalid event type");
+
+    // Positive + boundary cases for all 9 ui.* commands.
+    const valid: Array<[string, Record<string, any>, number?]> = [
+      ["ui.tree", {}, 1000],
+      ["ui.tree", { format: "text", singleWindow: true, includeInvisible: true, includeOccluded: true, maxDepth: 1, maxNodes: 1, packageName: "com.example_app-1.test" }, 300000],
+      ["ui.tree", { format: "json", maxDepth: 50, maxNodes: 500 }],
+      ["ui.find", { textContains: "OK", limit: 1 }],
+      ["ui.find", { text: "Line1\nLine2", description: "Submit", descriptionContains: "sub", hint: "Email", resourceId: "btn_ok", className: "Button", packageName: "com.example.app", clickable: true, editable: false, scrollable: false, focused: true, checked: false, enabled: true, singleWindow: false, includeInvisible: false, includeOccluded: false, limit: 100 }],
+      ["ui.tap", { snapshotId: "snap-1", nodeId: 1 }],
+      ["ui.tap", { snapshotId: "snap-1", nodeId: 100000, longPress: true, durationMs: 400, fallbackToGesture: false }],
+      ["ui.tap", { x: 0, y: 0, doubleTap: true }],
+      ["ui.tap", { x: 32767, y: 32767, durationMs: 1 }],
+      ["ui.tap", { textContains: "Add", index: 499, longPress: true, durationMs: 10000 }],
+      ["ui.type", { text: "" }],
+      ["ui.type", { snapshotId: "snap-1", nodeId: 3, text: "Hello 🌍\r\n日本語", mode: "replace", submit: true }],
+      ["ui.type", { hint: "Search", index: 0, text: "a".repeat(4000), mode: "append" }],
+      ["ui.type", { text: "🌍".repeat(4000), mode: "replace" }],
+      ["ui.find", { text: "🌍".repeat(512), textContains: "🌍".repeat(512), description: "🌍".repeat(512), descriptionContains: "🌍".repeat(512), hint: "🌍".repeat(512) }],
+      ["ui.type", { mode: "clear" }],
+      ["ui.type", { snapshotId: "snap-1", nodeId: 4, mode: "clear", submit: false }],
+      ["ui.type", { editable: true, mode: "clear" }],
+      ["ui.scroll", { direction: "down" }],
+      ["ui.scroll", { direction: "up", snapshotId: "snap-1", nodeId: 2, steps: 20, durationMs: 2000, settleMs: 2000, timeoutMs: 30000 }],
+      ["ui.scroll", { direction: "left", findTextContains: "About", findDescriptionContains: "Info", findResourceId: "about_row", steps: 1, durationMs: 100, settleMs: 100, timeoutMs: 1000 }],
+      ["ui.scroll", { direction: "right" }],
+      ["ui.gesture", { strokes: [{ points: [{ x: 100, y: 200 }], durationMs: 1 }] }],
+      ["ui.gesture", { strokes: [
+        { points: [{ x: 200, y: 500 }, { x: 100, y: 500 }], startTimeMs: 0, durationMs: 500 },
+        { points: [{ x: 800, y: 500 }, { x: 900, y: 500 }], startTimeMs: 5000, durationMs: 10000 },
+      ] }],
+      ["ui.gesture", { strokes: Array.from({ length: 10 }, (_, i) => ({
+        points: Array.from({ length: 64 }, (__, j) => ({ x: i * 10 + j, y: j })),
+        durationMs: 300,
+      })) }],
+      ["ui.global", { action: "back" }],
+      ["ui.global", { action: "home" }],
+      ["ui.global", { action: "recents" }],
+      ["ui.global", { action: "notifications" }],
+      ["ui.global", { action: "quick_settings" }],
+      ["ui.global", { action: "power_dialog" }],
+      ["ui.global", { action: "lock_screen" }],
+      ["ui.global", { action: "dismiss_notification_shade" }],
+      ["ui.global", { action: "toggle_split_screen" }],
+      ["ui.wait", { textContains: "Done" }],
+      ["ui.wait", { state: "gone", resourceId: "spinner", timeoutMs: 30000, pollIntervalMs: 2000 }],
+      ["ui.wait", { state: "idle", timeoutMs: 100, quietPeriodMs: 100 }],
+      ["ui.wait", { state: "idle", timeoutMs: 5000, quietPeriodMs: 5000 }],
+      ["ui.screenshot", {}],
+      ["ui.screenshot", { format: "webp", maxDimension: 160, quality: 10, maxBytes: 4096 }],
+      ["ui.screenshot", { format: "jpeg", maxDimension: 2048, quality: 95, maxBytes: 90000 }],
+    ];
+    for (let i = 0; i < valid.length; i++) {
+      const [type, params, ttlMs] = valid[i];
+      expect(validateCommand({ type, params, idempotencyKey: `ui-ok-${i}`, ttlMs })).toBe("ui");
+    }
+
+    // Queue a representative command and confirm scope + envelope + command byte cap.
+    const queued = await cp.submit(f.id, {
+      type: "ui.screenshot",
+      params: { format: "webp", maxDimension: 1024, quality: 70, maxBytes: 72000 },
+      idempotencyKey: "ui-shot-1",
+    });
+    expect(queued.scope).toBe("ui");
+
+    // 90000 raw bytes in base64 = 120000 chars, which fits inside MAX_RESULT_BYTES (131072).
+    const maxShot = {
+      commandId: queued.id,
+      status: "succeeded" as const,
+      result: {
+        format: "webp",
+        mimeType: "image/webp",
+        width: 576,
+        height: 1280,
+        originalWidth: 720,
+        originalHeight: 1600,
+        quality: 70,
+        byteLength: 90000,
+        collectedAt: 1760000000000,
+        data: Buffer.alloc(90000, 0xab).toString("base64"),
+      },
+    };
+    expect((await cp.complete(f.id, maxShot)).status).toBe("succeeded");
+
+    // TTL boundaries (1000..300000 for ui).
+    for (const ttlMs of [999, 300001, 1200.5]) {
+      expect(() => validateCommand({ type: "ui.tree", params: {}, idempotencyKey: "ui-ttl", ttlMs })).toThrow("TTL");
+    }
+
+    // Invalid parameters across all 9 ui.* commands.
+    const invalid: Array<[string, Record<string, any>]> = [
+      // ui.tree
+      ["ui.tree", { format: "xml" }],
+      ["ui.tree", { maxDepth: 0 }],
+      ["ui.tree", { maxDepth: 51 }],
+      ["ui.tree", { maxNodes: 0 }],
+      ["ui.tree", { maxNodes: 501 }],
+      ["ui.tree", { packageName: "bad pkg" }],
+      ["ui.tree", { singleWindow: "yes" }],
+      ["ui.tree", { format: null }],
+      ["ui.tree", { maxDepth: null }],
+      ["ui.tree", { maxNodes: null }],
+      ["ui.tree", { singleWindow: null }],
+      ["ui.tree", { includeInvisible: null }],
+      ["ui.tree", { includeOccluded: null }],
+      ["ui.tree", { packageName: null }],
+      ["ui.tree", { extra: true }],
+      // ui.find
+      ["ui.find", {}],
+      ["ui.find", { snapshotId: "s1", nodeId: 1 }],
+      ["ui.find", { textContains: "ok", index: 0 }],
+      ["ui.find", { text: "" }],
+      ["ui.find", { text: "a".repeat(513) }],
+      ["ui.find", { text: "🌍".repeat(513) }],
+      ["ui.find", { text: "\uD800" }],
+      ["ui.find", { text: "\uDC00" }],
+      ["ui.find", { text: "a\0b" }],
+      ["ui.find", { text: null, clickable: true }],
+      ["ui.find", { clickable: null, text: "OK" }],
+      ["ui.find", { limit: null, text: "OK" }],
+      ["ui.find", { resourceId: "   " }],
+      ["ui.find", { resourceId: "a\nb" }],
+      ["ui.find", { className: "Button\r" }],
+      ["ui.find", { clickable: "true" }],
+      ["ui.find", { limit: 0 }],
+      ["ui.find", { limit: 101 }],
+      // ui.tap
+      ["ui.tap", {}],
+      ["ui.tap", { snapshotId: "s1" }],
+      ["ui.tap", { nodeId: 1 }],
+      ["ui.tap", { snapshotId: "   ", nodeId: 1 }],
+      ["ui.tap", { snapshotId: "s1", nodeId: 0 }],
+      ["ui.tap", { snapshotId: "s1", nodeId: 100001 }],
+      ["ui.tap", { snapshotId: "s1", nodeId: 1, longPress: null }],
+      ["ui.tap", { snapshotId: "s1", nodeId: 1, doubleTap: null }],
+      ["ui.tap", { snapshotId: "s1", nodeId: 1, durationMs: null }],
+      ["ui.tap", { snapshotId: "s1", nodeId: 1, fallbackToGesture: null }],
+      ["ui.tap", { text: "OK", index: null }],
+      ["ui.tap", { x: 10 }],
+      ["ui.tap", { y: 20 }],
+      ["ui.tap", { x: -1, y: 20 }],
+      ["ui.tap", { x: 10, y: 32768 }],
+      ["ui.tap", { x: 10.5, y: 20 }],
+      ["ui.tap", { snapshotId: "s1", nodeId: 1, x: 10, y: 20 }],
+      ["ui.tap", { snapshotId: "s1", nodeId: 1, text: "OK" }],
+      ["ui.tap", { x: 10, y: 20, text: "OK" }],
+      ["ui.tap", { snapshotId: "s1", nodeId: 1, index: 0 }],
+      ["ui.tap", { x: 10, y: 20, index: 0 }],
+      ["ui.tap", { x: 10, y: 20, fallbackToGesture: false }],
+      ["ui.tap", { text: "OK", index: -1 }],
+      ["ui.tap", { text: "OK", index: 500 }],
+      ["ui.tap", { text: "OK", longPress: true, doubleTap: true }],
+      ["ui.tap", { text: "OK", doubleTap: true, durationMs: 50 }],
+      ["ui.tap", { text: "OK", longPress: true, durationMs: 399 }],
+      ["ui.tap", { text: "OK", durationMs: 0 }],
+      ["ui.tap", { text: "OK", durationMs: 10001 }],
+      // ui.type
+      ["ui.type", {}],
+      ["ui.type", { mode: "replace" }],
+      ["ui.type", { mode: "append", text: "" }],
+      ["ui.type", { mode: "clear", text: "" }],
+      ["ui.type", { mode: "clear", text: "nope" }],
+      ["ui.type", { mode: "clear", text: null }],
+      ["ui.type", { mode: null, text: "x" }],
+      ["ui.type", { mode: "replace", text: null }],
+      ["ui.type", { submit: null, text: "x" }],
+      ["ui.type", { mode: "overwrite", text: "x" }],
+      ["ui.type", { text: "a".repeat(4001) }],
+      ["ui.type", { text: "🌍".repeat(4001) }],
+      ["ui.type", { text: "ok\uD800" }],
+      ["ui.type", { text: "bad\0text" }],
+      ["ui.type", { text: "hi", index: 0 }],
+      ["ui.type", { snapshotId: "s1", nodeId: 1, hint: "Email", text: "x" }],
+      ["ui.type", { snapshotId: "s1", text: "x" }],
+      ["ui.type", { text: "x", submit: "true" }],
+      // ui.scroll
+      ["ui.scroll", {}],
+      ["ui.scroll", { direction: "diagonal" }],
+      ["ui.scroll", { direction: "down", snapshotId: "s1" }],
+      ["ui.scroll", { direction: "down", nodeId: 1 }],
+      ["ui.scroll", { direction: "down", steps: 0 }],
+      ["ui.scroll", { direction: "down", steps: 21 }],
+      ["ui.scroll", { direction: "down", steps: null }],
+      ["ui.scroll", { direction: "down", durationMs: 99 }],
+      ["ui.scroll", { direction: "down", durationMs: 2001 }],
+      ["ui.scroll", { direction: "down", durationMs: null }],
+      ["ui.scroll", { direction: "down", settleMs: 99 }],
+      ["ui.scroll", { direction: "down", settleMs: 2001 }],
+      ["ui.scroll", { direction: "down", settleMs: null }],
+      ["ui.scroll", { direction: "down", timeoutMs: 999 }],
+      ["ui.scroll", { direction: "down", timeoutMs: 30001 }],
+      ["ui.scroll", { direction: "down", timeoutMs: null }],
+      ["ui.scroll", { direction: "down", timeoutMs: 1000.5 }],
+      ["ui.scroll", { direction: "down", findTextContains: "" }],
+      ["ui.scroll", { direction: "down", findTextContains: "🌍".repeat(513) }],
+      ["ui.scroll", { direction: "down", findDescriptionContains: "a\0b" }],
+      ["ui.scroll", { direction: "down", findResourceId: "   " }],
+      // ui.gesture
+      ["ui.gesture", {}],
+      ["ui.gesture", { strokes: [] }],
+      ["ui.gesture", { strokes: Array.from({ length: 11 }, () => ({ points: [{ x: 0, y: 0 }], durationMs: 100 })) }],
+      ["ui.gesture", { strokes: ["not-object"] }],
+      ["ui.gesture", { strokes: [{ points: [], durationMs: 100 }] }],
+      ["ui.gesture", { strokes: [{ points: Array.from({ length: 65 }, () => ({ x: 0, y: 0 })), durationMs: 100 }] }],
+      ["ui.gesture", { strokes: [{ points: [{ x: -1, y: 0 }], durationMs: 100 }] }],
+      ["ui.gesture", { strokes: [{ points: [{ x: 0, y: 32768 }], durationMs: 100 }] }],
+      ["ui.gesture", { strokes: [{ points: [{ x: 0, y: 0, z: 1 }], durationMs: 100 }] }],
+      ["ui.gesture", { strokes: [{ points: [{ x: 0, y: 0 }], startTimeMs: -1, durationMs: 100 }] }],
+      ["ui.gesture", { strokes: [{ points: [{ x: 0, y: 0 }], startTimeMs: null, durationMs: 100 }] }],
+      ["ui.gesture", { strokes: [{ points: [{ x: 0, y: 0 }], startTimeMs: 10001, durationMs: 100 }] }],
+      ["ui.gesture", { strokes: [{ points: [{ x: 0, y: 0 }], durationMs: 0 }] }],
+      ["ui.gesture", { strokes: [{ points: [{ x: 0, y: 0 }], durationMs: null }] }],
+      ["ui.gesture", { strokes: [{ points: [{ x: 0, y: 0 }], durationMs: 10001 }] }],
+      ["ui.gesture", { strokes: [{ points: [{ x: 0, y: 0 }], startTimeMs: 5001, durationMs: 10000 }] }],
+      ["ui.gesture", { strokes: [{ points: [{ x: 0, y: 0 }], durationMs: 100, pressure: 1 }] }],
+      // ui.global
+      ["ui.global", {}],
+      ["ui.global", { action: "take_screenshot" }],
+      ["ui.global", { action: "reboot" }],
+      ["ui.global", { action: null }],
+      ["ui.global", { action: "home", extra: 1 }],
+      // ui.wait
+      ["ui.wait", {}],
+      ["ui.wait", { state: "visible", text: "OK" }],
+      ["ui.wait", { state: null, text: "OK" }],
+      ["ui.wait", { state: "present", text: "OK", timeoutMs: null }],
+      ["ui.wait", { state: "present", text: "OK", pollIntervalMs: null }],
+      ["ui.wait", { state: "idle", quietPeriodMs: null }],
+      ["ui.wait", { state: "idle", timeoutMs: null }],
+      ["ui.wait", { state: "idle", text: "OK" }],
+      ["ui.wait", { state: "idle", pollIntervalMs: 250 }],
+      ["ui.wait", { state: "idle", timeoutMs: 300 }],
+      ["ui.wait", { state: "idle", timeoutMs: 500, quietPeriodMs: 600 }],
+      ["ui.wait", { state: "idle", quietPeriodMs: 99 }],
+      ["ui.wait", { state: "idle", quietPeriodMs: 5001 }],
+      ["ui.wait", { state: "present", quietPeriodMs: 500 }],
+      ["ui.wait", { state: "present", text: "OK", timeoutMs: 99 }],
+      ["ui.wait", { state: "present", text: "OK", timeoutMs: 30001 }],
+      ["ui.wait", { state: "present", text: "OK", pollIntervalMs: 99 }],
+      ["ui.wait", { state: "present", text: "OK", pollIntervalMs: 2001 }],
+      // ui.screenshot
+      ["ui.screenshot", { format: "png" }],
+      ["ui.screenshot", { format: null }],
+      ["ui.screenshot", { maxDimension: 159 }],
+      ["ui.screenshot", { maxDimension: 2049 }],
+      ["ui.screenshot", { maxDimension: null }],
+      ["ui.screenshot", { quality: 9 }],
+      ["ui.screenshot", { quality: 96 }],
+      ["ui.screenshot", { quality: null }],
+      ["ui.screenshot", { maxBytes: 4095 }],
+      ["ui.screenshot", { maxBytes: 90001 }],
+      ["ui.screenshot", { maxBytes: null }],
+      ["ui.screenshot", { out: "/tmp/nope.webp" }],
+    ];
+    for (const [type, params] of invalid) {
+      expect(() => validateCommand({ type, params, idempotencyKey: "ui-bad" })).toThrow();
+    }
+
+    // Grant present, but phone advertised only sms -> 400.
+    await cp.presence(f.id, ["sms"], {});
+    await expect(
+      cp.submit(f.id, { type: "ui.tree", params: {}, idempotencyKey: "ui-unadvertised" }),
+    ).rejects.toThrow("does not provide ui");
+
+    // Cross-scope isolation: notifications grant cannot run ui commands.
+    await cp.presence(f.id, ["notifications", "ui"], {});
+    await cp.grant(f.id, ["notifications"]);
+    await expect(
+      cp.submit(f.id, { type: "ui.global", params: { action: "home" }, idempotencyKey: "ui-wrong-scope" }),
+    ).rejects.toThrow("no ui grant");
+  });
+
+  test("20 x 90 KB completed ui.screenshot results stay bounded and never evict retained notifications.posted events", async () => {
+    const f = devicesFixture(); const state = memoryState();
+    const cp = new ControlPlane(f.devices, state);
+    await cp.grant(f.id, ["notifications", "ui"]);
+
+    // Retain 10 notifications.posted events before running heavy ui.screenshot commands.
+    const eventIds: string[] = [];
+    for (let i = 0; i < 10; i++) {
+      const ev = await cp.event(f.id, {
+        id: crypto.randomUUID(),
+        type: "notifications.posted",
+        data: { key: `n-${i}`, packageName: "com.example.chat", postTime: 1000 + i, title: `Msg ${i}` },
+      });
+      eventIds.push(ev.id);
+    }
+
+    // Complete 20 x 90 KB raw (~120 KB base64 JSON) ui.screenshot commands.
+    const shotData = Buffer.alloc(90_000, 0x55).toString("base64");
+    let newestId = "";
+    for (let i = 0; i < 20; i++) {
+      const cmd = await cp.submit(f.id, {
+        type: "ui.screenshot",
+        params: { format: "webp", maxBytes: 90000 },
+        idempotencyKey: `shot-flood-${i}`,
+      });
+      newestId = cmd.id;
+      await cp.complete(f.id, {
+        commandId: cmd.id,
+        status: "succeeded",
+        result: {
+          format: "webp",
+          mimeType: "image/webp",
+          width: 576,
+          height: 1280,
+          originalWidth: 720,
+          originalHeight: 1600,
+          quality: 70,
+          byteLength: 90_000,
+          collectedAt: 1760000000000 + i,
+          data: shotData,
+        },
+      });
+    }
+
+    // All 10 events survive untouched, newest screenshot is readable, doc is well under 700 KB.
+    const retained = await cp.events(f.id);
+    expect(retained.map(e => e.id)).toEqual(eventIds);
+    const newest = await cp.command(f.id, newestId);
+    expect(newest.status).toBe("succeeded");
+    expect((newest.result as any).data).toBe(shotData);
+    const stats = await state.read(`device:${f.id}`, s => ({
+      docBytes: Buffer.byteLength(JSON.stringify(s), "utf8"),
+      doneBytes: Buffer.byteLength(JSON.stringify(s.commands.filter((c: any) => c.status !== "pending")), "utf8"),
+      doneCount: s.commands.filter((c: any) => c.status !== "pending").length,
+    }));
+    expect(stats.doneBytes).toBeLessThanOrEqual(262_144);
+    expect(stats.doneCount).toBeLessThanOrEqual(2);
+    expect(stats.docBytes).toBeLessThan(700_000);
+  });
+
+  test("subsequent event() and presence() near 700 KB never evict the newest completed ui.screenshot command", async () => {
+    const shotData = Buffer.alloc(90_000, 0x33).toString("base64");
+    const shotResult = {
+      format: "webp",
+      mimeType: "image/webp",
+      width: 576,
+      height: 1280,
+      originalWidth: 720,
+      originalHeight: 1600,
+      quality: 70,
+      byteLength: 90_000,
+      collectedAt: 1760000000000,
+      data: shotData,
+    };
+
+    // (a) 450 notifications.posted events (~650 KB) + 90 KB screenshot + event() + 15 KB presence().
+    const f1 = devicesFixture();
+    const cp1 = new ControlPlane(f1.devices, memoryState());
+    await cp1.grant(f1.id, ["notifications", "ui"]);
+    const pad = "x".repeat(1_300);
+    for (let i = 0; i < 450; i++) {
+      await cp1.event(f1.id, {
+        id: crypto.randomUUID(),
+        type: "notifications.posted",
+        data: { key: `n-${i}`, packageName: "com.example.chat", postTime: i, title: pad },
+      });
+    }
+    const s1 = await cp1.submit(f1.id, { type: "ui.screenshot", params: {}, idempotencyKey: "keep-shot-a" });
+    await cp1.complete(f1.id, { commandId: s1.id, status: "succeeded", result: shotResult });
+    await cp1.event(f1.id, {
+      id: crypto.randomUUID(),
+      type: "notifications.posted",
+      data: { key: "n-after", packageName: "com.example.chat", postTime: 999, title: pad },
+    });
+    await cp1.presence(f1.id, ["notifications", "ui"], { info: "h".repeat(15_000) });
+    const got1 = await cp1.command(f1.id, s1.id);
+    expect(got1.status).toBe("succeeded");
+    expect((got1.result as any).data).toBe(shotData);
+
+    // (b) ~650 KB pending sms.send commands + 90 KB screenshot + 15 KB presence().
+    const f2 = devicesFixture();
+    const cp2 = new ControlPlane(f2.devices, memoryState());
+    await cp2.grant(f2.id, ["sms", "ui"]);
+    const smsBody = "m".repeat(30_000);
+    for (let i = 0; i < 21; i++) {
+      await cp2.submit(f2.id, {
+        type: "sms.send",
+        params: { smsId: crypto.randomUUID(), smsBatchId: crypto.randomUUID(), message: smsBody, recipients: ["+48123456789"] },
+        idempotencyKey: `pend-${i}`,
+        ttlMs: 86400000,
+      });
+    }
+    const s2 = await cp2.submit(f2.id, { type: "ui.screenshot", params: {}, idempotencyKey: "keep-shot-b" });
+    await cp2.complete(f2.id, { commandId: s2.id, status: "succeeded", result: shotResult });
+    await cp2.presence(f2.id, ["sms", "ui"], { info: "h".repeat(15_000) });
+    const got2 = await cp2.command(f2.id, s2.id);
+    expect(got2.status).toBe("succeeded");
+    expect((got2.result as any).data).toBe(shotData);
+  });
+
+  test("expiring pending commands and duplicate complete() retries never steal newest completed-command protection", async () => {
+    const shotData = Buffer.alloc(90_000, 0x44).toString("base64");
+    const shotResult = {
+      format: "webp",
+      mimeType: "image/webp",
+      width: 576,
+      height: 1280,
+      originalWidth: 720,
+      originalHeight: 1600,
+      quality: 70,
+      byteLength: 90_000,
+      collectedAt: 1760000000000,
+      data: shotData,
+    };
+
+    // Probe 3b: 450 notifications.posted events + short-TTL pending sms.send + succeeded 90 KB ui.screenshot,
+    // advance clock past sms.send expiry, call submit(ui.type) -> ui.screenshot remains readable.
+    let now1 = 1_000_000;
+    const f1 = devicesFixture();
+    const cp1 = new ControlPlane(f1.devices, memoryState(), () => now1);
+    await cp1.grant(f1.id, ["sms", "notifications", "ui"]);
+    const pad = "x".repeat(1_300);
+    for (let i = 0; i < 450; i++) {
+      await cp1.event(f1.id, {
+        id: crypto.randomUUID(),
+        type: "notifications.posted",
+        data: { key: `p3b-${i}`, packageName: "com.example.chat", postTime: i, title: pad },
+      });
+    }
+    const shortSms = await cp1.submit(f1.id, {
+      type: "sms.send",
+      params: { smsId: crypto.randomUUID(), smsBatchId: crypto.randomUUID(), message: "hi", recipients: ["+48123456789"] },
+      idempotencyKey: "short-sms",
+      ttlMs: 1000,
+    });
+    const shot1 = await cp1.submit(f1.id, { type: "ui.screenshot", params: {}, idempotencyKey: "p3b-shot" });
+    await cp1.complete(f1.id, { commandId: shot1.id, status: "succeeded", result: shotResult });
+    now1 += 2000;
+    await cp1.submit(f1.id, { type: "ui.type", params: { text: "hello" }, idempotencyKey: "p3b-type" });
+    expect((await cp1.command(f1.id, shot1.id)).status).toBe("succeeded");
+    expect(((await cp1.command(f1.id, shot1.id)).result as any).data).toBe(shotData);
+    // shortSms expired when submit(ui.type) ran.
+    const expiredSms = await cp1.command(f1.id, shortSms.id).catch(() => null);
+    if (expiredSms) expect(expiredSms.status).toBe("expired");
+
+    // Probe 4b: 200 notifications.posted events + succeeded sA (t=2000) + succeeded sB (t=3000),
+    // duplicate complete(sA) at t=4000, then push events past 700 KB -> done order unchanged and sB readable.
+    let now2 = 1000;
+    const f2 = devicesFixture();
+    const state2 = memoryState();
+    const cp2 = new ControlPlane(f2.devices, state2, () => now2);
+    await cp2.grant(f2.id, ["notifications", "ui"]);
+    for (let i = 0; i < 200; i++) {
+      await cp2.event(f2.id, {
+        id: crypto.randomUUID(),
+        type: "notifications.posted",
+        data: { key: `p4b-${i}`, packageName: "com.example.chat", postTime: i, title: pad },
+      });
+    }
+    const sA = await cp2.submit(f2.id, { type: "ui.screenshot", params: {}, idempotencyKey: "p4b-a" });
+    const sB = await cp2.submit(f2.id, { type: "ui.screenshot", params: {}, idempotencyKey: "p4b-b" });
+    now2 = 2000;
+    await cp2.complete(f2.id, { commandId: sA.id, status: "succeeded", result: { ...shotResult, collectedAt: 2000 } });
+    now2 = 3000;
+    await cp2.complete(f2.id, { commandId: sB.id, status: "succeeded", result: { ...shotResult, collectedAt: 3000 } });
+    now2 = 4000;
+    const dup = await cp2.complete(f2.id, { commandId: sA.id, status: "failed", error: "late dup" });
+    expect(dup.status).toBe("succeeded");
+    expect(dup.finishedAt).toBe(2000);
+    const orderAfterDup = await state2.read(`device:${f2.id}`, s =>
+      s.commands.filter((c: any) => c.status !== "pending").map((c: any) => c.id),
+    );
+    expect(orderAfterDup).toEqual([sA.id, sB.id]);
+
+    // Push events past 700 KB; sA is evicted first and the newer sB stays readable.
+    for (let i = 200; i < 500; i++) {
+      await cp2.event(f2.id, {
+        id: crypto.randomUUID(),
+        type: "notifications.posted",
+        data: { key: `p4b-${i}`, packageName: "com.example.chat", postTime: i, title: pad },
+      });
+    }
+    const gotB = await cp2.command(f2.id, sB.id);
+    expect(gotB.status).toBe("succeeded");
+    expect((gotB.result as any).collectedAt).toBe(3000);
+    expect((gotB.result as any).data).toBe(shotData);
+  });
+
+  test("105 simultaneously expiring pending commands never drop the newest succeeded ui.screenshot before latestCompleted runs", async () => {
+    for (const byteLength of [1_000, 90_000]) {
+      let now = 1_000_000;
+      const f = devicesFixture();
+      const cp = new ControlPlane(f.devices, memoryState(), () => now);
+      await cp.grant(f.id, ["ui"]);
+      const shotData = Buffer.alloc(byteLength, 0x66).toString("base64");
+      const shot = await cp.submit(f.id, {
+        type: "ui.screenshot",
+        params: { format: "webp", maxBytes: Math.max(4096, byteLength) },
+        idempotencyKey: `shot-b2-${byteLength}`,
+      });
+      await cp.complete(f.id, {
+        commandId: shot.id,
+        status: "succeeded",
+        result: {
+          format: "webp",
+          mimeType: "image/webp",
+          width: 576,
+          height: 1280,
+          originalWidth: 720,
+          originalHeight: 1600,
+          quality: 70,
+          byteLength,
+          collectedAt: now,
+          data: shotData,
+        },
+      });
+
+      for (let i = 0; i < 105; i++) {
+        await cp.submit(f.id, {
+          type: "ui.tap",
+          params: { x: i, y: 10 },
+          idempotencyKey: `exp-tap-${i}`,
+          ttlMs: 1000,
+        });
+      }
+      now += 2000;
+      await cp.submit(f.id, { type: "ui.tree", params: {}, idempotencyKey: "trigger-expire" });
+
+      const got = await cp.command(f.id, shot.id);
+      expect(got.status).toBe("succeeded");
+      expect((got.result as any).data).toBe(shotData);
     }
   });
 });

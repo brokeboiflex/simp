@@ -74,25 +74,40 @@ public class CommandVerifierTest {
         assertEquals("signals", CommandVerifier.scopeOf("signals.status"));
         assertEquals("signals", CommandVerifier.scopeOf("signals.call_log"));
         assertEquals("signals", CommandVerifier.scopeOf("signals.sms_log"));
+        assertEquals("ui", CommandVerifier.scopeOf("ui.tree"));
+        assertEquals("ui", CommandVerifier.scopeOf("ui.find"));
+        assertEquals("ui", CommandVerifier.scopeOf("ui.tap"));
+        assertEquals("ui", CommandVerifier.scopeOf("ui.type"));
+        assertEquals("ui", CommandVerifier.scopeOf("ui.scroll"));
+        assertEquals("ui", CommandVerifier.scopeOf("ui.gesture"));
+        assertEquals("ui", CommandVerifier.scopeOf("ui.global"));
+        assertEquals("ui", CommandVerifier.scopeOf("ui.wait"));
+        assertEquals("ui", CommandVerifier.scopeOf("ui.screenshot"));
         assertNull(CommandVerifier.scopeOf("smsx.send"));
         assertNull(CommandVerifier.scopeOf("notification.list"));
         assertNull(CommandVerifier.scopeOf("notificationsx.list"));
         assertNull(CommandVerifier.scopeOf("signal.status"));
         assertNull(CommandVerifier.scopeOf("signalsx.status"));
+        assertNull(CommandVerifier.scopeOf("uix.tree"));
         assertNull(CommandVerifier.scopeOf("send"));
         assertNull(CommandVerifier.scopeOf("sms."));
         assertNull(CommandVerifier.scopeOf("voice."));
         assertNull(CommandVerifier.scopeOf("notifications."));
         assertNull(CommandVerifier.scopeOf("signals."));
+        assertNull(CommandVerifier.scopeOf("ui."));
         assertNull(CommandVerifier.scopeOf(""));
         assertNull(CommandVerifier.scopeOf(null));
     }
 
-    @Test public void verifiesNotificationsAndSignalsCommands() throws Exception {
+    @Test public void verifiesNotificationsAndSignalsAndUiCommands() throws Exception {
         JsonObject notif = signDelivery(commandEnvelope(DEVICE_ID, "notifications.list", "notifications"), API_KEY);
         assertEquals("notifications.list", CommandVerifier.verify(notif, DEVICE_ID, API_KEY).get("type").getAsString());
         JsonObject sig = signDelivery(commandEnvelope(DEVICE_ID, "signals.status", "signals"), API_KEY);
         assertEquals("signals.status", CommandVerifier.verify(sig, DEVICE_ID, API_KEY).get("type").getAsString());
+        JsonObject ui = signDelivery(commandEnvelope(DEVICE_ID, "ui.tree", "ui"), API_KEY);
+        assertEquals("ui.tree", CommandVerifier.verify(ui, DEVICE_ID, API_KEY).get("type").getAsString());
+        JsonObject uiShot = signDelivery(commandEnvelope(DEVICE_ID, "ui.screenshot", "ui"), API_KEY);
+        assertEquals("ui.screenshot", CommandVerifier.verify(uiShot, DEVICE_ID, API_KEY).get("type").getAsString());
     }
 
     @Test public void rejectsNullOrEmptyArgumentsWithSecurityException() {

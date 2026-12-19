@@ -73,13 +73,14 @@ public final class CommandVerifier {
         return command;
     }
 
-    /** spec/core/transport.md: sms.* / mms.* -> sms, voice.* -> voice, notifications.* -> notifications, signals.* -> signals. */
+    /** spec/core/transport.md: sms.* / mms.* -> sms, voice.* -> voice, notifications.* -> notifications, signals.* -> signals, ui.* -> ui. */
     public static String scopeOf(String type) {
         if (type == null) return null;
         if (type.startsWith("sms.") || type.startsWith("mms.")) return type.length() > 4 ? "sms" : null;
         if (type.startsWith("voice.")) return type.length() > 6 ? "voice" : null;
         if (type.startsWith("notifications.")) return type.length() > 14 ? "notifications" : null;
         if (type.startsWith("signals.")) return type.length() > 8 ? "signals" : null;
+        if (type.startsWith("ui.")) return type.length() > 3 ? "ui" : null;
         return null;
     }
 

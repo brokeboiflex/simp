@@ -11,14 +11,15 @@
       "properties": {
         "scopes": {
           "type": "array",
-          "maxItems": 4,
+          "maxItems": 5,
           "uniqueItems": true,
           "items": {
             "enum": [
               "sms",
               "voice",
               "notifications",
-              "signals"
+              "signals",
+              "ui"
             ]
           }
         }
@@ -48,12 +49,21 @@
             "notifications.configure",
             "signals.status",
             "signals.call_log",
-            "signals.sms_log"
+            "signals.sms_log",
+            "ui.tree",
+            "ui.find",
+            "ui.tap",
+            "ui.type",
+            "ui.scroll",
+            "ui.gesture",
+            "ui.global",
+            "ui.wait",
+            "ui.screenshot"
           ]
         },
         "params": {
           "type": "object",
-          "description": "Validated per command type in spec/modules/sms, spec/modules/voice, spec/modules/notifications, and spec/modules/signals."
+          "description": "Validated per command type in spec/modules/sms, spec/modules/voice, spec/modules/notifications, spec/modules/signals, and spec/modules/ui."
         },
         "idempotencyKey": {
           "type": "string",
@@ -64,7 +74,7 @@
           "type": "integer",
           "minimum": 1000,
           "maximum": 86400000,
-          "description": "Maximum is 300000 ms for voice, notifications, and signals (86400000 ms for sms and mms); default is 120000 ms."
+          "description": "Maximum is 300000 ms for voice, notifications, signals, and ui (86400000 ms for sms and mms); default is 120000 ms."
         }
       }
     },
@@ -134,7 +144,16 @@
             "notifications.configure",
             "signals.status",
             "signals.call_log",
-            "signals.sms_log"
+            "signals.sms_log",
+            "ui.tree",
+            "ui.find",
+            "ui.tap",
+            "ui.type",
+            "ui.scroll",
+            "ui.gesture",
+            "ui.global",
+            "ui.wait",
+            "ui.screenshot"
           ]
         },
         "scope": {
@@ -142,12 +161,13 @@
             "sms",
             "voice",
             "notifications",
-            "signals"
+            "signals",
+            "ui"
           ]
         },
         "params": {
           "type": "object",
-          "description": "Validated per command type in spec/modules/sms, spec/modules/voice, spec/modules/notifications, and spec/modules/signals."
+          "description": "Validated per command type in spec/modules/sms, spec/modules/voice, spec/modules/notifications, spec/modules/signals, and spec/modules/ui."
         },
         "idempotencyKey": {
           "type": "string"
@@ -269,27 +289,29 @@
       "properties": {
         "grants": {
           "type": "array",
-          "maxItems": 4,
+          "maxItems": 5,
           "uniqueItems": true,
           "items": {
             "enum": [
               "sms",
               "voice",
               "notifications",
-              "signals"
+              "signals",
+              "ui"
             ]
           }
         },
         "capabilities": {
           "type": "array",
-          "maxItems": 4,
+          "maxItems": 5,
           "uniqueItems": true,
           "items": {
             "enum": [
               "sms",
               "voice",
               "notifications",
-              "signals"
+              "signals",
+              "ui"
             ]
           }
         },
