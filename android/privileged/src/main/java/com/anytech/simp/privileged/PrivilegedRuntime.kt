@@ -8,6 +8,7 @@ import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.database.ContentObserver
 import android.os.Build
+import android.os.Bundle
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -75,6 +76,12 @@ class PrivilegedRuntime internal constructor(
         val xiaomiSecurityHint: Boolean = false,
         val message: String,
         val untrustedNetwork: Boolean = false,
+    )
+
+    data class SmsRateLimitApplyOutcome(
+        val maxCount: Int?,
+        val intervalMs: Int?,
+        val rebootScheduled: Boolean,
     )
 
     internal data class DiscoveryOutcome(
@@ -635,6 +642,126 @@ class PrivilegedRuntime internal constructor(
                 "Requires WRITE_SECURE_SETTINGS or an active privileged broker (set up Privileged access in SIMP)",
             )
         return broker.setAccessibilityComponentEnabled(clsName, enabled)
+    }
+
+    /**
+     * Applies or deletes Android's `Settings.Global` outgoing SMS rate-limit overrides
+     * (`sms_outgoing_check_max_count` and `sms_outgoing_check_interval_ms`), optionally scheduling
+     * an asynchronous `uid 2000` device reboot so `com.android.phone` reloads `SmsUsageMonitor`.
+     */
+    fun configureSmsRateLimit(
+        enabled: Boolean,
+        maxCount: Int,
+        intervalMs: Int,
+        scheduleReboot: Boolean,
+    ): SmsRateLimitApplyOutcome {
+        if (enabled) {
+            require(maxCount >= 1) { "Invalid maxCount: $maxCount" }
+            require(intervalMs in 1..PrivilegedBroker.MAX_SMS_CHECK_INTERVAL_MS) {
+                "Invalid intervalMs: $intervalMs"
+            }
+        }
+
+        if (scheduleReboot) {
+            val broker = awaitOrGetBroker(4_500L)
+                ?: throw IllegalStateException(
+                    "Rebooting requires an active uid 2000 privileged broker (open Privileged access in SIMP)",
+                )
+            return parseSmsRateLimitBrokerJson(
+                broker.configureSmsRateLimit(enabled, maxCount, intervalMs, true),
+            )
+        }
+
+        val ctx = appContext
+        if (ctx != null && hasWriteSecureSettings()) {
+            try {
+                val cr = ctx.contentResolver
+                if (enabled) {
+                    val okMax = Settings.Global.putInt(
+                        cr,
+                        PrivilegedBroker.GLOBAL_SMS_OUTGOING_CHECK_MAX_COUNT,
+                        maxCount,
+                    )
+                    val okInt = Settings.Global.putInt(
+                        cr,
+                        PrivilegedBroker.GLOBAL_SMS_OUTGOING_CHECK_INTERVAL_MS,
+                        intervalMs,
+                    )
+                    val gotMax = readGlobalIntOrNull(cr, PrivilegedBroker.GLOBAL_SMS_OUTGOING_CHECK_MAX_COUNT)
+                    val gotInt = readGlobalIntOrNull(cr, PrivilegedBroker.GLOBAL_SMS_OUTGOING_CHECK_INTERVAL_MS)
+                    if (okMax && okInt && gotMax == maxCount && gotInt == intervalMs) {
+                        return SmsRateLimitApplyOutcome(
+                            maxCount = gotMax,
+                            intervalMs = gotInt,
+                            rebootScheduled = false,
+                        )
+                    }
+                } else {
+                    deleteGlobalDirect(cr, PrivilegedBroker.GLOBAL_SMS_OUTGOING_CHECK_MAX_COUNT)
+                    deleteGlobalDirect(cr, PrivilegedBroker.GLOBAL_SMS_OUTGOING_CHECK_INTERVAL_MS)
+                    val gotMax = readGlobalIntOrNull(cr, PrivilegedBroker.GLOBAL_SMS_OUTGOING_CHECK_MAX_COUNT)
+                    val gotInt = readGlobalIntOrNull(cr, PrivilegedBroker.GLOBAL_SMS_OUTGOING_CHECK_INTERVAL_MS)
+                    if (gotMax == null && gotInt == null) {
+                        return SmsRateLimitApplyOutcome(
+                            maxCount = null,
+                            intervalMs = null,
+                            rebootScheduled = false,
+                        )
+                    }
+                }
+            } catch (t: Throwable) {
+                Log.w(TAG, "Direct Settings.Global SMS rate-limit write failed; trying privileged broker", t)
+            }
+        }
+
+        val broker = awaitOrGetBroker(4_500L)
+            ?: throw IllegalStateException(
+                "Requires WRITE_SECURE_SETTINGS or an active privileged broker (set up Privileged access in SIMP)",
+            )
+        return parseSmsRateLimitBrokerJson(
+            broker.configureSmsRateLimit(enabled, maxCount, intervalMs, false),
+        )
+    }
+
+    private fun readGlobalIntOrNull(cr: android.content.ContentResolver, key: String): Int? {
+        val raw = try {
+            Settings.Global.getString(cr, key)
+        } catch (_: Throwable) {
+            null
+        } ?: return null
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || trimmed.equals("null", ignoreCase = true)) return null
+        return trimmed.toIntOrNull()
+    }
+
+    private fun deleteGlobalDirect(cr: android.content.ContentResolver, key: String) {
+        try {
+            cr.call(Settings.Global.CONTENT_URI, "DELETE_global", key, Bundle())
+        } catch (_: Throwable) {
+        }
+        if (readGlobalIntOrNull(cr, key) != null) {
+            try {
+                Settings.Global.putString(cr, key, null)
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun parseSmsRateLimitBrokerJson(raw: String): SmsRateLimitApplyOutcome {
+        val json = JsonParser.parseString(raw).asJsonObject
+        if (json.get("ok")?.asBoolean != true) {
+            val err = json.get("error")?.takeIf { !it.isJsonNull }?.asString
+                ?: "Failed to update Settings.Global SMS rate-limit overrides"
+            throw IllegalStateException(err)
+        }
+        val gotMax = json.get("maxCount")?.takeIf { !it.isJsonNull }?.asInt
+        val gotInt = json.get("intervalMs")?.takeIf { !it.isJsonNull }?.asInt
+        val rebootScheduled = json.get("rebootScheduled")?.asBoolean == true
+        return SmsRateLimitApplyOutcome(
+            maxCount = gotMax,
+            intervalMs = gotInt,
+            rebootScheduled = rebootScheduled,
+        )
     }
 
     @JvmOverloads

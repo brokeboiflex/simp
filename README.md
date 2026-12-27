@@ -2,7 +2,7 @@
 
 **SIMP** (**S**hizuku-**I**ntegrated **M**obile **P**roxy) turns Android phones you own into self-hosted, programmable gateways for **SMS & MMS, SIM-to-VoIP & raw-PCM voice calls, notifications, device signals, UI automation, live H.264/H.265 screen streaming, and file/app/data management** — with **no root required**.
 
-Privileged capabilities (`voice`, `screen`, background clipboard, silent APK install/uninstall, sleeping-screen wake) run through SIMP's **bundled single-APK Wireless-ADB `uid 2000` broker** (paired once on-device via a 6-digit code, with hands-free Wi-Fi auto-start across reboots and app updates, plus external [Shizuku](https://github.com/RikkaApps/Shizuku) v13+ fallback). Every module requires both an explicit server scope grant and local on-device user consent.
+Privileged capabilities (`voice`, `screen`, outgoing SMS rate-limit unsealing, background clipboard, silent APK install/uninstall, sleeping-screen wake) run through SIMP's **bundled single-APK Wireless-ADB `uid 2000` broker** (paired once on-device via a 6-digit code, with hands-free Wi-Fi auto-start across reboots and app updates, plus external [Shizuku](https://github.com/RikkaApps/Shizuku) v13+ fallback). Every module requires both an explicit server scope grant and local on-device user consent.
 
 > **Scope:** This repository ships the **language-neutral protocol** ([`spec/`](spec/README.md)), **branded feature-selectable Android APK builder** (`tools/make-apk.sh`), **backend & client SDKs** in TypeScript/JS, Python, and Go, **admin CLI** (`cli/`), and **PostgreSQL / Firebase-MCP reference hosts** (`server/`, `simp-mcp/`). It is not a hosted SaaS — you run your own gateway and own your credentials and devices.
 
@@ -21,8 +21,8 @@ Everything is versioned inside this repository — no external wiki required:
 | **SDKs, CLI & Hosts** | [JavaScript / TypeScript SDK (`@brokeboiflex/simp`)](sdk/js/README.md) | Storage-neutral core, Fetch/WS gateway, `serveBun` & Node/Express hosts, Drizzle/Postgres adapter, `@brokeboiflex/simp/screen` codec |
 | | [Python SDK (`simp-sdk`)](sdk/python/README.md) | Python 3.11+ core, ASGI 3.0 gateway (Uvicorn/FastAPI), async `psycopg` Postgres adapter, `simp.screen` codec, `AsyncSimpClient` & `SimpClient` |
 | | [Go SDK (`github.com/brokeboiflex/simp/sdk/go`)](sdk/go/README.md) | Pure-stdlib core, `net/http` gateway, `pgx/v5` Postgres adapter, `sdk/go/screen` codec, typed Go `client` |
-| | [Admin CLI (`simp`)](cli/README.md) | All 66 admin & capability commands over HTTP (`cli/src/commands.ts`) |
-| | [MCP Server & Firestore Host (`simp-mcp`)](simp-mcp/README.md) | Standalone Firebase (Firestore + FCM) gateway exposing all 66 CLI commands as stdio MCP tools, or wrapping an existing gateway via `SIMP_MCP_GATEWAY_URL` |
+| | [Admin CLI (`simp`)](cli/README.md) | All 67 admin & capability commands over HTTP (`cli/src/commands.ts`) |
+| | [MCP Server & Firestore Host (`simp-mcp`)](simp-mcp/README.md) | Standalone Firebase (Firestore + FCM) gateway exposing all 67 CLI commands as stdio MCP tools, or wrapping an existing gateway via `SIMP_MCP_GATEWAY_URL` |
 | | [Flexisip SIP Proxy Guide](server/flexisip/README.md) | Digest-authenticated SIP/TLS + SRTP proxy setup for cellular call bridging |
 | **Protocol Spec (`spec/`)** | [Spec Reading Guide](spec/README.md) · [OpenAPI 3.1 (`openapi.yaml`)](spec/openapi.yaml) | Authoritative HTTP routes, schemas, status rules, and language-SDK porting order |
 | | [Control & Stream Transport](spec/core/transport.md) · [Auth](spec/auth.md) | Signed durable commands, WebSocket/HTTP fallback, binary `/streams/` pipe, enrollment tokens, `sk_` key hashing & revocation |
@@ -38,7 +38,7 @@ Compile all seven modules into your APK or trim to any non-empty subset with `to
 
 | Scope | Min Android | Device Requirement | Capabilities | Spec |
 | --- | --- | --- | --- | --- |
-| **`sms`** | Android 7+ (API 24) | SIM + runtime SMS permissions | Outbound SMS & multi-attachment MMS (up to 20 items / 5 MiB), bulk SMS, SIM slot selection, carrier sent/delivered/failed tracking, inbound SMS & MMS forwarding | [`spec/modules/sms`](spec/modules/sms/README.md) |
+| **`sms`** | Android 7+ (API 24) | SIM + runtime SMS permissions (`WRITE_SECURE_SETTINGS` / `uid 2000` optional for Unseal) | Outbound SMS & multi-attachment MMS (up to 20 items / 5 MiB), bulk SMS, SIM slot selection, carrier sent/delivered/failed tracking, inbound SMS & MMS forwarding, on-device & remote 30-SMS rate-limit unsealing (`sms.unseal`) | [`spec/modules/sms`](spec/modules/sms/README.md) |
 | **`voice`** | Android 11+ (API 30) | Default Phone role + `uid 2000` broker + compatible OEM call-audio HAL | Outbound/inbound cellular calls bridged to **SIP/TLS + SRTP** (G.722 / G.711) or **raw 16 kHz PCM over WebSocket** (`/devices/{id}/audio/{callId}`), DTMF, hangup, preflight | [`spec/modules/voice`](spec/modules/voice/README.md) |
 | **`notifications`** | Android 7+ (API 24) | Android Notification Access | Real-time `notifications.posted` / `notifications.removed` mirroring, package allow/deny filters, active list, dismiss, button actions & inline replies | [`spec/modules/notifications`](spec/modules/notifications/README.md) |
 | **`signals`** | Android 7+ (API 24) | Runtime phone / call-log / SMS permissions (per query) | Battery, charging, Wi-Fi/cellular connectivity, SIM & radio snapshots + transition events (`signals.status`), cursor-paginated call log & SMS inbox/sent history | [`spec/modules/signals`](spec/modules/signals/README.md) |
@@ -134,16 +134,17 @@ bun cli/bin/simp.ts enroll --scopes sms,voice,notifications,signals,ui,screen,da
 
 ### 4. Control the Phone (CLI, MCP, TypeScript, Python, Go)
 
-#### Admin CLI (`simp`) — [full 66-command table](cli/README.md#commands)
+#### Admin CLI (`simp`) — [full 67-command table](cli/README.md#commands)
 
 ```bash
 # List enrolled phones and live capability health
 bun cli/bin/simp.ts devices list
 bun cli/bin/simp.ts devices capabilities <deviceId>
 
-# Send SMS or multi-attachment MMS
+# Send SMS or multi-attachment MMS (and optionally unseal Android's 30-SMS / 30-min cap)
 bun cli/bin/simp.ts sms send <deviceId> --recipients +15550101234 --message "Hello from SIMP"
 bun cli/bin/simp.ts sms send <deviceId> --recipients +15550101234 --subject "Report" --attach ./chart.png
+bun cli/bin/simp.ts sms unseal <deviceId> --wait-ms 5000
 
 # Inspect UI tree, tap a button, and capture a WebP screenshot
 bun cli/bin/simp.ts ui tree <deviceId> --format compact --idempotency-key tree-1 --wait-ms 5000
@@ -224,7 +225,7 @@ android/
   app/                     App shell, enrollment QR/settings UI, FCM wake receiver, foreground service
   core/                    Transport, HMAC command verifier, durable journal, capability provider SPI
   privileged/              Bundled Wireless-ADB SPAKE2/TLS pairing, uid 2000 SimpBrokerMain daemon & reboot auto-starter
-  providers/sms/           SMS & multi-part MMS send/receive/carrier-status tracking
+  providers/sms/           SMS & multi-part MMS send/receive/carrier-status tracking, outgoing rate-limit unsealing
   providers/voice/         Telecom default-dialer bridge, SIP/TLS + SRTP media, raw 16 kHz PCM WebSocket audio
   providers/notifications/ NotificationListenerService mirroring, package filters, dismissal & actions
   providers/signals/       Battery, network, SIM/radio snapshots & transitions, cursor-based call/SMS log sync
@@ -236,7 +237,7 @@ sdk/
   js/                      @brokeboiflex/simp — TypeScript/JS core, Fetch/WS gateway, Bun & Node hosts, Drizzle adapter, screen client
   python/                  simp-sdk — Python 3.11+ core, ASGI 3.0 gateway, psycopg v3 Postgres adapter, screen codec & typed clients
   go/                      github.com/brokeboiflex/simp/sdk/go — Go stdlib core, net/http gateway, pgx/v5 adapter, screen codec & client
-cli/                       simp — 66-command admin CLI over spec/openapi.yaml (single command table shared with simp-mcp)
+cli/                       simp — 67-command admin CLI over spec/openapi.yaml (single command table shared with simp-mcp)
 simp-mcp/                  Firebase (Firestore + FCM) gateway & stdio Model Context Protocol server
 server/                    Reference Bun + PostgreSQL gateway host (plus server/flexisip/ SIP proxy configuration)
 spec/                      Authoritative language-neutral protocol specs, OpenAPI 3.1 contract, and JSON Schemas

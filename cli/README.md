@@ -60,6 +60,7 @@ shell history or the process list.
 | `sms get <deviceId> <smsId>` | `get_message` | `GET /devices/:id/sms/:smsId` |
 | `sms batch <deviceId> <batchId>` | `get_sms_batch` | `GET /devices/:id/sms-batch/:batchId` |
 | `sms media <deviceId> <mediaId> [--out file]` | `get_media` | `GET /devices/:id/media/:mediaId` |
+| `sms unseal <deviceId> [--no-enabled] [--max-count n] [--interval-ms n] [--reboot] [--wait-ms n]` | `sms_unseal` | `POST /devices/:id/commands` |
 | `voice preflight\|configure\|dial\|answer\|hangup\|dtmf <deviceId> …` | `voice_<type>` | `POST /devices/:id/commands` |
 | `notifications list\|dismiss\|action\|configure <deviceId> …` | `notifications_<type>` | `POST /devices/:id/commands` |
 | `signals status\|call-log\|sms-log <deviceId> …` | `signals_status`, `signals_call_log`, `signals_sms_log` | `POST /devices/:id/commands` |
@@ -159,6 +160,7 @@ simp devices list | jq -r '.[].id'
 simp sms send "$DEVICE_ID" --recipients +48123456789 --message "Gateway test" --sim-number 1
 simp sms send "$DEVICE_ID" --recipients +48123456789 --subject "MMS test" --attach photo.jpg
 simp sms media "$DEVICE_ID" "$MEDIA_ID" --out received.jpg
+simp sms unseal "$DEVICE_ID" --wait-ms 5000
 simp devices scopes "$DEVICE_ID" --scopes sms --scopes voice --scopes notifications --scopes signals --scopes ui --scopes screen --scopes data
 simp ui tree "$DEVICE_ID" --wait-ms 5000 --idempotency-key ui-tree-1
 simp ui screenshot "$DEVICE_ID" --out screen.webp --idempotency-key ui-shot-1

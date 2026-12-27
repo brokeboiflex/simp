@@ -195,6 +195,34 @@ through `receive-sms`; read attachments with `GET /devices/{id}/media/{mediaId}`
 (`simp sms media "$DEVICE_ID" "$MEDIA_ID" --out photo.jpg`).
 MMS already on the phone when forwarding starts are not sent.
 
+### Outgoing SMS rate-limit unsealing (`sms.unseal`)
+
+Stock Android (`SmsUsageMonitor`) shows a system confirmation dialog whenever a
+single app sends more than `30` SMS messages within `30` minutes (`1800000` ms).
+Once SIMP's built-in Wireless-ADB privilege has been paired once on the phone
+(granting `WRITE_SECURE_SETTINGS` and/or running the `uid 2000` broker — no PC
+or USB cable needed), you can lift or restore those `Settings.Global` thresholds
+(`sms_outgoing_check_max_count` and `sms_outgoing_check_interval_ms`, modeled on
+[`unseal`](https://github.com/brokeboiflex/unseal)):
+
+- **On-device:** open **SMS rate limit** from SIMP's main screen and tap **Unseal
+  30-SMS limit** (`999,999` SMS per `1` ms) or **Restore Android defaults**.
+  `Settings.Global` persists across reboots; restart the phone once (or tap
+  **Reboot phone to apply** when the `uid 2000` broker is active) so
+  `com.android.phone` reloads `SmsUsageMonitor`.
+- **Remotely (`sms.unseal`):** turn on **Allow remote SMS limit changes** (and
+  optionally **Allow remote reboot**) in **SMS rate limit** on the phone, then
+  run:
+
+```sh
+simp sms unseal "$DEVICE_ID" --wait-ms 5000
+# Restore stock Android 30-SMS / 30-minute defaults:
+simp sms unseal "$DEVICE_ID" --no-enabled --wait-ms 5000
+```
+
+Live status and active thresholds are reported under `health.sms` in
+`simp devices capabilities "$DEVICE_ID"` ([contract](../spec/modules/sms/README.md#outgoing-sms-rate-limit-unsealing-smsunseal)).
+
 ## 4. Enable SIP voice
 
 1. Enable SIMP's built-in **Privileged access** (`uid 2000` Wireless-ADB broker)

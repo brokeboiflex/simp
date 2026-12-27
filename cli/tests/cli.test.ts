@@ -3794,3 +3794,79 @@ test("files pull, files push, and apps install with waitMs: 280_000 forward ttlM
     ["data.apps.list", undefined],
   ]);
 });
+
+test("sms unseal queues and polls outgoing rate-limit overrides and rejects invalid combinations", async () => {
+  const { cli, enrollPhone, server } = await setup();
+  const phone = await enrollPhone(["sms"]);
+
+  // 1. Default unseal without --wait-ms returns queued commandId immediately.
+  const queued = await cli(["sms", "unseal", phone.id, "--idempotency-key", "unseal-cli-1"]);
+  expect(queued.code).toBe(0);
+  const { commandId, status } = queued.json();
+  expect(status).toBe("pending");
+
+  // Complete it as the phone over HTTP and verify --wait-ms replay returns result.
+  const doneRes = await fetch(new URL(`devices/${phone.id}/results`, server.url), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-api-key": phone.apiKey,
+    },
+    body: JSON.stringify({
+      commandId,
+      status: "succeeded",
+      result: {
+        unsealed: true,
+        maxCount: 999999,
+        intervalMs: 1,
+        rebootRequired: true,
+        rebootScheduled: false,
+      },
+    }),
+  });
+  expect(doneRes.status).toBe(200);
+
+  const replayed = await cli([
+    "sms",
+    "unseal",
+    phone.id,
+    "--wait-ms",
+    "1000",
+    "--idempotency-key",
+    "unseal-cli-1",
+  ]);
+  expect(replayed.code).toBe(0);
+  expect(replayed.json()).toMatchObject({
+    commandId,
+    type: "sms.unseal",
+    status: "succeeded",
+    result: {
+      unsealed: true,
+      maxCount: 999999,
+      intervalMs: 1,
+      rebootRequired: true,
+      rebootScheduled: false,
+    },
+  });
+
+  // 2. Restore stock defaults (--no-enabled) succeeds; combining --no-enabled with --max-count fails 400.
+  const restore = await cli([
+    "sms",
+    "unseal",
+    phone.id,
+    "--no-enabled",
+    "--idempotency-key",
+    "restore-1",
+  ]);
+  expect(restore.code).toBe(0);
+
+  const bad = await cli([
+    "sms",
+    "unseal",
+    phone.id,
+    "--no-enabled",
+    "--max-count",
+    "500",
+  ]);
+  expect(bad.code).not.toBe(0);
+});

@@ -252,6 +252,13 @@ async def test_client_all_command_helpers_with_auto_responder_and_symlink_safety
         try:
             # Exercise every non-streaming typed helper on AsyncSimpClient with wait_ms!
             calls = [
+                await admin.sms_unseal(
+                    dev_id,
+                    enabled=True,
+                    max_count=999999,
+                    interval_ms=1,
+                    wait_ms=3000,
+                ),
                 await admin.voice_preflight(dev_id, wait_ms=3000),
                 await admin.voice_configure(
                     dev_id,
@@ -316,7 +323,7 @@ async def test_client_all_command_helpers_with_auto_responder_and_symlink_safety
                 await admin.apps_uninstall(dev_id, "com.example.app", wait_ms=3000),
             ]
             assert all(r["status"] == "succeeded" for r in calls)
-            assert len(executed_types) == 36
+            assert len(executed_types) == 37
 
             # Broken symlink destination MUST be rejected (os.path.lexists / lstat check!)
             dangling_link = tmp_path / "dangling_link.bin"

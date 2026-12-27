@@ -2137,4 +2137,44 @@ describe("spec/core control contract", () => {
       fcmSpy.mockRestore();
     }
   });
+
+  test("sms.unseal validates params, enforces 300s TTL cap, and forbids limits when enabled is false", async () => {
+    expect(
+      validateCommand({
+        type: "sms.unseal",
+        params: {},
+        idempotencyKey: "unseal-default",
+        ttlMs: 300_000,
+      }),
+    ).toBe("sms");
+    expect(
+      validateCommand({
+        type: "sms.unseal",
+        params: { enabled: true, maxCount: 999999, intervalMs: 1, reboot: true },
+        idempotencyKey: "unseal-full",
+      }),
+    ).toBe("sms");
+    expect(
+      validateCommand({
+        type: "sms.unseal",
+        params: { enabled: false, reboot: false },
+        idempotencyKey: "unseal-restore",
+      }),
+    ).toBe("sms");
+
+    for (const bad of [
+      { type: "sms.unseal", params: {}, idempotencyKey: "u1", ttlMs: 300_001 },
+      { type: "sms.unseal", params: { enabled: false, maxCount: 100 }, idempotencyKey: "u2" },
+      { type: "sms.unseal", params: { enabled: false, intervalMs: 1000 }, idempotencyKey: "u3" },
+      { type: "sms.unseal", params: { maxCount: 0 }, idempotencyKey: "u4" },
+      { type: "sms.unseal", params: { maxCount: 2147483648 }, idempotencyKey: "u5" },
+      { type: "sms.unseal", params: { intervalMs: 0 }, idempotencyKey: "u6" },
+      { type: "sms.unseal", params: { intervalMs: 86400001 }, idempotencyKey: "u7" },
+      { type: "sms.unseal", params: { enabled: null }, idempotencyKey: "u8" },
+      { type: "sms.unseal", params: { reboot: "yes" }, idempotencyKey: "u9" },
+      { type: "sms.unseal", params: { extra: 1 }, idempotencyKey: "u10" },
+    ]) {
+      expect(() => validateCommand(bad as any)).toThrow();
+    }
+  });
 });

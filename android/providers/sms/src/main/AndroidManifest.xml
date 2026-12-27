@@ -16,5 +16,9 @@
         <provider android:name="com.anytech.simp.mms.MmsFileProvider" android:authorities="${applicationId}.mms" android:exported="false" android:grantUriPermissions="true">
             <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/simp_mms_paths" />
         </provider>
+        <activity
+            android:name="com.anytech.simp.providers.sms.SmsSettingsActivity"
+            android:exported="false"
+            android:label="SMS rate limit" />
     </application>
 </manifest>

@@ -168,6 +168,22 @@ public final class GatewayRuntime {
         return base + path;
     }
     public void connect() { work.execute(() -> { stopped = false; registerNetworkCallback(); connectNow(); }); }
+    /** Immediately pushes a fresh {@code heartbeat} health snapshot when connected (or initiates connection). */
+    public void refreshHealth() {
+        work.execute(() -> {
+            if (stopped) return;
+            if (socket != null && socketReady) {
+                try {
+                    send(hello("heartbeat"));
+                } catch (Throwable t) {
+                    Log.w("SIMP", "Immediate health refresh failed: " + t.getClass().getSimpleName());
+                }
+            } else {
+                registerNetworkCallback();
+                connectNow();
+            }
+        });
+    }
     /**
      * Invoked on FCM {@code simpWake:"1"} to immediately probe or revive the control channel
      * under a bounded {@link PowerManager#PARTIAL_WAKE_LOCK} and recover zombie sockets.

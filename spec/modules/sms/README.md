@@ -49,3 +49,110 @@ subject, and every non-text, non-SMIL part as an attachment. Parts beyond 20
 attachments or 5 MiB are left out and the message text says how many. MMS that
 arrived before MMS forwarding started are not forwarded. An MMS the default app
 has not downloaded after 10 minutes is skipped.
+
+## Outgoing SMS rate-limit unsealing (`sms.unseal`)
+
+Android's `SmsUsageMonitor` enforces a rolling system confirmation prompt when a
+single app sends more than `30` SMS messages within `1800000` ms (`30` minutes)
+unless overridden in `Settings.Global` (`sms_outgoing_check_max_count` and
+`sms_outgoing_check_interval_ms`). Because `com.android.phone` caches those two
+`Settings.Global` keys when the telephony process initializes at boot, persisted
+changes in `Settings.Global` survive across reboots and take effect in
+`SmsUsageMonitor` on the next device boot.
+
+SIMP exposes this capability both **on-device** (`SmsSettingsActivity`, linked
+from `MainActivity`'s `SMS rate limit` row) and **remotely** via the `sms.unseal`
+command under the `sms` scope.
+
+### Parameters
+
+Minimum TTL is `1000` ms; default TTL is `120000` ms; maximum TTL is `300000` ms
+(administrative cap, unlike `sms.send` / `mms.send` which allow `86400000` ms).
+Unknown fields and explicit `null` values are rejected with `400 Bad Request`.
+
+- `enabled`: optional `boolean`, default `true`.
+  - When `true` (or omitted): sets `Settings.Global`
+    `sms_outgoing_check_max_count` to `maxCount` (default `999999`) and
+    `sms_outgoing_check_interval_ms` to `intervalMs` (default `1`).
+  - When `false`: deletes both `Settings.Global` overrides so Android reverts to
+    its built-in `30` messages / `1800000` ms defaults. `maxCount` and
+    `intervalMs` MUST be omitted when `enabled` is `false` (otherwise rejected
+    with `400 Bad Request`).
+- `maxCount`: optional `integer` `1..2147483647`, default `999999`.
+- `intervalMs`: optional `integer` `1..86400000`, default `1`.
+- `reboot`: optional `boolean`, default `false`. When `true`, schedules a
+  `uid 2000` device reboot shortly (~1.8 s) after returning `succeeded` so
+  `GatewayRuntime` journals and delivers the command result before Android
+  restarts `com.android.phone` to reload `SmsUsageMonitor`.
+
+### Consent and privilege invariants
+
+- **On-device control (`SmsSettingsActivity`)** allows the local user to unseal
+  (`999999` / `1` ms), restore stock Android defaults, trigger an immediate
+  reboot to apply pending changes, or open `PrivilegedSetupActivity` (one-time
+  on-device Wireless-ADB setup, no PC or USB cable required).
+- **Remote `sms.unseal` fails closed** unless BOTH:
+  1. The server `sms` grant is active on the device, AND
+  2. Local consent (**Allow remote SMS limit changes**) was explicitly enabled on
+     the phone (off by default; server-side `sms` grants never silently enable
+     local consent), AND
+  3. SIMP holds `android.permission.WRITE_SECURE_SETTINGS` or a connected
+     `uid 2000` `PrivilegedBroker`.
+- **Remote `reboot: true` fails closed** unless explicit local reboot consent
+  (**Allow remote reboot to apply SMS limit changes**, off by default) is ALSO
+  enabled on the phone AND an active `uid 2000` `PrivilegedBroker` is connected
+  (verified before mutating `Settings.Global`).
+- Execution runs asynchronously off `GatewayRuntime`'s control/heartbeat thread.
+
+### Result
+
+Returns:
+
+```json
+{
+  "unsealed": true,
+  "maxCount": 999999,
+  "intervalMs": 1,
+  "rebootRequired": true,
+  "rebootScheduled": false
+}
+```
+
+- `maxCount`: current integer value of `sms_outgoing_check_max_count` in
+  `Settings.Global`, or `null` when unset (stock Android default `30`).
+- `intervalMs`: current integer value of `sms_outgoing_check_interval_ms` in
+  `Settings.Global`, or `null` when unset (stock Android default `1800000`).
+- `unsealed`: `true` when `maxCount != null && maxCount > 30`; `false` otherwise.
+- `rebootRequired`: `true` when `Settings.Global` differs from the thresholds
+  loaded by `com.android.phone` on the current `Settings.Global.BOOT_COUNT`
+  (clears to `false` automatically once the device reboots with the persisted
+  settings, or if restored back to the current boot's baseline before rebooting).
+- `rebootScheduled`: `true` when `reboot: true` was requested and accepted for
+  asynchronous execution after result delivery.
+
+In `simp` CLI (`simp sms unseal <deviceId>`) and `simp-mcp` (`sms_unseal`),
+optional `--wait-ms` (`100..30000`, client-side only) polls
+`GET /devices/{id}/commands/{commandId}` until terminal status or timeout, just
+like `ui.*` commands.
+
+## Health
+
+Readiness and outgoing SMS rate-limit telemetry are reported in `hello` and
+`heartbeat` frames under `health.sms`:
+
+```json
+{
+  "permission": true,
+  "mmsReceivePermission": true,
+  "rateLimitUnsealed": true,
+  "outgoingCheckMaxCount": 999999,
+  "outgoingCheckIntervalMs": 1,
+  "rateLimitRebootRequired": false,
+  "remoteUnsealAllowed": false,
+  "remoteRebootAllowed": false,
+  "privilegedReady": true,
+  "writeSecureSettings": true
+}
+```
+
+`health.sms` is diagnostic only and never grants authority.

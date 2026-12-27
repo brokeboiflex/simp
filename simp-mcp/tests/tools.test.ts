@@ -119,7 +119,7 @@ async function setup() {
 test("tools are exactly the CLI commands, keeping the earlier tool names", async () => {
   const f = await setup();
   const { tools } = await f.mcp.listTools();
-  expect(tools).toHaveLength(66);
+  expect(tools).toHaveLength(67);
   expect(tools.map((t) => t.name).sort()).toEqual(
     commands.map((c) => c.tool).sort(),
   );
@@ -152,6 +152,7 @@ test("tools are exactly the CLI commands, keeping the earlier tool names", async
   const names = tools.map((t) => t.name);
   for (const name of [
     ...earlier,
+    "sms_unseal",
     "voice_preflight",
     "voice_configure",
     "voice_dial",
@@ -219,6 +220,39 @@ test("a tool returns the same JSON the CLI prints", async () => {
   expect(
     (await f.call("command_result", { deviceId: f.id, commandId })).text,
   ).toBe(await f.cli(["commands", "get", f.id, commandId]));
+
+  const unsealTool = await f.call("sms_unseal", {
+    deviceId: f.id,
+    enabled: true,
+    maxCount: 999999,
+    intervalMs: 1,
+    idempotencyKey: "unseal-parity-1",
+  });
+  expect(unsealTool.isError).toBe(false);
+  expect(unsealTool.text).toBe(
+    await f.cli([
+      "sms",
+      "unseal",
+      f.id,
+      "--enabled",
+      "--max-count",
+      "999999",
+      "--interval-ms",
+      "1",
+      "--idempotency-key",
+      "unseal-parity-1",
+    ]),
+  );
+  const badUnseal = await f.call("sms_unseal", {
+    deviceId: f.id,
+    enabled: false,
+    maxCount: 500,
+    idempotencyKey: "unseal-bad-1",
+  });
+  expect(badUnseal).toEqual({
+    isError: true,
+    text: "HTTP 400: maxCount and intervalMs must be omitted when enabled is false",
+  });
 });
 
 test("gateway and schema rejections come back as tool errors", async () => {

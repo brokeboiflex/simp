@@ -21,5 +21,6 @@ interface IPrivilegedBroker {
     String installPackageStream(in ParcelFileDescriptor apkPipeFd, boolean allowDowngrade, boolean grantRuntimePermissions) = 13;
     String uninstallPackage(String packageName, boolean keepData) = 14;
     String launchComponent(String packageName, String className) = 15;
+    String configureSmsRateLimit(boolean enabled, int maxCount, int intervalMs, boolean scheduleReboot) = 16;
     void destroy() = 16777114;
 }

@@ -43,8 +43,8 @@ async def _make_fixture(
     return devices, state, cp, reg.device.id, reg.api_key
 
 
-def test_all_42_command_validators_positive_and_negative() -> None:
-    assert len(COMMAND_TYPES) == 42
+def test_all_43_command_validators_positive_and_negative() -> None:
+    assert len(COMMAND_TYPES) == 43
     assert ALL_SCOPES == (
         "sms",
         "voice",
@@ -95,6 +95,15 @@ def test_all_42_command_validators_positive_and_negative() -> None:
                         "size": 42,
                     }
                 ],
+            },
+            "sms",
+        ),
+        "sms.unseal": (
+            {
+                "enabled": True,
+                "maxCount": 999999,
+                "intervalMs": 1,
+                "reboot": False,
             },
             "sms",
         ),
@@ -302,7 +311,7 @@ def test_all_42_command_validators_positive_and_negative() -> None:
 
     assert set(valid_commands.keys()) == COMMAND_TYPES
     for cmd_type, (params, expected_scope) in valid_commands.items():
-        max_ttl = 86400000 if expected_scope == "sms" else 300000
+        max_ttl = 86400000 if cmd_type in ("sms.send", "mms.send") else 300000
         resolved = validate_command(
             {
                 "type": cmd_type,
@@ -322,6 +331,13 @@ def test_all_42_command_validators_positive_and_negative() -> None:
         {"type": "signals.status", "params": {}, "idempotencyKey": "k" * 129},
         {"type": "signals.status", "params": {}, "idempotencyKey": "k", "ttlMs": 999},
         {"type": "signals.status", "params": {}, "idempotencyKey": "k", "ttlMs": 300001},
+        {"type": "sms.unseal", "params": {}, "idempotencyKey": "k", "ttlMs": 300001},
+        {"type": "sms.unseal", "params": {"enabled": False, "maxCount": 100}, "idempotencyKey": "k"},
+        {"type": "sms.unseal", "params": {"enabled": False, "intervalMs": 1}, "idempotencyKey": "k"},
+        {"type": "sms.unseal", "params": {"maxCount": True}, "idempotencyKey": "k"},
+        {"type": "sms.unseal", "params": {"maxCount": 0}, "idempotencyKey": "k"},
+        {"type": "sms.unseal", "params": {"intervalMs": 86400001}, "idempotencyKey": "k"},
+        {"type": "sms.unseal", "params": {"reboot": None}, "idempotencyKey": "k"},
         {"type": "signals.status", "params": {}, "idempotencyKey": "k", "ttlMs": None},
         {"type": "signals.status", "params": {"extra": 1}, "idempotencyKey": "k"},
         # Boolean passed as integer (`isinstance(True, int)` trap in Python!)

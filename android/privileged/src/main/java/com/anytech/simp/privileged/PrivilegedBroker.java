@@ -62,6 +62,9 @@ public final class PrivilegedBroker extends IPrivilegedBroker.Stub {
     private static final int WAKE_REASON_APPLICATION = 2;
     private static final int PER_USER_RANGE = 100_000;
     static final int MAX_SHELL_OUTPUT_BYTES = 65_536;
+    public static final String GLOBAL_SMS_OUTGOING_CHECK_MAX_COUNT = "sms_outgoing_check_max_count";
+    public static final String GLOBAL_SMS_OUTGOING_CHECK_INTERVAL_MS = "sms_outgoing_check_interval_ms";
+    public static final int MAX_SMS_CHECK_INTERVAL_MS = 86_400_000;
 
     public interface TruncateSyscalls<H> {
         int callingUid();
@@ -1009,6 +1012,197 @@ public final class PrivilegedBroker extends IPrivilegedBroker.Stub {
         } finally {
             Binder.restoreCallingIdentity(identity);
         }
+    }
+
+    @Override
+    public String configureSmsRateLimit(
+            boolean enabled,
+            int maxCount,
+            int intervalMs,
+            boolean scheduleReboot
+    ) {
+        checkCaller();
+        if (enabled) {
+            if (maxCount < 1) {
+                throw new IllegalArgumentException("Invalid maxCount: " + maxCount);
+            }
+            if (intervalMs < 1 || intervalMs > MAX_SMS_CHECK_INTERVAL_MS) {
+                throw new IllegalArgumentException("Invalid intervalMs: " + intervalMs);
+            }
+        }
+        if (shell == null) {
+            throw new IllegalStateException("Shell context unavailable");
+        }
+        long identity = Binder.clearCallingIdentity();
+        try {
+            boolean persisted;
+            Integer readMax;
+            Integer readInterval;
+            if (enabled) {
+                boolean okMax = writeGlobalSetting(GLOBAL_SMS_OUTGOING_CHECK_MAX_COUNT, String.valueOf(maxCount));
+                boolean okInt = writeGlobalSetting(GLOBAL_SMS_OUTGOING_CHECK_INTERVAL_MS, String.valueOf(intervalMs));
+                readMax = readGlobalInt(GLOBAL_SMS_OUTGOING_CHECK_MAX_COUNT);
+                readInterval = readGlobalInt(GLOBAL_SMS_OUTGOING_CHECK_INTERVAL_MS);
+                persisted = okMax && okInt
+                        && Integer.valueOf(maxCount).equals(readMax)
+                        && Integer.valueOf(intervalMs).equals(readInterval);
+            } else {
+                boolean delMax = deleteGlobalSetting(GLOBAL_SMS_OUTGOING_CHECK_MAX_COUNT);
+                boolean delInt = deleteGlobalSetting(GLOBAL_SMS_OUTGOING_CHECK_INTERVAL_MS);
+                readMax = readGlobalInt(GLOBAL_SMS_OUTGOING_CHECK_MAX_COUNT);
+                readInterval = readGlobalInt(GLOBAL_SMS_OUTGOING_CHECK_INTERVAL_MS);
+                persisted = (delMax || readMax == null) && (delInt || readInterval == null)
+                        && readMax == null && readInterval == null;
+            }
+
+            JsonObject out = new JsonObject();
+            if (!persisted) {
+                out.addProperty("ok", false);
+                out.addProperty("error", "Failed to persist Settings.Global SMS rate-limit overrides");
+                return out.toString();
+            }
+
+            if (scheduleReboot) {
+                Thread rebootThread = new Thread(() -> {
+                    try {
+                        Thread.sleep(1_800L);
+                    } catch (InterruptedException ie) {
+                        Thread.currentThread().interrupt();
+                    }
+                    triggerDeviceReboot();
+                }, "simp-sms-unseal-reboot");
+                rebootThread.setDaemon(true);
+                rebootThread.start();
+            }
+
+            out.addProperty("ok", true);
+            if (readMax != null) {
+                out.addProperty("maxCount", readMax);
+            } else {
+                out.add("maxCount", JsonNull.INSTANCE);
+            }
+            if (readInterval != null) {
+                out.addProperty("intervalMs", readInterval);
+            } else {
+                out.add("intervalMs", JsonNull.INSTANCE);
+            }
+            out.addProperty("rebootScheduled", scheduleReboot);
+            return out.toString();
+        } finally {
+            Binder.restoreCallingIdentity(identity);
+        }
+    }
+
+    private Integer readGlobalInt(String key) {
+        ContentResolver cr = shell.getContentResolver();
+        try {
+            String raw = Settings.Global.getString(cr, key);
+            if (raw != null) {
+                String trimmed = raw.trim();
+                if (!trimmed.isEmpty() && !"null".equalsIgnoreCase(trimmed)) {
+                    return Integer.parseInt(trimmed);
+                }
+                return null;
+            }
+        } catch (Throwable ignored) {
+        }
+        ShellExecResult res = execShellCommand(
+                new String[]{"cmd", "settings", "get", "global", key},
+                3_000L
+        );
+        if (res.exitCode == 0 && res.output != null) {
+            String trimmed = res.output.trim();
+            if (trimmed.isEmpty() || "null".equalsIgnoreCase(trimmed)) {
+                return null;
+            }
+            try {
+                return Integer.parseInt(trimmed);
+            } catch (NumberFormatException ignored) {
+            }
+        }
+        return null;
+    }
+
+    private boolean writeGlobalSetting(String key, String value) {
+        ContentResolver cr = shell.getContentResolver();
+        try {
+            if (Settings.Global.putString(cr, key, value)) {
+                Integer verify = readGlobalInt(key);
+                if (verify != null && String.valueOf(verify).equals(value)) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        ShellExecResult cmdRes = execShellCommand(
+                new String[]{"cmd", "settings", "put", "global", key, value},
+                3_000L
+        );
+        if (cmdRes.exitCode == 0) {
+            return true;
+        }
+        return execShellCommand(
+                new String[]{"/system/bin/settings", "put", "global", key, value},
+                3_000L
+        ).exitCode == 0;
+    }
+
+    private boolean deleteGlobalSetting(String key) {
+        ContentResolver cr = shell.getContentResolver();
+        boolean called = false;
+        try {
+            cr.call(Settings.Global.CONTENT_URI, "DELETE_global", key, new Bundle());
+            called = (readGlobalInt(key) == null);
+        } catch (Throwable ignored) {
+        }
+        if (called) {
+            return true;
+        }
+        ShellExecResult cmdRes = execShellCommand(
+                new String[]{"cmd", "settings", "delete", "global", key},
+                3_000L
+        );
+        if (cmdRes.exitCode == 0 && readGlobalInt(key) == null) {
+            return true;
+        }
+        ShellExecResult binRes = execShellCommand(
+                new String[]{"/system/bin/settings", "delete", "global", key},
+                3_000L
+        );
+        if (binRes.exitCode == 0 && readGlobalInt(key) == null) {
+            return true;
+        }
+        try {
+            Settings.Global.putString(cr, key, null);
+        } catch (Throwable ignored) {
+        }
+        return readGlobalInt(key) == null;
+    }
+
+    private void triggerDeviceReboot() {
+        try {
+            Class<?> sm = Class.forName("android.os.ServiceManager");
+            IBinder binder = (IBinder) sm.getMethod("getService", String.class).invoke(null, Context.POWER_SERVICE);
+            if (binder != null) {
+                Class<?> stub = Class.forName("android.os.IPowerManager$Stub");
+                Object ipm = stub.getMethod("asInterface", IBinder.class).invoke(null, binder);
+                if (ipm != null) {
+                    Method reboot = ipm.getClass().getMethod("reboot", boolean.class, String.class, boolean.class);
+                    reboot.invoke(ipm, false, "simp_sms_unseal", false);
+                    return;
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        ShellExecResult svcRes = execShellCommand(new String[]{"svc", "power", "reboot"}, 5_000L);
+        if (svcRes.exitCode == 0) {
+            return;
+        }
+        ShellExecResult binSvcRes = execShellCommand(new String[]{"/system/bin/svc", "power", "reboot"}, 5_000L);
+        if (binSvcRes.exitCode == 0) {
+            return;
+        }
+        execShellCommand(new String[]{"/system/bin/reboot"}, 5_000L);
     }
 
     @Override

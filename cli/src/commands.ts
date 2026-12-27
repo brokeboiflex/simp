@@ -1370,6 +1370,77 @@ export const commands: Command[] = [
       return { ...metadata, path: targetPath };
     },
   }),
+  define({
+    path: ["sms", "unseal"],
+    tool: "sms_unseal",
+    description:
+      "Remove or customize Android's 30-SMS / 30-minute outgoing confirmation limit via Settings.Global (enabled=true, default maxCount=999999, intervalMs=1), or restore stock Android defaults (enabled=false). Requires both the server sms grant and explicit local consent on the phone. Without waitMs, returns the queued command id; with waitMs, polls and returns the command outcome.",
+    positional: ["deviceId"],
+    input: z.object({
+      deviceId,
+      enabled: z
+        .boolean()
+        .optional()
+        .describe(
+          "Set true (default) to unseal outgoing SMS limits, or false (--no-enabled) to delete overrides and restore stock Android defaults.",
+        ),
+      maxCount: z
+        .number()
+        .int()
+        .min(1)
+        .max(2147483647)
+        .optional()
+        .describe(
+          "Outgoing SMS count allowed per window before Android prompts (default 999999). Must be omitted when enabled is false.",
+        ),
+      intervalMs: z
+        .number()
+        .int()
+        .min(1)
+        .max(86400000)
+        .optional()
+        .describe(
+          "Outgoing SMS check window in milliseconds (default 1). Must be omitted when enabled is false.",
+        ),
+      reboot: z
+        .boolean()
+        .optional()
+        .describe(
+          "Schedule a uid 2000 device reboot right after applying so Android reloads SmsUsageMonitor immediately (requires local reboot consent and an active privileged broker).",
+        ),
+      waitMs: uiWaitMs,
+      idempotencyKey: idempotencyKey.optional(),
+    }),
+    async run({ client }, input) {
+      const {
+        deviceId,
+        idempotencyKey: givenKey,
+        waitMs,
+        ...params
+      } = input as Record<string, any>;
+      const queued = (await client.request(
+        "POST",
+        route("devices", deviceId, "commands"),
+        {
+          body: {
+            type: "sms.unseal",
+            params,
+            idempotencyKey: givenKey ?? crypto.randomUUID(),
+            ...ttlForWaitMs(waitMs),
+          },
+        },
+      )) as Record<string, any>;
+      if (waitMs === undefined) {
+        return { commandId: queued.id, status: queued.status };
+      }
+      if (queued.status !== "pending") {
+        return formatPolledCommand(queued);
+      }
+      return formatPolledCommand(
+        await pollCommand(client, deviceId, queued.id, waitMs),
+      );
+    },
+  }),
 
   voice(
     "preflight",

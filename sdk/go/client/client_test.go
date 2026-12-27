@@ -83,7 +83,18 @@ func TestClientValidationRedirectProtectionAndAllCommandHelpers(t *testing.T) {
 	ctx := context.Background()
 	devID := simp.NewUUID()
 
+	enabledTrue := true
+	maxCount := 999999
+	intervalMs := 1
 	calls := []func() error{
+		func() error {
+			_, e := cli.SMSUnseal(ctx, devID, client.SMSUnsealParams{
+				Enabled:    &enabledTrue,
+				MaxCount:   &maxCount,
+				IntervalMs: &intervalMs,
+			}, "k0", 0)
+			return e
+		},
 		func() error { _, e := cli.VoicePreflight(ctx, devID, "k1"); return e },
 		func() error { _, e := cli.VoiceConfigure(ctx, devID, map[string]any{"host": "h"}, "k2"); return e },
 		func() error {

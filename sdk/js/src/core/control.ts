@@ -328,7 +328,7 @@ export function scopeOf(type: string): Scope | undefined {
   return undefined;
 }
 const commandTypes = new Set([
-  "sms.send", "mms.send",
+  "sms.send", "mms.send", "sms.unseal",
   "voice.preflight", "voice.configure", "voice.dial", "voice.answer", "voice.hangup", "voice.dtmf",
   "notifications.list", "notifications.dismiss", "notifications.action", "notifications.configure",
   "signals.status", "signals.call_log", "signals.sms_log",
@@ -450,7 +450,7 @@ export function validateCommand(input: CommandInput): Scope {
   if (!isNoNulString(input.idempotencyKey, 1, 128))
     throw badRequest("idempotencyKey is required (1-128 characters)");
   const scope = scopeOf(input.type)!;
-  const maxTtl = scope === "sms" ? 86400000 : 300000;
+  const maxTtl = input.type === "sms.send" || input.type === "mms.send" ? 86400000 : 300000;
   if (input.ttlMs !== undefined && (!Number.isInteger(input.ttlMs) || input.ttlMs < 1000 || input.ttlMs > maxTtl))
     throw badRequest("Invalid command TTL");
   const p = input.params;
@@ -533,6 +533,16 @@ export function validateCommand(input: CommandInput): Scope {
       !p.attachments.every(isAttachmentMetadata)
     ) {
       throw badRequest("Invalid MMS command");
+    }
+  }
+  if (input.type === "sms.unseal") {
+    allowedKeys(p, ["enabled", "maxCount", "intervalMs", "reboot"], input.type);
+    if (p.enabled !== undefined && typeof p.enabled !== "boolean") throw badRequest("Invalid enabled");
+    if (p.maxCount !== undefined && !isIntInRange(p.maxCount, 1, 2147483647)) throw badRequest("Invalid maxCount");
+    if (p.intervalMs !== undefined && !isIntInRange(p.intervalMs, 1, 86400000)) throw badRequest("Invalid intervalMs");
+    if (p.reboot !== undefined && typeof p.reboot !== "boolean") throw badRequest("Invalid reboot");
+    if (p.enabled === false && (p.maxCount !== undefined || p.intervalMs !== undefined)) {
+      throw badRequest("maxCount and intervalMs must be omitted when enabled is false");
     }
   }
   if (input.type === "notifications.list") {

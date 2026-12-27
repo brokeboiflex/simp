@@ -83,6 +83,7 @@ COMMAND_TYPES: frozenset[str] = frozenset(
     {
         "sms.send",
         "mms.send",
+        "sms.unseal",
         "voice.preflight",
         "voice.configure",
         "voice.dial",
@@ -472,7 +473,7 @@ def _validate_log_window(p: Mapping[str, Any]) -> None:
 
 
 def validate_command(input: Mapping[str, Any]) -> str:
-    """Validate all 42 SIMP v1 command types and return the resolved scope."""
+    """Validate all 43 SIMP v1 command types and return the resolved scope."""
     require_object(input)
     _allowed_keys(input, ("type", "params", "idempotencyKey", "ttlMs"), "command")
     p = require_object(input.get("params"))
@@ -491,7 +492,7 @@ def validate_command(input: Mapping[str, Any]) -> str:
 
     scope = scope_of(cmd_type)
     assert scope is not None
-    max_ttl = 86400000 if scope == "sms" else 300000
+    max_ttl = 86400000 if cmd_type in ("sms.send", "mms.send") else 300000
     if "ttlMs" in input and input["ttlMs"] is not None:
         ttl = input["ttlMs"]
         if not _is_int_in_range(ttl, 1000, max_ttl):
@@ -624,6 +625,20 @@ def validate_command(input: Mapping[str, Any]) -> str:
             or not all(is_attachment_metadata(a) for a in atts)
         ):
             raise bad_request("Invalid MMS command")
+    elif cmd_type == "sms.unseal":
+        _allowed_keys(p, ("enabled", "maxCount", "intervalMs", "reboot"), cmd_type)
+        if "enabled" in p and not isinstance(p["enabled"], bool):
+            raise bad_request("Invalid enabled")
+        if "maxCount" in p and not _is_int_in_range(p["maxCount"], 1, 2147483647):
+            raise bad_request("Invalid maxCount")
+        if "intervalMs" in p and not _is_int_in_range(p["intervalMs"], 1, 86400000):
+            raise bad_request("Invalid intervalMs")
+        if "reboot" in p and not isinstance(p["reboot"], bool):
+            raise bad_request("Invalid reboot")
+        if p.get("enabled") is False and ("maxCount" in p or "intervalMs" in p):
+            raise bad_request(
+                "maxCount and intervalMs must be omitted when enabled is false"
+            )
 
     # ── notifications.* (4 commands) ───────────────────────────────────
     elif cmd_type == "notifications.list":

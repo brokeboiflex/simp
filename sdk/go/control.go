@@ -109,7 +109,7 @@ var (
 		ScopeSignals: true, ScopeUI: true, ScopeScreen: true, ScopeData: true,
 	}
 	allCommandTypes = map[string]bool{
-		"sms.send": true, "mms.send": true,
+		"sms.send": true, "mms.send": true, "sms.unseal": true,
 		"voice.preflight": true, "voice.configure": true, "voice.dial": true, "voice.answer": true, "voice.hangup": true, "voice.dtmf": true,
 		"notifications.list": true, "notifications.dismiss": true, "notifications.action": true, "notifications.configure": true,
 		"signals.status": true, "signals.call_log": true, "signals.sms_log": true,
@@ -1068,7 +1068,7 @@ func validateLogWindow(p map[string]any) error {
 	return nil
 }
 
-// ValidateCommand validates all 42 SIMP v1 command types and returns the governing Scope.
+// ValidateCommand validates all 43 SIMP v1 command types and returns the governing Scope.
 func ValidateCommand(input CommandInput) (Scope, error) {
 	if input.rawSurrogate {
 		return "", BadRequest("Command contains invalid UTF-16 lone surrogate")
@@ -1100,7 +1100,7 @@ func ValidateCommand(input CommandInput) (Scope, error) {
 	}
 	scope, _ := ScopeOf(input.Type)
 	maxTTL := int64(300000)
-	if scope == ScopeSMS {
+	if input.Type == "sms.send" || input.Type == "mms.send" {
 		maxTTL = 86400000
 	}
 	if input.TTLMs != nil && (*input.TTLMs < 1000 || *input.TTLMs > maxTTL) {
@@ -1240,6 +1240,35 @@ func ValidateCommand(input CommandInput) (Scope, error) {
 			if !IsAttachmentMetadata(item) {
 				return "", BadRequest("Invalid MMS command")
 			}
+		}
+
+	case "sms.unseal":
+		if err := checkAllowedKeys(p, []string{"enabled", "maxCount", "intervalMs", "reboot"}, input.Type); err != nil {
+			return "", err
+		}
+		enabledVal := true
+		if v, exists := p["enabled"]; exists {
+			b, ok := v.(bool)
+			if !ok {
+				return "", BadRequest("Invalid enabled")
+			}
+			enabledVal = b
+		}
+		_, hasMaxCount := p["maxCount"]
+		if hasMaxCount && !isIntInRange(p["maxCount"], 1, 2147483647) {
+			return "", BadRequest("Invalid maxCount")
+		}
+		_, hasIntervalMs := p["intervalMs"]
+		if hasIntervalMs && !isIntInRange(p["intervalMs"], 1, 86400000) {
+			return "", BadRequest("Invalid intervalMs")
+		}
+		if v, exists := p["reboot"]; exists {
+			if _, ok := v.(bool); !ok {
+				return "", BadRequest("Invalid reboot")
+			}
+		}
+		if !enabledVal && (hasMaxCount || hasIntervalMs) {
+			return "", BadRequest("maxCount and intervalMs must be omitted when enabled is false")
 		}
 
 	case "notifications.list":

@@ -765,6 +765,31 @@ func (c *Client) SendBulkSMS(ctx context.Context, deviceID string, input simp.Se
 	return &out, nil
 }
 
+// SMSUnsealParams configures Android's outgoing SMS rate-limit overrides via sms.unseal.
+type SMSUnsealParams struct {
+	Enabled    *bool `json:"enabled,omitempty"`
+	MaxCount   *int  `json:"maxCount,omitempty"`
+	IntervalMs *int  `json:"intervalMs,omitempty"`
+	Reboot     *bool `json:"reboot,omitempty"`
+}
+
+func (c *Client) SMSUnseal(ctx context.Context, deviceID string, params SMSUnsealParams, idempotencyKey string, wait time.Duration) (*simp.CommandRecord, error) {
+	body := map[string]any{}
+	if params.Enabled != nil {
+		body["enabled"] = *params.Enabled
+	}
+	if params.MaxCount != nil {
+		body["maxCount"] = *params.MaxCount
+	}
+	if params.IntervalMs != nil {
+		body["intervalMs"] = *params.IntervalMs
+	}
+	if params.Reboot != nil {
+		body["reboot"] = *params.Reboot
+	}
+	return c.submitAndMaybeWait(ctx, deviceID, "sms.unseal", body, idempotencyKey, wait)
+}
+
 func (c *Client) ReceiveSMS(ctx context.Context, deviceID string, input simp.ReceiveSMSInput) (*simp.Sms, error) {
 	var out simp.Sms
 	if err := c.Request(ctx, http.MethodPost, joinRoute("devices", deviceID, "receive-sms"), nil, input, &out); err != nil {

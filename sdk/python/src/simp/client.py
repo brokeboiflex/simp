@@ -593,6 +593,35 @@ class AsyncSimpClient:
             },
         )
 
+    async def sms_unseal(
+        self,
+        device_id: str,
+        *,
+        enabled: bool | None = None,
+        max_count: int | None = None,
+        interval_ms: int | None = None,
+        reboot: bool | None = None,
+        wait_ms: int | None = None,
+        idempotency_key: str | None = None,
+    ) -> dict[str, Any]:
+        params = {
+            k: v
+            for k, v in (
+                ("enabled", enabled),
+                ("maxCount", max_count),
+                ("intervalMs", interval_ms),
+                ("reboot", reboot),
+            )
+            if v is not None
+        }
+        return await self._dispatch_command(
+            device_id,
+            "sms.unseal",
+            params,
+            wait_ms=wait_ms,
+            idempotency_key=idempotency_key,
+        )
+
     async def receive_sms(
         self,
         device_id: str,

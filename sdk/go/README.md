@@ -8,11 +8,11 @@ Complete Go backend & client SDK for the **SIMP** protocol (`spec/`), covering P
 
 | Package | Description | External Dependencies |
 |---|---|---|
-| `github.com/brokeboiflex/simp/sdk/go` | Core domain types, `Stores` & `StateStore` contracts, `MemoryStores` & `MemoryStateStore`, auth (`sk_` keys, constant-time SHA-256), SMS/MMS, HMAC webhooks, FCM HTTP v1 RS256 client, and `ControlPlane` (all 7 scopes, 42 commands, 6 events). | **None** (pure Go stdlib) |
+| `github.com/brokeboiflex/simp/sdk/go` | Core domain types, `Stores` & `StateStore` contracts, `MemoryStores` & `MemoryStateStore`, auth (`sk_` keys, constant-time SHA-256), SMS/MMS, HMAC webhooks, FCM HTTP v1 RS256 client, and `ControlPlane` (all 7 scopes, 43 commands, 6 events). | **None** (pure Go stdlib) |
 | `github.com/brokeboiflex/simp/sdk/go/gateway` | Standard `net/http.Handler` implementing all REST routes, control/audio/screen WebSockets, and the unbuffered `GET\|PUT /devices/{id}/streams/{streamId}` binary stream pipe. | `github.com/gorilla/websocket` |
 | `github.com/brokeboiflex/simp/sdk/go/adapters/postgres` | `pgxpool.Pool` implementation of `DeviceStore`, `SmsStore`, `WebhookStore`, `Stores`, and row-locked `StateStore` (`simp_state`). | `github.com/jackc/pgx/v5` |
 | `github.com/brokeboiflex/simp/sdk/go/screen` | `scrcpy-server-v3.3.3` 76-byte video header parser, 12-byte Annex-B packet demuxer, incremental `0x02` `DeviceMessageDecoder`, `ControlSerializer`, and WebSocket `ScreenClient`. | `github.com/gorilla/websocket` |
-| `github.com/brokeboiflex/simp/sdk/go/client` | Typed admin/device client covering every REST endpoint, all 42 capability commands, `UIScreenshotToFile`, `ScreenConnect`, `ScreenRecord`, `FilesPull`, `FilesPush`, and `AppsInstall`. | `github.com/gorilla/websocket` |
+| `github.com/brokeboiflex/simp/sdk/go/client` | Typed admin/device client covering every REST endpoint, all 43 capability commands, `UIScreenshotToFile`, `ScreenConnect`, `ScreenRecord`, `FilesPull`, `FilesPush`, and `AppsInstall`. | `github.com/gorilla/websocket` |
 
 ## Hosting the Gateway with PostgreSQL
 

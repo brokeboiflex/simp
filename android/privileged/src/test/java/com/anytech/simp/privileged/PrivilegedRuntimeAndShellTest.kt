@@ -159,6 +159,17 @@ class PrivilegedRuntimeAndShellTest {
         override fun launchComponent(packageName: String?, className: String?): String =
             """{"status":"launched","packageName":"${packageName ?: ""}","activity":"${className ?: ""}"}"""
 
+        override fun configureSmsRateLimit(
+            enabled: Boolean,
+            maxCount: Int,
+            intervalMs: Int,
+            scheduleReboot: Boolean,
+        ): String = if (enabled) {
+            """{"ok":true,"maxCount":$maxCount,"intervalMs":$intervalMs,"rebootScheduled":$scheduleReboot}"""
+        } else {
+            """{"ok":true,"maxCount":null,"intervalMs":null,"rebootScheduled":$scheduleReboot}"""
+        }
+
         override fun destroy() {
             alive = false
             destroyCount.incrementAndGet()
@@ -1385,8 +1396,9 @@ class PrivilegedRuntimeAndShellTest {
             IPrivilegedBroker.Stub.TRANSACTION_installPackageStream,
             IPrivilegedBroker.Stub.TRANSACTION_uninstallPackage,
             IPrivilegedBroker.Stub.TRANSACTION_launchComponent,
+            IPrivilegedBroker.Stub.TRANSACTION_configureSmsRateLimit,
         )
-        assertEquals(15, regularCodes.distinct().size)
+        assertEquals(16, regularCodes.distinct().size)
         assertTrue(regularCodes.none { it == IPrivilegedBroker.Stub.TRANSACTION_destroy })
 
         val destroyed = AtomicBoolean(false)
@@ -1414,6 +1426,12 @@ class PrivilegedRuntimeAndShellTest {
             ): String = "{}"
             override fun uninstallPackage(packageName: String?, keepData: Boolean): String = "{}"
             override fun launchComponent(packageName: String?, className: String?): String = "{}"
+            override fun configureSmsRateLimit(
+                enabled: Boolean,
+                maxCount: Int,
+                intervalMs: Int,
+                scheduleReboot: Boolean,
+            ): String = "{}"
             override fun destroy() {
                 destroyed.set(true)
             }

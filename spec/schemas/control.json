@@ -431,6 +431,48 @@
         }
       }
     },
+    "SmsUnsealParams": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        },
+        "maxCount": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 2147483647,
+          "default": 999999
+        },
+        "intervalMs": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 86400000,
+          "default": 1
+        },
+        "reboot": {
+          "type": "boolean",
+          "default": false
+        }
+      },
+      "if": {
+        "properties": {
+          "enabled": {
+            "const": false
+          }
+        },
+        "required": [
+          "enabled"
+        ]
+      },
+      "then": {
+        "properties": {
+          "maxCount": false,
+          "intervalMs": false
+        }
+      }
+    },
     "Input": {
       "type": "object",
       "additionalProperties": false,
@@ -444,6 +486,7 @@
           "enum": [
             "sms.send",
             "mms.send",
+            "sms.unseal",
             "voice.preflight",
             "voice.configure",
             "voice.dial",
@@ -499,10 +542,14 @@
           "type": "integer",
           "minimum": 1000,
           "maximum": 86400000,
-          "description": "Maximum is 300000 ms for voice, notifications, signals, ui, screen, and data (86400000 ms for sms and mms); default is 120000 ms."
+          "description": "Maximum is 300000 ms for sms.unseal, voice, notifications, signals, ui, screen, and data (86400000 ms for sms.send and mms.send); default is 120000 ms."
         }
       },
       "allOf": [
+        {
+          "if": { "properties": { "type": { "const": "sms.unseal" } } },
+          "then": { "properties": { "params": { "$ref": "#/$defs/SmsUnsealParams" } } }
+        },
         {
           "if": { "properties": { "type": { "const": "data.contacts.list" } } },
           "then": { "properties": { "params": { "$ref": "#/$defs/DataContactsListParams" } } }
@@ -621,6 +668,7 @@
           "enum": [
             "sms.send",
             "mms.send",
+            "sms.unseal",
             "voice.preflight",
             "voice.configure",
             "voice.dial",

@@ -102,4 +102,64 @@ public class SmsProviderAsyncTest {
             failingProvider.stop();
         }
     }
+
+    @Test
+    public void smsUnsealRunsOffCallerThreadIsolatesParamsAndShutsDownOnStop() throws Exception {
+        CountDownLatch enteredWorker = new CountDownLatch(1);
+        CountDownLatch releaseWorker = new CountDownLatch(1);
+        AtomicReference<String> workerThreadName = new AtomicReference<>();
+        AtomicReference<Integer> seenMaxCount = new AtomicReference<>();
+
+        SmsProvider provider = new SmsProvider(null, params -> {
+            workerThreadName.set(Thread.currentThread().getName());
+            enteredWorker.countDown();
+            assertTrue(releaseWorker.await(2, TimeUnit.SECONDS));
+            seenMaxCount.set(params.get("maxCount").getAsInt());
+            JsonObject out = new JsonObject();
+            out.addProperty("unsealed", true);
+            out.addProperty("maxCount", params.get("maxCount").getAsInt());
+            out.addProperty("intervalMs", 1);
+            out.addProperty("rebootRequired", true);
+            out.addProperty("rebootScheduled", false);
+            return out;
+        });
+
+        try {
+            JsonObject input = new JsonObject();
+            input.addProperty("maxCount", 999999);
+
+            CountDownLatch completed = new CountDownLatch(1);
+            AtomicReference<JsonObject> resultRef = new AtomicReference<>();
+            AtomicReference<String> errorRef = new AtomicReference<>();
+
+            String callerThread = Thread.currentThread().getName();
+            provider.executeAsync("sms.unseal", input, new CapabilityProvider.ResultCallback() {
+                @Override
+                public void succeeded(JsonObject result) {
+                    resultRef.set(result);
+                    completed.countDown();
+                }
+
+                @Override
+                public void failed(String error) {
+                    errorRef.set(error);
+                    completed.countDown();
+                }
+            });
+
+            input.addProperty("maxCount", 42);
+
+            assertTrue(enteredWorker.await(1, TimeUnit.SECONDS));
+            assertNotEquals(callerThread, workerThreadName.get());
+            assertTrue(workerThreadName.get().startsWith("SIMP-sms-admin-"));
+
+            releaseWorker.countDown();
+            assertTrue(completed.await(2, TimeUnit.SECONDS));
+            assertNull(errorRef.get());
+            assertEquals(Integer.valueOf(999999), seenMaxCount.get());
+            assertTrue(resultRef.get().get("unsealed").getAsBoolean());
+        } finally {
+            provider.stop();
+        }
+    }
 }

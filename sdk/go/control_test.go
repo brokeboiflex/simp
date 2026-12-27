@@ -16,7 +16,7 @@ import (
 	simp "github.com/brokeboiflex/simp/sdk/go"
 )
 
-func TestValidateAll42CommandsAndRejections(t *testing.T) {
+func TestValidateAll43CommandsAndRejections(t *testing.T) {
 	u1 := simp.NewUUID()
 	u2 := simp.NewUUID()
 	u3 := simp.NewUUID()
@@ -28,9 +28,10 @@ func TestValidateAll42CommandsAndRejections(t *testing.T) {
 		scope  simp.Scope
 		params map[string]any
 	}{
-		// SMS (2)
+		// SMS (3)
 		{"sms.send", simp.ScopeSMS, map[string]any{"smsId": u1, "smsBatchId": u2, "message": "hello", "recipients": []any{"+48123456789"}, "simNumber": 1}},
 		{"mms.send", simp.ScopeSMS, map[string]any{"smsId": u1, "smsBatchId": u2, "message": "", "recipients": []any{"+48123456789"}, "subject": "Subj", "attachments": []any{map[string]any{"id": u3, "contentType": "image/jpeg", "name": "a.jpg", "size": 123}}}},
+		{"sms.unseal", simp.ScopeSMS, map[string]any{"enabled": true, "maxCount": 999999, "intervalMs": 1, "reboot": false}},
 		// Voice (6)
 		{"voice.preflight", simp.ScopeVoice, map[string]any{}},
 		{"voice.configure", simp.ScopeVoice, map[string]any{"host": "pbx.example.com", "port": 5061, "username": "u1", "password": "pw", "inboundNumber": "100", "simNumber": 2}},
@@ -79,8 +80,8 @@ func TestValidateAll42CommandsAndRejections(t *testing.T) {
 		{"data.apps.uninstall", simp.ScopeData, map[string]any{"packageName": "com.example.app", "keepData": false}},
 	}
 
-	if len(validCases) != 42 {
-		t.Fatalf("expected exactly 42 command types, got %d", len(validCases))
+	if len(validCases) != 43 {
+		t.Fatalf("expected exactly 43 command types, got %d", len(validCases))
 	}
 	seenTypes := map[string]bool{}
 	for _, tc := range validCases {
@@ -97,7 +98,7 @@ func TestValidateAll42CommandsAndRejections(t *testing.T) {
 			t.Fatalf("command %s scope=%s, want %s", tc.typ, gotScope, tc.scope)
 		}
 	}
-	if len(seenTypes) != 42 {
+	if len(seenTypes) != 43 {
 		t.Fatalf("duplicate command type in table, unique=%d", len(seenTypes))
 	}
 
@@ -111,6 +112,11 @@ func TestValidateAll42CommandsAndRejections(t *testing.T) {
 		{"explicit null ttlMs", `{"type":"signals.status","params":{},"idempotencyKey":"k1","ttlMs":null}`},
 		{"float ttlMs", `{"type":"signals.status","params":{},"idempotencyKey":"k1","ttlMs":1500.5}`},
 		{"ttl > 300000 on non-sms", `{"type":"ui.tree","params":{},"idempotencyKey":"k1","ttlMs":300001}`},
+		{"ttl > 300000 on sms.unseal", `{"type":"sms.unseal","params":{},"idempotencyKey":"k1","ttlMs":300001}`},
+		{"sms.unseal maxCount when enabled=false", `{"type":"sms.unseal","params":{"enabled":false,"maxCount":100},"idempotencyKey":"k1"}`},
+		{"sms.unseal intervalMs when enabled=false", `{"type":"sms.unseal","params":{"enabled":false,"intervalMs":100},"idempotencyKey":"k1"}`},
+		{"sms.unseal explicit null enabled", `{"type":"sms.unseal","params":{"enabled":null},"idempotencyKey":"k1"}`},
+		{"sms.unseal out-of-range maxCount", `{"type":"sms.unseal","params":{"maxCount":0},"idempotencyKey":"k1"}`},
 		{"explicit null optional param", `{"type":"ui.tree","params":{"format":null},"idempotencyKey":"k1"}`},
 		{"unknown param key", `{"type":"signals.status","params":{"foo":1},"idempotencyKey":"k1"}`},
 		{"float integer param", `{"type":"notifications.list","params":{"limit":1.5},"idempotencyKey":"k1"}`},
