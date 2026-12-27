@@ -17,6 +17,7 @@ import com.google.android.material.button.MaterialButton
 import java.text.NumberFormat
 import java.util.Locale
 import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 /**
  * On-device control & local remote-consent screen for Android's outgoing SMS
@@ -26,20 +27,24 @@ import java.util.concurrent.Executors
 class SmsSettingsActivity : AppCompatActivity() {
     private lateinit var manager: SmsRateLimitManager
     private lateinit var privilegedRuntime: PrivilegedRuntime
+    private var rebootDialog: AlertDialog? = null
     private var applyingAction = false
     private var syncingSwitches = false
 
     private val main = Handler(Looper.getMainLooper())
-    private val bg = Executors.newSingleThreadExecutor { runnable ->
-        Thread(runnable, "simp-sms-unseal-ui").apply { isDaemon = true }
-    }
     private val refresh = object : Runnable {
         override fun run() {
+            if (isFinishing || isDestroyed) return
             render()
             main.postDelayed(this, 2000L)
         }
     }
-    private val privListener = Runnable { render() }
+    private val privListener = Runnable {
+        if (!isFinishing && !isDestroyed) render()
+    }
+    private val managerListener = Runnable {
+        if (!isFinishing && !isDestroyed) render()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -107,17 +112,28 @@ class SmsSettingsActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         privilegedRuntime.addListener(privListener)
+        manager.addListener(managerListener)
         main.post(refresh)
     }
 
     override fun onPause() {
         main.removeCallbacks(refresh)
+        manager.removeListener(managerListener)
         privilegedRuntime.removeListener(privListener)
         super.onPause()
     }
 
     override fun onDestroy() {
-        bg.shutdownNow()
+        rebootDialog?.let { dlg ->
+            rebootDialog = null
+            if (dlg.isShowing) {
+                try {
+                    dlg.dismiss()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        main.removeCallbacksAndMessages(null)
         super.onDestroy()
     }
 
@@ -135,6 +151,7 @@ class SmsSettingsActivity : AppCompatActivity() {
     }
 
     private fun confirmAndReboot() {
+        if (isFinishing || isDestroyed) return
         if (!privilegedRuntime.isReady()) {
             Toast.makeText(
                 this,
@@ -144,7 +161,16 @@ class SmsSettingsActivity : AppCompatActivity() {
             openPrivilegedSetup()
             return
         }
-        AlertDialog.Builder(this)
+        rebootDialog?.let { prev ->
+            rebootDialog = null
+            if (prev.isShowing) {
+                try {
+                    prev.dismiss()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        val dlg = AlertDialog.Builder(this)
             .setTitle("Reboot phone now?")
             .setMessage(
                 "Android reloads its outgoing SMS rate-limit monitor (com.android.phone) during boot. " +
@@ -156,29 +182,46 @@ class SmsSettingsActivity : AppCompatActivity() {
                     manager.scheduleRebootOnDevice()
                 }
             }
-            .show()
+            .setOnDismissListener {
+                rebootDialog = null
+            }
+            .create()
+        rebootDialog = dlg
+        dlg.show()
     }
 
     private fun runAction(successToast: String, work: () -> Any) {
-        if (applyingAction) return
+        if (applyingAction || isFinishing || isDestroyed) return
+        val appCtx = applicationContext ?: this
         applyingAction = true
         render()
-        bg.execute {
-            val outcome = runCatching(work)
-            main.post {
-                applyingAction = false
-                outcome.onSuccess {
-                    GatewayRuntime.get(this).refreshHealth()
-                    Toast.makeText(this, successToast, Toast.LENGTH_SHORT).show()
-                }.onFailure { err ->
-                    Toast.makeText(
-                        this,
-                        err.message ?: "Failed to update outgoing SMS rate limit",
-                        Toast.LENGTH_LONG,
-                    ).show()
+        try {
+            ACTION_EXECUTOR.execute {
+                val outcome = runCatching(work)
+                if (outcome.isSuccess) {
+                    try {
+                        GatewayRuntime.get(appCtx).refreshHealth()
+                    } catch (_: Throwable) {
+                    }
                 }
-                render()
+                main.post {
+                    applyingAction = false
+                    if (isFinishing || isDestroyed) return@post
+                    outcome.onSuccess {
+                        Toast.makeText(this, successToast, Toast.LENGTH_SHORT).show()
+                    }.onFailure { err ->
+                        Toast.makeText(
+                            this,
+                            err.message ?: "Failed to update outgoing SMS rate limit",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+                    render()
+                }
             }
+        } catch (_: RejectedExecutionException) {
+            applyingAction = false
+            render()
         }
     }
 
@@ -188,6 +231,7 @@ class SmsSettingsActivity : AppCompatActivity() {
     }
 
     private fun render() {
+        if (isFinishing || isDestroyed) return
         val s = manager.status()
         val nf = NumberFormat.getIntegerInstance(Locale.US)
 
@@ -206,12 +250,7 @@ class SmsSettingsActivity : AppCompatActivity() {
         val privView = findViewById<TextView>(R.id.smsLimitStatusPrivilege)
         val hasCustomOverrides = s.maxCount != null || s.intervalMs != null
 
-        titleView.text = when {
-            s.unsealed && !s.rebootRequired -> "Unsealed \u00B7 Active"
-            s.unsealed && s.rebootRequired -> "Unsealed \u00B7 Reboot required"
-            !s.unsealed && s.rebootRequired -> "Defaults restored \u00B7 Reboot required"
-            else -> "Android default (30 SMS / 30 min)"
-        }
+        titleView.text = SmsRateLimitManager.formatStatusTitle(s)
 
         val currentThresholdText = if (hasCustomOverrides) {
             val maxTxt = s.maxCount?.let { "${nf.format(it)} SMS" } ?: "30 SMS (default)"
@@ -274,5 +313,11 @@ class SmsSettingsActivity : AppCompatActivity() {
             if (s.remoteUnsealAllowed) View.VISIBLE else View.GONE
         findViewById<Switch>(R.id.smsRemoteRebootSwitch).isChecked = s.remoteRebootAllowed
         syncingSwitches = false
+    }
+
+    companion object {
+        private val ACTION_EXECUTOR = Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "simp-sms-unseal-ui").apply { isDaemon = true }
+        }
     }
 }

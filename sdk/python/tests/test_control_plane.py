@@ -323,6 +323,29 @@ def test_all_43_command_validators_positive_and_negative() -> None:
         assert resolved == expected_scope
         assert scope_of(cmd_type) == expected_scope
 
+    # Integral float normalization in canonical idempotency JSON matches JS/Firestore/Go (500.0 == 500).
+    async def _check_float_idem() -> None:
+        _, _, cp_float, dev_float, _ = await _make_fixture()
+        r_int = await cp_float.submit(
+            dev_float,
+            {
+                "type": "sms.unseal",
+                "params": {"maxCount": 500, "intervalMs": 10},
+                "idempotencyKey": "float-idem-1",
+            },
+        )
+        r_flt = await cp_float.submit(
+            dev_float,
+            {
+                "type": "sms.unseal",
+                "params": {"maxCount": 500.0, "intervalMs": 10},
+                "idempotencyKey": "float-idem-1",
+            },
+        )
+        assert r_flt["id"] == r_int["id"]
+
+    asyncio.run(_check_float_idem())
+
     # Negative rejection cases across edge cases:
     invalid_cases: list[dict[str, Any]] = [
         # Unknown type & bad idempotencyKey & bad TTL

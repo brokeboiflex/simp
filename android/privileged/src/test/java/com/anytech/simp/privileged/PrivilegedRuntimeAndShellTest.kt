@@ -170,6 +170,8 @@ class PrivilegedRuntimeAndShellTest {
             """{"ok":true,"maxCount":null,"intervalMs":null,"rebootScheduled":$scheduleReboot}"""
         }
 
+        override fun scheduleReboot(): Boolean = true
+
         override fun destroy() {
             alive = false
             destroyCount.incrementAndGet()
@@ -1397,8 +1399,9 @@ class PrivilegedRuntimeAndShellTest {
             IPrivilegedBroker.Stub.TRANSACTION_uninstallPackage,
             IPrivilegedBroker.Stub.TRANSACTION_launchComponent,
             IPrivilegedBroker.Stub.TRANSACTION_configureSmsRateLimit,
+            IPrivilegedBroker.Stub.TRANSACTION_scheduleReboot,
         )
-        assertEquals(16, regularCodes.distinct().size)
+        assertEquals(17, regularCodes.distinct().size)
         assertTrue(regularCodes.none { it == IPrivilegedBroker.Stub.TRANSACTION_destroy })
 
         val destroyed = AtomicBoolean(false)
@@ -1432,6 +1435,7 @@ class PrivilegedRuntimeAndShellTest {
                 intervalMs: Int,
                 scheduleReboot: Boolean,
             ): String = "{}"
+            override fun scheduleReboot(): Boolean = true
             override fun destroy() {
                 destroyed.set(true)
             }

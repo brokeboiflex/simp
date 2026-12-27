@@ -168,7 +168,7 @@ public final class GatewayRuntime {
         return base + path;
     }
     public void connect() { work.execute(() -> { stopped = false; registerNetworkCallback(); connectNow(); }); }
-    /** Immediately pushes a fresh {@code heartbeat} health snapshot when connected (or initiates connection). */
+    /** Immediately pushes a fresh {@code heartbeat} health snapshot over an active ready control socket. */
     public void refreshHealth() {
         work.execute(() -> {
             if (stopped) return;
@@ -178,9 +178,6 @@ public final class GatewayRuntime {
                 } catch (Throwable t) {
                     Log.w("SIMP", "Immediate health refresh failed: " + t.getClass().getSimpleName());
                 }
-            } else {
-                registerNetworkCallback();
-                connectNow();
             }
         });
     }

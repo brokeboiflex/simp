@@ -161,5 +161,74 @@ public class SmsProviderAsyncTest {
         } finally {
             provider.stop();
         }
+
+        // Revoking sms grant (grantsChanged(false)) aborts an in-flight sms.unseal and rejects new ones until re-granted.
+        CountDownLatch inFlight = new CountDownLatch(1);
+        CountDownLatch neverReleased = new CountDownLatch(1);
+        SmsProvider revocable = new SmsProvider(null, params -> {
+            inFlight.countDown();
+            neverReleased.await(5, TimeUnit.SECONDS);
+            return new JsonObject();
+        });
+        try {
+            CountDownLatch revokedDone = new CountDownLatch(1);
+            AtomicReference<String> revokedErr = new AtomicReference<>();
+            revocable.executeAsync("sms.unseal", new JsonObject(), new CapabilityProvider.ResultCallback() {
+                @Override
+                public void succeeded(JsonObject result) {
+                    revokedDone.countDown();
+                }
+
+                @Override
+                public void failed(String error) {
+                    revokedErr.set(error);
+                    revokedDone.countDown();
+                }
+            });
+            assertTrue(inFlight.await(1, TimeUnit.SECONDS));
+            revocable.grantsChanged(false);
+            assertTrue("In-flight sms.unseal must abort promptly on grantsChanged(false)", revokedDone.await(1, TimeUnit.SECONDS));
+            assertTrue(revokedErr.get() != null && !revokedErr.get().isEmpty());
+
+            // Subsequent sms.unseal while revoked fails immediately before touching worker.
+            CountDownLatch rejectedDone = new CountDownLatch(1);
+            AtomicReference<String> rejectedErr = new AtomicReference<>();
+            revocable.executeAsync("sms.unseal", new JsonObject(), new CapabilityProvider.ResultCallback() {
+                @Override
+                public void succeeded(JsonObject result) {
+                    rejectedDone.countDown();
+                }
+
+                @Override
+                public void failed(String error) {
+                    rejectedErr.set(error);
+                    rejectedDone.countDown();
+                }
+            });
+            assertTrue(rejectedDone.await(1, TimeUnit.SECONDS));
+            assertTrue(rejectedErr.get() != null && rejectedErr.get().contains("not available or granted"));
+
+            // Re-granting restores normal execution.
+            revocable.grantsChanged(true);
+            neverReleased.countDown();
+            CountDownLatch restoredDone = new CountDownLatch(1);
+            AtomicReference<String> restoredErr = new AtomicReference<>();
+            revocable.executeAsync("sms.unseal", new JsonObject(), new CapabilityProvider.ResultCallback() {
+                @Override
+                public void succeeded(JsonObject result) {
+                    restoredDone.countDown();
+                }
+
+                @Override
+                public void failed(String error) {
+                    restoredErr.set(error);
+                    restoredDone.countDown();
+                }
+            });
+            assertTrue(restoredDone.await(1, TimeUnit.SECONDS));
+            assertNull(restoredErr.get());
+        } finally {
+            revocable.stop();
+        }
     }
 }

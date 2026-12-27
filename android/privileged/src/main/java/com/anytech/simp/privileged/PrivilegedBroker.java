@@ -50,6 +50,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Pattern;
 
 /**
@@ -184,6 +185,7 @@ public final class PrivilegedBroker extends IPrivilegedBroker.Stub {
     private final Pattern ownerUserDataPattern;
     private final Pattern ownerUserDeDataPattern;
     private final Pattern ownerProfilePattern;
+    private final AtomicBoolean rebootThreadScheduled = new AtomicBoolean(false);
     private IBinder ownerScopedFsBinder;
 
     /** Shizuku UserService constructor when external Shizuku is used as a fallback. */
@@ -1063,16 +1065,7 @@ public final class PrivilegedBroker extends IPrivilegedBroker.Stub {
             }
 
             if (scheduleReboot) {
-                Thread rebootThread = new Thread(() -> {
-                    try {
-                        Thread.sleep(1_800L);
-                    } catch (InterruptedException ie) {
-                        Thread.currentThread().interrupt();
-                    }
-                    triggerDeviceReboot();
-                }, "simp-sms-unseal-reboot");
-                rebootThread.setDaemon(true);
-                rebootThread.start();
+                scheduleRebootDaemonThread();
             }
 
             out.addProperty("ok", true);
@@ -1093,15 +1086,51 @@ public final class PrivilegedBroker extends IPrivilegedBroker.Stub {
         }
     }
 
+    @Override
+    public boolean scheduleReboot() {
+        checkCaller();
+        if (shell == null) {
+            throw new IllegalStateException("Shell context unavailable");
+        }
+        long identity = Binder.clearCallingIdentity();
+        try {
+            scheduleRebootDaemonThread();
+            return true;
+        } finally {
+            Binder.restoreCallingIdentity(identity);
+        }
+    }
+
+    private void scheduleRebootDaemonThread() {
+        if (!rebootThreadScheduled.compareAndSet(false, true)) {
+            return;
+        }
+        Thread rebootThread = new Thread(() -> {
+            try {
+                Thread.sleep(1_800L);
+            } catch (InterruptedException ie) {
+                Thread.currentThread().interrupt();
+            }
+            triggerDeviceReboot();
+        }, "simp-sms-unseal-reboot");
+        rebootThread.setDaemon(true);
+        rebootThread.start();
+    }
+
     private Integer readGlobalInt(String key) {
         ContentResolver cr = shell.getContentResolver();
         try {
             String raw = Settings.Global.getString(cr, key);
-            if (raw != null) {
-                String trimmed = raw.trim();
-                if (!trimmed.isEmpty() && !"null".equalsIgnoreCase(trimmed)) {
-                    return Integer.parseInt(trimmed);
-                }
+            if (raw == null) {
+                return null;
+            }
+            String trimmed = raw.trim();
+            if (trimmed.isEmpty() || "null".equalsIgnoreCase(trimmed)) {
+                return null;
+            }
+            try {
+                return Integer.parseInt(trimmed);
+            } catch (NumberFormatException ignored) {
                 return null;
             }
         } catch (Throwable ignored) {

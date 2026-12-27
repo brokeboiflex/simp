@@ -1248,6 +1248,13 @@ def _canonical_json(value: Any) -> str:
 
 
 def _canonical_json_inner(value: Any) -> str:
+    if (
+        isinstance(value, float)
+        and math.isfinite(value)
+        and value.is_integer()
+        and -MAX_SAFE_INT <= value <= MAX_SAFE_INT
+    ):
+        return str(int(value))
     if isinstance(value, (list, tuple)):
         parts: list[str] = []
         for v in value:

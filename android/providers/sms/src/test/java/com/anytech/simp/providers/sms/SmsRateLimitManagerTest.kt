@@ -2,7 +2,6 @@ package com.anytech.simp.providers.sms
 
 import com.anytech.simp.privileged.PrivilegedBroker
 import com.anytech.simp.privileged.PrivilegedRuntime
-import com.google.gson.JsonNull
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import org.junit.Assert.assertEquals
@@ -12,18 +11,23 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Test
 import java.io.FileDescriptor
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 
 class SmsRateLimitManagerTest {
 
     private class FakeEnv(
-        var maxCount: Int? = null,
-        var intervalMs: Int? = null,
-        var bootId: Long = 10L,
-        var writeSecureSettings: Boolean = true,
-        var privilegedReady: Boolean = true,
+        @Volatile var maxCount: Int? = null,
+        @Volatile var intervalMs: Int? = null,
+        @Volatile var bootId: Long = 10L,
+        @Volatile var writeSecureSettings: Boolean = true,
+        @Volatile var privilegedReady: Boolean = true,
+        var applyHook: (() -> Unit)? = null,
     ) : SmsRateLimitManager.Environment {
-        var applyCalls = 0
-        var lastRebootScheduled = false
+        val applyCalls = AtomicInteger(0)
+        val rebootOnlyCalls = AtomicInteger(0)
+        @Volatile var lastRebootScheduled = false
 
         override fun readMaxCount(): Int? = maxCount
         override fun readIntervalMs(): Int? = intervalMs
@@ -37,13 +41,14 @@ class SmsRateLimitManagerTest {
             intervalMs: Int,
             scheduleReboot: Boolean,
         ): PrivilegedRuntime.SmsRateLimitApplyOutcome {
+            applyHook?.invoke()
             if (scheduleReboot && !privilegedReady) {
                 throw IllegalStateException("Rebooting requires an active uid 2000 privileged broker")
             }
             if (!writeSecureSettings && !privilegedReady) {
                 throw IllegalStateException("Requires WRITE_SECURE_SETTINGS or an active privileged broker")
             }
-            applyCalls++
+            applyCalls.incrementAndGet()
             lastRebootScheduled = scheduleReboot
             if (enabled) {
                 this.maxCount = maxCount
@@ -57,6 +62,15 @@ class SmsRateLimitManagerTest {
                 intervalMs = this.intervalMs,
                 rebootScheduled = scheduleReboot,
             )
+        }
+
+        override fun scheduleRebootOnly(): Boolean {
+            if (!privilegedReady) {
+                throw IllegalStateException("Rebooting requires an active uid 2000 privileged broker")
+            }
+            rebootOnlyCalls.incrementAndGet()
+            lastRebootScheduled = true
+            return true
         }
     }
 
@@ -77,29 +91,29 @@ class SmsRateLimitManagerTest {
         val store = InMemoryStore()
         val mgr = SmsRateLimitManager(env, store)
 
-        // 1. Stock boot: not unsealed, no reboot required.
         val s0 = mgr.status()
         assertFalse(s0.unsealed)
         assertNull(s0.maxCount)
         assertNull(s0.intervalMs)
         assertFalse(s0.rebootRequired)
+        assertEquals("Android default (30 SMS / 30 min)", SmsRateLimitManager.formatStatusTitle(s0))
+        assertEquals("30 SMS / 30 min", SmsProvider.formatEntryState(s0))
 
-        // 2. On-device unseal: Settings.Global updated to 999999 / 1, rebootRequired = true on boot 7.
         val r1 = mgr.applyOnDevice(enabled = true)
         assertTrue(r1.get("unsealed").asBoolean)
         assertEquals(999_999, r1.get("maxCount").asInt)
         assertEquals(1, r1.get("intervalMs").asInt)
         assertTrue(r1.get("rebootRequired").asBoolean)
         assertFalse(r1.get("rebootScheduled").asBoolean)
+        assertEquals("Unsealed \u00B7 Reboot required", SmsRateLimitManager.formatStatusTitle(mgr.status()))
+        assertEquals("Unsealed \u00B7 Reboot needed", SmsProvider.formatEntryState(mgr.status()))
 
-        // 3. Undo back to stock defaults BEFORE rebooting: matches boot 7 baseline -> rebootRequired = false!
         val rUndo = mgr.applyOnDevice(enabled = false)
         assertFalse(rUndo.get("unsealed").asBoolean)
         assertTrue(rUndo.get("maxCount").isJsonNull)
         assertTrue(rUndo.get("intervalMs").isJsonNull)
         assertFalse(rUndo.get("rebootRequired").asBoolean)
 
-        // 4. Re-apply unseal, then simulate device reboot (bootId 7 -> 8).
         mgr.applyOnDevice(enabled = true)
         assertTrue(mgr.status().rebootRequired)
         env.bootId = 8L
@@ -109,11 +123,110 @@ class SmsRateLimitManagerTest {
         assertEquals(999_999, afterBoot.maxCount)
         assertEquals(1, afterBoot.intervalMs)
         assertFalse("After rebooting with persisted settings, rebootRequired must clear", afterBoot.rebootRequired)
+        assertEquals("Unsealed \u00B7 Active", SmsRateLimitManager.formatStatusTitle(afterBoot))
+        assertEquals("Unsealed", SmsProvider.formatEntryState(afterBoot))
 
-        // 5. Restoring stock defaults on boot 8 (which booted with 999999) requires a reboot to re-cap telephony.
         val rRestoreAfterBoot = mgr.applyOnDevice(enabled = false)
         assertFalse(rRestoreAfterBoot.get("unsealed").asBoolean)
         assertTrue(rRestoreAfterBoot.get("rebootRequired").asBoolean)
+        assertEquals("Defaults restored \u00B7 Reboot required", SmsRateLimitManager.formatStatusTitle(mgr.status()))
+        assertEquals("30 SMS / 30 min \u00B7 Reboot needed", SmsProvider.formatEntryState(mgr.status()))
+    }
+
+    @Test
+    fun statusAndHealthReadsNeverBlockWhileApplySettingsIsInFlight() {
+        val enteredApply = CountDownLatch(1)
+        val releaseApply = CountDownLatch(1)
+        val env = FakeEnv(maxCount = null, intervalMs = null, bootId = 1L)
+        env.applyHook = {
+            enteredApply.countDown()
+            assertTrue(releaseApply.await(3, TimeUnit.SECONDS))
+        }
+        val store = InMemoryStore().apply { remoteUnsealAllowed = true }
+        val mgr = SmsRateLimitManager(env, store)
+        mgr.recordBootBaselineIfNeeded()
+
+        val workerDone = CountDownLatch(1)
+        val worker = Thread({
+            mgr.executeRemote(JsonObject())
+            workerDone.countDown()
+        }, "test-blocking-apply")
+        worker.start()
+
+        assertTrue("Worker must enter applySettings", enteredApply.await(1, TimeUnit.SECONDS))
+
+        // While applySettings is blocked, status(), populateHealth(), and consent reads must complete immediately!
+        val t0 = System.nanoTime()
+        val liveStatus = mgr.status()
+        val health = JsonObject()
+        mgr.populateHealth(health)
+        val allowed = mgr.isRemoteUnsealAllowed()
+        val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - t0)
+
+        assertTrue("status() and populateHealth() blocked for ${elapsedMs}ms during applySettings", elapsedMs < 150L)
+        assertFalse(liveStatus.unsealed)
+        assertTrue(allowed)
+        assertTrue(health.has("rateLimitUnsealed"))
+
+        releaseApply.countDown()
+        assertTrue(workerDone.await(2, TimeUnit.SECONDS))
+        assertTrue(mgr.status().unsealed)
+    }
+
+    @Test
+    fun scheduleRebootOnDeviceNeverMutatesPartialOrExternalZeroSettingsGlobal() {
+        // 1. Partial override: maxCount=null, intervalMs=5000 must NOT synthesize maxCount=999999!
+        val envPartial = FakeEnv(maxCount = null, intervalMs = 5000, bootId = 3L)
+        val mgrPartial = SmsRateLimitManager(envPartial, InMemoryStore())
+        val resPartial = mgrPartial.scheduleRebootOnDevice()
+        assertEquals(0, envPartial.applyCalls.get())
+        assertEquals(1, envPartial.rebootOnlyCalls.get())
+        assertNull(envPartial.maxCount)
+        assertEquals(5000, envPartial.intervalMs)
+        assertFalse(resPartial.get("unsealed").asBoolean)
+        assertTrue(resPartial.get("maxCount").isJsonNull)
+        assertEquals(5000, resPartial.get("intervalMs").asInt)
+        assertTrue(resPartial.get("rebootScheduled").asBoolean)
+
+        // 2. External maxCount=0 must NOT throw IllegalArgumentException on reboot!
+        val envZero = FakeEnv(maxCount = 0, intervalMs = 1000, bootId = 4L)
+        val mgrZero = SmsRateLimitManager(envZero, InMemoryStore())
+        val resZero = mgrZero.scheduleRebootOnDevice()
+        assertEquals(0, envZero.applyCalls.get())
+        assertEquals(1, envZero.rebootOnlyCalls.get())
+        assertEquals(0, envZero.maxCount)
+        assertTrue(resZero.get("rebootScheduled").asBoolean)
+    }
+
+    @Test
+    fun customNonUnsealedThresholdsRenderCustomLimitLabelsInActivityAndMainRow() {
+        val env = FakeEnv(maxCount = null, intervalMs = null, bootId = 20L)
+        val store = InMemoryStore().apply { remoteUnsealAllowed = true }
+        val mgr = SmsRateLimitManager(env, store)
+        mgr.recordBootBaselineIfNeeded()
+
+        // Custom maxCount <= 30 (e.g. 20 / 1000 ms): unsealed == false, hasCustom == true, rebootRequired == true
+        mgr.executeRemote(JsonParser.parseString("""{"maxCount":20,"intervalMs":1000}""").asJsonObject)
+        val sPendingReboot = mgr.status()
+        assertFalse(sPendingReboot.unsealed)
+        assertTrue(sPendingReboot.rebootRequired)
+        assertEquals("Custom limit \u00B7 Reboot required", SmsRateLimitManager.formatStatusTitle(sPendingReboot))
+        assertEquals("Custom limit \u00B7 Reboot needed", SmsProvider.formatEntryState(sPendingReboot))
+
+        // After rebooting with 20 / 1000 ms persisted: rebootRequired == false, still Custom limit (NOT Android default!)
+        env.bootId = 21L
+        val sActiveCustom = mgr.status()
+        assertFalse(sActiveCustom.unsealed)
+        assertFalse(sActiveCustom.rebootRequired)
+        assertEquals("Custom limit \u00B7 Active", SmsRateLimitManager.formatStatusTitle(sActiveCustom))
+        assertEquals("Custom limit", SmsProvider.formatEntryState(sActiveCustom))
+
+        // Interval-only custom override (maxCount = null, intervalMs = 5000): also Custom limit
+        env.maxCount = null
+        env.intervalMs = 5000
+        val sIntervalOnly = mgr.status()
+        assertEquals("Custom limit \u00B7 Reboot required", SmsRateLimitManager.formatStatusTitle(sIntervalOnly))
+        assertEquals("Custom limit \u00B7 Reboot needed", SmsProvider.formatEntryState(sIntervalOnly))
     }
 
     @Test
@@ -122,21 +235,24 @@ class SmsRateLimitManagerTest {
         val store = InMemoryStore()
         val mgr = SmsRateLimitManager(env, store)
 
-        // 1. Fails closed by default (remoteUnsealAllowed == false).
         try {
             mgr.executeRemote(JsonObject())
             fail("Expected remote sms.unseal without local consent to fail closed")
         } catch (e: IllegalStateException) {
             assertTrue(e.message!!.contains("disabled on this phone"))
         }
-        assertEquals(0, env.applyCalls)
+        assertEquals(0, env.applyCalls.get())
 
-        // 2. Enable remote unseal (without remote reboot): unseal succeeds, reboot=true still fails closed!
         mgr.setRemoteUnsealAllowed(true)
+        val listenerNotifications = AtomicInteger(0)
+        val listener = Runnable { listenerNotifications.incrementAndGet() }
+        mgr.addListener(listener)
+
         val okRes = mgr.executeRemote(JsonParser.parseString("""{"maxCount":50000,"intervalMs":10}""").asJsonObject)
         assertTrue(okRes.get("unsealed").asBoolean)
         assertEquals(50_000, okRes.get("maxCount").asInt)
         assertEquals(10, okRes.get("intervalMs").asInt)
+        assertEquals(1, listenerNotifications.get())
 
         try {
             mgr.executeRemote(JsonParser.parseString("""{"reboot":true}""").asJsonObject)
@@ -145,7 +261,6 @@ class SmsRateLimitManagerTest {
             assertTrue(e.message!!.contains("Remote reboot"))
         }
 
-        // 3. Enable remote reboot -> reboot=true succeeds when uid 2000 broker is ready, fails cleanly if broker offline.
         mgr.setRemoteRebootAllowed(true)
         env.privilegedReady = false
         try {
@@ -160,11 +275,10 @@ class SmsRateLimitManagerTest {
         assertTrue(rebootRes.get("rebootScheduled").asBoolean)
         assertTrue(rebootRes.get("rebootRequired").asBoolean)
 
-        // Turning off remoteUnsealAllowed also clears remoteRebootAllowed.
         mgr.setRemoteUnsealAllowed(false)
         assertFalse(mgr.isRemoteRebootAllowed())
+        mgr.removeListener(listener)
 
-        // 4. Strict parameter validation rejects unknown keys, explicit nulls, floats, out-of-range ints, and enabled=false + limits.
         mgr.setRemoteUnsealAllowed(true)
         val badPayloads = listOf(
             """{"unknown":1}""",
@@ -186,7 +300,6 @@ class SmsRateLimitManagerTest {
             }
         }
 
-        // Health telemetry includes all spec fields.
         val health = JsonObject()
         mgr.populateHealth(health)
         assertTrue(health.get("rateLimitUnsealed").asBoolean)
@@ -199,7 +312,7 @@ class SmsRateLimitManagerTest {
     }
 
     @Test
-    fun privilegedBrokerConfigureSmsRateLimitEnforcesOwnerUidAndBounds() {
+    fun privilegedBrokerEnforcesOwnerUidAndBoundsOnConfigureAndScheduleReboot() {
         var callerUid = 10999
         val broker = PrivilegedBroker.createForTest(
             10123,
@@ -216,14 +329,17 @@ class SmsRateLimitManagerTest {
             emptyList(),
         )
 
-        // Foreign UID MUST be rejected with SecurityException.
         try {
             broker.configureSmsRateLimit(true, 999_999, 1, false)
             fail("Expected foreign UID to throw SecurityException")
         } catch (_: SecurityException) {
         }
+        try {
+            broker.scheduleReboot()
+            fail("Expected foreign UID on scheduleReboot to throw SecurityException")
+        } catch (_: SecurityException) {
+        }
 
-        // Owner UID passes checkCaller() and enforces maxCount / intervalMs bounds before touching shell context.
         callerUid = 10123
         try {
             broker.configureSmsRateLimit(true, 0, 1, false)

@@ -515,6 +515,7 @@ class PrivilegedRuntime internal constructor(
      * to re-register after LMK or on cellular rather than aborting in 0 ms or superseding it.
      */
     fun awaitOrGetBroker(timeoutMs: Long = 4_500L): IPrivilegedBroker? {
+        if (Thread.currentThread().isInterrupted) return null
         getBroker()?.let { return it }
         val boundedTimeoutMs = timeoutMs.coerceAtLeast(0L)
         if (boundedTimeoutMs == 0L) return null
@@ -531,6 +532,7 @@ class PrivilegedRuntime internal constructor(
         val survivingGraceNs = startNs + TimeUnit.MILLISECONDS.toNanos(minOf(boundedTimeoutMs, 4_500L))
 
         while (true) {
+            if (Thread.currentThread().isInterrupted) return null
             getBroker()?.let { return it }
             val nowNs = System.nanoTime()
             if (nowNs >= deadlineNs) break
@@ -560,10 +562,10 @@ class PrivilegedRuntime internal constructor(
                 }
             } catch (_: InterruptedException) {
                 Thread.currentThread().interrupt()
-                break
+                return null
             }
         }
-        return getBroker()
+        return if (Thread.currentThread().isInterrupted) null else getBroker()
     }
 
     /**
@@ -655,6 +657,9 @@ class PrivilegedRuntime internal constructor(
         intervalMs: Int,
         scheduleReboot: Boolean,
     ): SmsRateLimitApplyOutcome {
+        if (Thread.currentThread().isInterrupted) {
+            throw InterruptedException("SMS rate-limit operation cancelled")
+        }
         if (enabled) {
             require(maxCount >= 1) { "Invalid maxCount: $maxCount" }
             require(intervalMs in 1..PrivilegedBroker.MAX_SMS_CHECK_INTERVAL_MS) {
@@ -664,9 +669,16 @@ class PrivilegedRuntime internal constructor(
 
         if (scheduleReboot) {
             val broker = awaitOrGetBroker(4_500L)
-                ?: throw IllegalStateException(
-                    "Rebooting requires an active uid 2000 privileged broker (open Privileged access in SIMP)",
-                )
+                ?: if (Thread.currentThread().isInterrupted) {
+                    throw InterruptedException("SMS rate-limit operation cancelled")
+                } else {
+                    throw IllegalStateException(
+                        "Rebooting requires an active uid 2000 privileged broker (open Privileged access in SIMP)",
+                    )
+                }
+            if (Thread.currentThread().isInterrupted) {
+                throw InterruptedException("SMS rate-limit operation cancelled")
+            }
             return parseSmsRateLimitBrokerJson(
                 broker.configureSmsRateLimit(enabled, maxCount, intervalMs, true),
             )
@@ -674,6 +686,9 @@ class PrivilegedRuntime internal constructor(
 
         val ctx = appContext
         if (ctx != null && hasWriteSecureSettings()) {
+            if (Thread.currentThread().isInterrupted) {
+                throw InterruptedException("SMS rate-limit operation cancelled")
+            }
             try {
                 val cr = ctx.contentResolver
                 if (enabled) {
@@ -715,12 +730,38 @@ class PrivilegedRuntime internal constructor(
         }
 
         val broker = awaitOrGetBroker(4_500L)
-            ?: throw IllegalStateException(
-                "Requires WRITE_SECURE_SETTINGS or an active privileged broker (set up Privileged access in SIMP)",
-            )
+            ?: if (Thread.currentThread().isInterrupted) {
+                throw InterruptedException("SMS rate-limit operation cancelled")
+            } else {
+                throw IllegalStateException(
+                    "Requires WRITE_SECURE_SETTINGS or an active privileged broker (set up Privileged access in SIMP)",
+                )
+            }
+        if (Thread.currentThread().isInterrupted) {
+            throw InterruptedException("SMS rate-limit operation cancelled")
+        }
         return parseSmsRateLimitBrokerJson(
             broker.configureSmsRateLimit(enabled, maxCount, intervalMs, false),
         )
+    }
+
+    /** Schedules an asynchronous `uid 2000` device reboot without modifying `Settings.Global`. */
+    fun scheduleReboot(): Boolean {
+        if (Thread.currentThread().isInterrupted) {
+            throw InterruptedException("Device reboot cancelled")
+        }
+        val broker = awaitOrGetBroker(4_500L)
+            ?: if (Thread.currentThread().isInterrupted) {
+                throw InterruptedException("Device reboot cancelled")
+            } else {
+                throw IllegalStateException(
+                    "Rebooting requires an active uid 2000 privileged broker (open Privileged access in SIMP)",
+                )
+            }
+        if (Thread.currentThread().isInterrupted) {
+            throw InterruptedException("Device reboot cancelled")
+        }
+        return broker.scheduleReboot()
     }
 
     private fun readGlobalIntOrNull(cr: android.content.ContentResolver, key: String): Int? {

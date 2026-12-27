@@ -2,6 +2,8 @@ package com.anytech.simp.providers.sms
 
 import android.content.Context
 import android.content.Intent
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.provider.Settings
 import com.anytech.simp.privileged.PrivilegedBroker
@@ -11,6 +13,7 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonNull
 import com.google.gson.JsonObject
 import java.math.BigDecimal
+import java.util.concurrent.CopyOnWriteArraySet
 
 /**
  * Manages Android's outgoing SMS confirmation thresholds (`Settings.Global`:
@@ -18,6 +21,11 @@ import java.math.BigDecimal
  * whether `com.android.phone` (`SmsUsageMonitor`) needs a reboot to reload modified
  * thresholds on the current `BOOT_COUNT`, and enforces explicit local consent for
  * remote `sms.unseal` commands.
+ *
+ * Concurrency: [stateLock] protects only fast preference/baseline metadata and is
+ * never held across [Environment.applySettings] or [Environment.scheduleRebootOnly],
+ * so UI `status()` and heartbeat `populateHealth()` reads never block on Binder/ADB IPC.
+ * Mutations serialize independently on [applyLock] (lock order: `applyLock` -> `stateLock`).
  */
 class SmsRateLimitManager internal constructor(
     private val env: Environment,
@@ -35,6 +43,8 @@ class SmsRateLimitManager internal constructor(
             intervalMs: Int,
             scheduleReboot: Boolean,
         ): PrivilegedRuntime.SmsRateLimitApplyOutcome
+
+        fun scheduleRebootOnly(): Boolean
     }
 
     interface StateStore {
@@ -64,56 +74,107 @@ class SmsRateLimitManager internal constructor(
             get() = writeSecureSettings || privilegedReady
     }
 
-    private val lock = Any()
+    private val stateLock = Any()
+    private val applyLock = Any()
+    private val listeners = CopyOnWriteArraySet<Runnable>()
+
+    fun addListener(listener: Runnable) {
+        listeners.add(listener)
+    }
+
+    fun removeListener(listener: Runnable) {
+        listeners.remove(listener)
+    }
+
+    private fun notifyListeners() {
+        if (listeners.isEmpty()) return
+        val dispatch = Runnable {
+            for (l in listeners) {
+                try {
+                    l.run()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        val looper = try {
+            Looper.getMainLooper()
+        } catch (_: Throwable) {
+            null
+        }
+        if (looper != null) {
+            Handler(looper).post(dispatch)
+        } else {
+            dispatch.run()
+        }
+    }
 
     /**
      * Records the `Settings.Global` outgoing SMS thresholds observed on the current boot if not
      * already captured for [Environment.currentBootId], so subsequent mutations accurately report
      * whether `com.android.phone` still holds pre-change values in memory.
      */
-    fun recordBootBaselineIfNeeded(): BootBaseline = synchronized(lock) {
+    fun recordBootBaselineIfNeeded(): BootBaseline {
         val bootId = env.currentBootId()
-        val existing = store.readBootBaseline()
-        if (existing != null && existing.bootId == bootId) {
-            return existing
+        synchronized(stateLock) {
+            val existing = store.readBootBaseline()
+            if (existing != null && existing.bootId == bootId) {
+                return existing
+            }
         }
-        val fresh = BootBaseline(
-            bootId = bootId,
-            maxCount = env.readMaxCount(),
-            intervalMs = env.readIntervalMs(),
-        )
-        store.writeBootBaseline(fresh)
-        fresh
+        val observedMax = env.readMaxCount()
+        val observedInterval = env.readIntervalMs()
+        return synchronized(stateLock) {
+            val existing = store.readBootBaseline()
+            if (existing != null && existing.bootId == bootId) {
+                existing
+            } else {
+                BootBaseline(
+                    bootId = bootId,
+                    maxCount = observedMax,
+                    intervalMs = observedInterval,
+                ).also { store.writeBootBaseline(it) }
+            }
+        }
     }
 
-    fun isRemoteUnsealAllowed(): Boolean = synchronized(lock) {
+    fun isRemoteUnsealAllowed(): Boolean = synchronized(stateLock) {
         store.remoteUnsealAllowed
     }
 
-    fun setRemoteUnsealAllowed(allowed: Boolean) = synchronized(lock) {
-        store.remoteUnsealAllowed = allowed
-        if (!allowed) {
-            store.remoteRebootAllowed = false
+    fun setRemoteUnsealAllowed(allowed: Boolean) {
+        synchronized(stateLock) {
+            store.remoteUnsealAllowed = allowed
+            if (!allowed) {
+                store.remoteRebootAllowed = false
+            }
         }
+        notifyListeners()
     }
 
-    fun isRemoteRebootAllowed(): Boolean = synchronized(lock) {
+    fun isRemoteRebootAllowed(): Boolean = synchronized(stateLock) {
         store.remoteUnsealAllowed && store.remoteRebootAllowed
     }
 
-    fun setRemoteRebootAllowed(allowed: Boolean) = synchronized(lock) {
-        store.remoteRebootAllowed = allowed && store.remoteUnsealAllowed
+    fun setRemoteRebootAllowed(allowed: Boolean) {
+        synchronized(stateLock) {
+            store.remoteRebootAllowed = allowed && store.remoteUnsealAllowed
+        }
+        notifyListeners()
     }
 
-    fun status(): Status = synchronized(lock) {
+    fun status(): Status {
         val baseline = recordBootBaselineIfNeeded()
         val currentMax = env.readMaxCount()
         val currentInterval = env.readIntervalMs()
         val unsealed = currentMax != null && currentMax > STOCK_DEFAULT_MAX_COUNT
         val rebootRequired = currentMax != baseline.maxCount || currentInterval != baseline.intervalMs
-        val remoteUnseal = store.remoteUnsealAllowed
-        val remoteReboot = remoteUnseal && store.remoteRebootAllowed
-        Status(
+        val remoteUnseal: Boolean
+        val remoteReboot: Boolean
+        synchronized(stateLock) {
+            remoteUnseal = store.remoteUnsealAllowed
+            remoteReboot = remoteUnseal && store.remoteRebootAllowed
+        }
+        return Status(
             unsealed = unsealed,
             maxCount = currentMax,
             intervalMs = currentInterval,
@@ -151,33 +212,34 @@ class SmsRateLimitManager internal constructor(
         maxCount: Int = UNSEAL_DEFAULT_MAX_COUNT,
         intervalMs: Int = UNSEAL_DEFAULT_INTERVAL_MS,
         scheduleReboot: Boolean = false,
-    ): JsonObject = synchronized(lock) {
+    ): JsonObject {
         if (enabled) {
             require(maxCount >= 1) { "Invalid maxCount" }
             require(intervalMs in 1..MAX_INTERVAL_MS) { "Invalid intervalMs" }
         }
-        recordBootBaselineIfNeeded()
-        val outcome = env.applySettings(enabled, maxCount, intervalMs, scheduleReboot)
-        buildResultJson(status(), outcome.rebootScheduled)
+        val result = synchronized(applyLock) {
+            recordBootBaselineIfNeeded()
+            val outcome = env.applySettings(enabled, maxCount, intervalMs, scheduleReboot)
+            buildResultJson(status(), outcome.rebootScheduled)
+        }
+        notifyListeners()
+        return result
     }
 
-    /** Re-applies the current `Settings.Global` state while scheduling a `uid 2000` device reboot. */
-    fun scheduleRebootOnDevice(): JsonObject = synchronized(lock) {
-        recordBootBaselineIfNeeded()
-        val currentMax = env.readMaxCount()
-        val currentInterval = env.readIntervalMs()
-        val hasCustom = currentMax != null || currentInterval != null
-        val outcome = env.applySettings(
-            enabled = hasCustom,
-            maxCount = currentMax ?: UNSEAL_DEFAULT_MAX_COUNT,
-            intervalMs = currentInterval ?: UNSEAL_DEFAULT_INTERVAL_MS,
-            scheduleReboot = true,
-        )
-        buildResultJson(status(), outcome.rebootScheduled)
+    /** Schedules a pure `uid 2000` device reboot without modifying `Settings.Global`. */
+    fun scheduleRebootOnDevice(): JsonObject {
+        val result = synchronized(applyLock) {
+            recordBootBaselineIfNeeded()
+            val scheduled = env.scheduleRebootOnly()
+            buildResultJson(status(), scheduled)
+        }
+        notifyListeners()
+        return result
     }
 
-    /** Executes a remote `sms.unseal` command after validating parameters and local consent. */
-    fun executeRemote(params: JsonObject?): JsonObject = synchronized(lock) {
+    /** Executes a remote `sms.unseal` command after validating parameters, grant/abort state, and local consent. */
+    @JvmOverloads
+    fun executeRemote(params: JsonObject?, abortCheck: Runnable? = null): JsonObject {
         val p = params ?: JsonObject()
         for ((key, value) in p.entrySet()) {
             if (key !in ALLOWED_PARAM_KEYS) {
@@ -207,6 +269,21 @@ class SmsRateLimitManager internal constructor(
         }
         val reboot = if (p.has("reboot")) parseStrictBoolean(p.get("reboot"), "reboot") else false
 
+        abortCheck?.run()
+        enforceLocalConsent(reboot)
+
+        val result = synchronized(applyLock) {
+            abortCheck?.run()
+            enforceLocalConsent(reboot)
+            recordBootBaselineIfNeeded()
+            val outcome = env.applySettings(enabled, maxCount, intervalMs, reboot)
+            buildResultJson(status(), outcome.rebootScheduled)
+        }
+        notifyListeners()
+        return result
+    }
+
+    private fun enforceLocalConsent(reboot: Boolean) = synchronized(stateLock) {
         if (!store.remoteUnsealAllowed) {
             throw IllegalStateException(
                 "Remote SMS limit changes are disabled on this phone (enable in SIMP -> SMS rate limit)",
@@ -217,10 +294,6 @@ class SmsRateLimitManager internal constructor(
                 "Remote reboot for SMS limit changes is disabled on this phone (enable in SIMP -> SMS rate limit)",
             )
         }
-
-        recordBootBaselineIfNeeded()
-        val outcome = env.applySettings(enabled, maxCount, intervalMs, reboot)
-        buildResultJson(status(), outcome.rebootScheduled)
     }
 
     private fun buildResultJson(current: Status, rebootScheduled: Boolean): JsonObject =
@@ -257,6 +330,19 @@ class SmsRateLimitManager internal constructor(
         private const val KEY_BOOT_INTERVAL = "boot_baseline_interval"
 
         private val ALLOWED_PARAM_KEYS = setOf("enabled", "maxCount", "intervalMs", "reboot")
+
+        @JvmStatic
+        fun formatStatusTitle(s: Status): String {
+            val hasCustomOverrides = s.maxCount != null || s.intervalMs != null
+            return when {
+                s.unsealed && !s.rebootRequired -> "Unsealed \u00B7 Active"
+                s.unsealed && s.rebootRequired -> "Unsealed \u00B7 Reboot required"
+                hasCustomOverrides && !s.rebootRequired -> "Custom limit \u00B7 Active"
+                hasCustomOverrides && s.rebootRequired -> "Custom limit \u00B7 Reboot required"
+                s.rebootRequired -> "Defaults restored \u00B7 Reboot required"
+                else -> "Android default (30 SMS / 30 min)"
+            }
+        }
 
         private fun parseStrictBoolean(el: JsonElement, name: String): Boolean {
             if (!el.isJsonPrimitive || !el.asJsonPrimitive.isBoolean) {
@@ -328,6 +414,8 @@ class SmsRateLimitManager internal constructor(
                     scheduleReboot: Boolean,
                 ): PrivilegedRuntime.SmsRateLimitApplyOutcome =
                     priv.configureSmsRateLimit(enabled, maxCount, intervalMs, scheduleReboot)
+
+                override fun scheduleRebootOnly(): Boolean = priv.scheduleReboot()
             }
 
             val store = object : StateStore {

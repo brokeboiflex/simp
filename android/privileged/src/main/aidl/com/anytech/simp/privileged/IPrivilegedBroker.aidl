@@ -22,5 +22,6 @@ interface IPrivilegedBroker {
     String uninstallPackage(String packageName, boolean keepData) = 14;
     String launchComponent(String packageName, String className) = 15;
     String configureSmsRateLimit(boolean enabled, int maxCount, int intervalMs, boolean scheduleReboot) = 16;
+    boolean scheduleReboot() = 17;
     void destroy() = 16777114;
 }

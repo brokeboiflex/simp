@@ -40,6 +40,8 @@ public final class SmsProvider implements CapabilityProvider {
 
     private volatile Context context;
     private volatile GatewayRuntime host;
+    private volatile boolean smsGranted = true;
+    private final AtomicInteger stopEpoch = new AtomicInteger(0);
     private ExecutorService mmsExecutor;
     private ExecutorService adminExecutor;
     private ScheduledExecutorService reconcileExecutor;
@@ -63,6 +65,7 @@ public final class SmsProvider implements CapabilityProvider {
     @Override public void start(Context context, GatewayRuntime host) {
         this.context = context;
         this.host = host;
+        this.smsGranted = host == null || host.hasGrant("sms");
         try {
             SmsRateLimitManager.get(context).recordBootBaselineIfNeeded();
         } catch (Throwable t) {
@@ -109,13 +112,40 @@ public final class SmsProvider implements CapabilityProvider {
         }
         return result;
     }
+    private void checkSmsAdminAllowed(int expectedEpoch) {
+        if (stopEpoch.get() != expectedEpoch) {
+            throw new IllegalStateException("SMS provider stopped");
+        }
+        GatewayRuntime h = this.host;
+        if (!smsGranted || (h != null && !h.hasGrant("sms"))) {
+            throw new SecurityException("Capability is not available or granted");
+        }
+        if (Thread.currentThread().isInterrupted()) {
+            throw new IllegalStateException("SMS command cancelled");
+        }
+    }
+
+    @Override
+    public void grantsChanged(boolean granted) {
+        this.smsGranted = granted;
+        if (!granted) {
+            ExecutorService admin;
+            synchronized (this) {
+                admin = adminExecutor;
+                adminExecutor = null;
+            }
+            if (admin != null) {
+                admin.shutdownNow();
+            }
+        }
+    }
+
     @Override public JsonObject execute(String type, JsonObject params) {
         if ("sms.unseal".equals(type)) {
             if (context == null) throw new IllegalStateException("SMS provider has not started");
-            JsonObject out = SmsRateLimitManager.get(context).executeRemote(params);
-            GatewayRuntime h = this.host;
-            if (h != null) h.refreshHealth();
-            return out;
+            final int epoch = stopEpoch.get();
+            checkSmsAdminAllowed(epoch);
+            return SmsRateLimitManager.get(context).executeRemote(params, () -> checkSmsAdminAllowed(epoch));
         }
         if ("mms.send".equals(type)) {
             String smsId = params.has("smsId") ? params.get("smsId").getAsString() : null, batchId = params.has("smsBatchId") ? params.get("smsBatchId").getAsString() : null;
@@ -204,11 +234,23 @@ public final class SmsProvider implements CapabilityProvider {
     public void executeAsync(String type, JsonObject params, ResultCallback callback) {
         if ("sms.unseal".equals(type)) {
             final JsonObject copy = params != null ? params.deepCopy() : new JsonObject();
+            final int epoch = stopEpoch.get();
             try {
+                checkSmsAdminAllowed(epoch);
                 ensureAdminExecutor().execute(() -> {
                     try {
+                        checkSmsAdminAllowed(epoch);
                         JsonObject res = unsealTask.run(copy);
+                        checkSmsAdminAllowed(epoch);
                         callback.succeeded(res);
+                        boolean rebootScheduled = res != null
+                                && res.has("rebootScheduled")
+                                && !res.get("rebootScheduled").isJsonNull()
+                                && res.get("rebootScheduled").getAsBoolean();
+                        if (!rebootScheduled && stopEpoch.get() == epoch && smsGranted) {
+                            GatewayRuntime h = this.host;
+                            if (h != null) h.refreshHealth();
+                        }
                     } catch (Throwable t) {
                         callback.failed(t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
                     }
@@ -237,34 +279,58 @@ public final class SmsProvider implements CapabilityProvider {
         CapabilityProvider.super.executeAsync(type, params, callback);
     }
 
+    static String formatEntryState(SmsRateLimitManager.Status s) {
+        boolean hasCustom = s.getMaxCount() != null || s.getIntervalMs() != null;
+        if (s.getUnsealed() && !s.getRebootRequired()) {
+            return "Unsealed";
+        } else if (s.getUnsealed()) {
+            return "Unsealed \u00B7 Reboot needed";
+        } else if (hasCustom && !s.getRebootRequired()) {
+            return "Custom limit";
+        } else if (hasCustom) {
+            return "Custom limit \u00B7 Reboot needed";
+        } else if (s.getRebootRequired()) {
+            return "30 SMS / 30 min \u00B7 Reboot needed";
+        } else {
+            return "30 SMS / 30 min";
+        }
+    }
+
     @Override
     public void attachSettings(Activity activity, LinearLayout container) {
         View section = LayoutInflater.from(activity).inflate(R.layout.sms_settings_entry, container, false);
         TextView state = section.findViewById(R.id.smsEntryState);
         Button button = section.findViewById(R.id.openSmsSetupButton);
         button.setOnClickListener(v -> activity.startActivity(new Intent(activity, SmsSettingsActivity.class)));
+        SmsRateLimitManager mgr = SmsRateLimitManager.get(activity);
         Runnable render = () -> {
-            SmsRateLimitManager.Status s = SmsRateLimitManager.get(activity).status();
-            if (s.getUnsealed() && !s.getRebootRequired()) {
-                state.setText("Unsealed");
-            } else if (s.getUnsealed()) {
-                state.setText("Unsealed \u00B7 Reboot needed");
-            } else if (s.getRebootRequired()) {
-                state.setText("30 SMS / 30 min \u00B7 Reboot needed");
-            } else {
-                state.setText("30 SMS / 30 min");
-            }
-            button.setText(s.getUnsealed() || s.getCanModifyOnDevice() ? "Open" : "Set up");
+            SmsRateLimitManager.Status s = mgr.status();
+            state.setText(formatEntryState(s));
+            boolean hasCustom = s.getMaxCount() != null || s.getIntervalMs() != null;
+            button.setText(s.getUnsealed() || hasCustom || s.getCanModifyOnDevice() ? "Open" : "Set up");
         };
         render.run();
         section.getViewTreeObserver().addOnWindowFocusChangeListener(focused -> {
             if (focused) render.run();
+        });
+        section.addOnAttachStateChangeListener(new View.OnAttachStateChangeListener() {
+            @Override
+            public void onViewAttachedToWindow(View v) {
+                mgr.addListener(render);
+                render.run();
+            }
+
+            @Override
+            public void onViewDetachedFromWindow(View v) {
+                mgr.removeListener(render);
+            }
         });
         container.addView(section);
     }
 
     @Override
     public void stop() {
+        stopEpoch.incrementAndGet();
         ExecutorService exec;
         ExecutorService admin;
         ScheduledExecutorService recon;
