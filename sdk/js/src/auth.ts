@@ -1,6 +1,6 @@
 import type { DeviceStore } from "./abstractions.js";
 import { forbidden, unauthorized } from "./errors.js";
-import { hashApiKey, safeEqual, verifyApiKey } from "./utils.js";
+import { canonicalId, hashApiKey, safeEqual, verifyApiKey } from "./utils.js";
 
 /**
  * Auth identity attached to a verified request.
@@ -30,11 +30,13 @@ export function verifyServerSecret(
   expected: string,
 ): boolean {
   if (!expected) return false;
-  const headerSecret =
-    request.headers.get("x-server-secret") ??
-    (request.headers.get("authorization")?.startsWith("Bearer ")
-      ? request.headers.get("authorization")!.slice("Bearer ".length)
-      : null);
+  let headerSecret = request.headers.get("x-server-secret");
+  if (headerSecret === null) {
+    const authHeader = request.headers.get("authorization");
+    if (authHeader !== null && /^bearer /i.test(authHeader)) {
+      headerSecret = authHeader.slice(7);
+    }
+  }
   if (!headerSecret) return false;
   return safeEqual(headerSecret, expected);
 }
@@ -49,11 +51,11 @@ export async function resolveDeviceByApiKey(
   devices: DeviceStore,
   apiKey: string | null,
 ): Promise<{ deviceId: string } | null> {
-  if (!apiKey) return null;
+  if (!apiKey || apiKey.length > 256) return null;
   const target = await devices.getByApiKeyHash(hashApiKey(apiKey));
   if (!target?.apiKeyHash) return null;
   if (!verifyApiKey(apiKey, target.apiKeyHash)) return null;
-  return { deviceId: target.id };
+  return { deviceId: canonicalId(target.id) };
 }
 
 /**
@@ -81,11 +83,12 @@ export async function requireDeviceAccess(
   if (verifyServerSecret(request, serverSecret)) {
     return { kind: "server" };
   }
+  const targetId = canonicalId(deviceId);
   const apiKey = extractApiKey(request);
   if (apiKey) {
     const result = await resolveDeviceByApiKey(devices, apiKey);
-    if (result && result.deviceId === deviceId) {
-      return { kind: "device", deviceId };
+    if (result && canonicalId(result.deviceId) === targetId) {
+      return { kind: "device", deviceId: targetId };
     }
   }
   throw forbidden("Invalid or missing credentials");

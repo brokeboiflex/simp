@@ -52,11 +52,13 @@ Exact payload shape for device control event webhooks:
   `X-Anytech-Signature` (HMAC-SHA256 over the raw body), `X-Anytech-Event`, and
   6-attempt exponential backoff (30 s → 6 h) as SMS events.
 - `WebhookNotification.smsId` is `null` for device control events.
-- Notifications are enqueued once when a device event is newly stored (over
-  WebSocket `{kind:"event"}` or HTTP `POST /devices/{id}/events`), never on
-  duplicate event replay. Subscribing to device-event webhooks prevents
-  consumers from losing events to the per-device 500-event ring buffer on noisy
-  devices, since enqueueing happens on ingest before ring eviction.
+- Notifications are enqueued once per stored device event (committed atomically
+  with device state in transactional adapters, or backfilled idempotently on
+  duplicate event replay if an earlier fan-out attempt failed, without creating
+  duplicate notifications for subscriptions that already received one). Subscribing
+  to device-event webhooks prevents consumers from losing events to the
+  per-device 500-event ring buffer on noisy devices, since enqueueing happens on
+  ingest before ring eviction.
 - Webhook fan-out failures never fail or roll back the committed device event.
 - Hosts MUST run the webhook delivery loop on boot (`sender.startWebhookDelivery()`
   in the JS SDK) to deliver queued SMS and device-event webhooks.
@@ -167,7 +169,13 @@ notifications signed with the old secret are NOT re-signed.
   multiple subscriptions and discard in your handler.
 - **At-least-once vs exactly-once.** Delivery is **at-least-once**.
   Subscribers MUST be idempotent on `(event, smsId)` for SMS events and
-  `(event, eventId)` for device control events.
+  `(event, eventId)` for device control events. Unlike device control events,
+  SMS lifecycle endpoints (`POST /devices/:id/receive-sms` and
+  `PATCH /devices/:id/sms-status`) MUST NOT silently swallow webhook-queue
+  write errors: transactional adapters commit `Sms` persistence/transitions,
+  device counters or batch rollups, and `WebhookNotification` rows atomically
+  in one transaction (deduplicating phone retries of `receive-sms`), and
+  non-transactional stores fail the request so the phone retries.
 - **The retry policy's exact numbers.** The 30 s → 6 h schedule with 6
   attempts is the reference SDK's behavior. Other SDKs MAY use
   different numbers as long as the spec's invariants hold

@@ -4,6 +4,9 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
+import com.google.gson.JsonObject;
+import java.util.ArrayList;
+import java.util.List;
 import org.junit.Test;
 
 /** spec/core/transport.md, "Hosts without a socket". */
@@ -66,5 +69,68 @@ public class ControlChannelTest {
         assertEquals(16L, ControlChannel.reconnectDelaySeconds(4));
         assertEquals(30L, ControlChannel.reconnectDelaySeconds(5));
         assertEquals(30L, ControlChannel.reconnectDelaySeconds(100));
+    }
+
+    @Test public void boundHealthObjectReplacesOnlyOversizedProvidersUnderSixteenKiBCap() {
+        com.google.gson.JsonObject health = new com.google.gson.JsonObject();
+        com.google.gson.JsonObject sms = new com.google.gson.JsonObject();
+        sms.addProperty("status", "ready");
+        health.add("sms", sms);
+
+        com.google.gson.JsonObject signals = new com.google.gson.JsonObject();
+        signals.addProperty("status", "ready");
+        signals.addProperty("hugeBlob", new String(new char[20_000]).replace('\0', 'S'));
+        health.add("signals", signals);
+
+        com.google.gson.JsonObject bounded = ControlChannel.boundHealthObject(health);
+        assertTrue(EventJournal.utf8ByteLength(bounded) <= ControlChannel.MAX_HEALTH_BYTES);
+        assertEquals("ready", bounded.getAsJsonObject("sms").get("status").getAsString());
+        assertEquals("health_truncated", bounded.getAsJsonObject("signals").get("status").getAsString());
+        assertFalse(bounded.getAsJsonObject("signals").has("hugeBlob"));
+    }
+
+    @Test public void preReadyBufferingGatesOnlyUnreadySocketFramesAndPassesHttpPullsThrough() {
+        assertTrue(ControlChannel.shouldBufferPreReadyCommand(true, false));
+        assertFalse(ControlChannel.shouldBufferPreReadyCommand(true, true));
+        assertFalse(ControlChannel.shouldBufferPreReadyCommand(false, false));
+        assertFalse(ControlChannel.shouldBufferPreReadyCommand(false, true));
+    }
+
+    @Test public void preReadyCommandBufferDeepCopiesCapsAtSixtyFourDrainsFifoAndClearsOnReset() {
+        assertEquals(64, ControlChannel.MAX_PRE_READY_SOCKET_COMMANDS);
+        List<JsonObject> buffer = new ArrayList<>();
+
+        for (int i = 0; i < ControlChannel.MAX_PRE_READY_SOCKET_COMMANDS; i++) {
+            JsonObject frame = new JsonObject();
+            frame.addProperty("kind", "command");
+            frame.addProperty("seq", i);
+            assertTrue("Expected frame " + i + " to buffer", ControlChannel.bufferPreReadyCommand(buffer, frame));
+            frame.addProperty("seq", -1); // mutate caller object to verify deepCopy isolation
+        }
+        assertEquals(64, buffer.size());
+
+        JsonObject overflow = new JsonObject();
+        overflow.addProperty("kind", "command");
+        overflow.addProperty("seq", 64);
+        assertFalse("65th frame must drop at 64-cap", ControlChannel.bufferPreReadyCommand(buffer, overflow));
+        assertFalse(ControlChannel.bufferPreReadyCommand(buffer, null));
+        assertFalse(ControlChannel.bufferPreReadyCommand(null, overflow));
+        assertEquals(64, buffer.size());
+
+        List<JsonObject> drained = ControlChannel.drainPreReadyCommands(buffer);
+        assertEquals(64, drained.size());
+        assertTrue("Drain must clear underlying buffer", buffer.isEmpty());
+        for (int i = 0; i < 64; i++) {
+            assertEquals(i, drained.get(i).get("seq").getAsInt());
+        }
+        assertTrue(ControlChannel.drainPreReadyCommands(buffer).isEmpty());
+
+        // Disconnect/reset clear drops buffered pre-ready frames cleanly.
+        JsonObject pending = new JsonObject();
+        pending.addProperty("kind", "command");
+        assertTrue(ControlChannel.bufferPreReadyCommand(buffer, pending));
+        assertEquals(1, buffer.size());
+        buffer.clear();
+        assertTrue(ControlChannel.drainPreReadyCommands(buffer).isEmpty());
     }
 }

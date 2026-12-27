@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { createServer } from "node:http";
 import net from "node:net";
@@ -14,7 +14,7 @@ import {
   type GatewayConfig,
   type Stores,
 } from "../src/index.js";
-import { bunHandlers } from "../src/hosts/bun.js";
+import { serveBun } from "../src/hosts/bun.js";
 import { nodeListener } from "../src/hosts/node.js";
 import { devicesFixture, memoryState } from "./fixtures.js";
 
@@ -48,22 +48,19 @@ async function startHost(
   await gateway.control.grant(f.id, ["sms", "data"]);
 
   if (kind === "bun") {
-    const handlers = bunHandlers(gateway);
-    const server = Bun.serve({
+    const server = await serveBun(gateway, {
       hostname: "127.0.0.1",
       port: 0,
-      maxRequestBodySize: extra.maxStreamBytes ?? MAX_STREAM_BYTES,
-      fetch: handlers.fetch,
-      websocket: handlers.websocket,
+      maxBodyBytes: extra.maxStreamBytes ?? MAX_STREAM_BYTES,
     });
-    cleanup.push(() => {
+    cleanup.push(async () => {
       gateway.stop();
-      void server.stop(true);
+      await server.stop(true);
     });
     return {
       ...f,
       gateway,
-      port: server.port!,
+      port: server.port,
       base: `http://127.0.0.1:${server.port}`,
     };
   }
@@ -1680,5 +1677,533 @@ test("POST /devices rejects unauthenticated requests with 401 before reading any
     ).status,
   ).toBe(413);
 });
+
+for (const hostKind of ["bun", "node"] as const) {
+  test(`external-socket stalled reader (SO_RCVBUF=4096) enforces real TCP backpressure (< 35 MiB RSS rise on 16 MiB PUT) and resolves PUT 502 on reader TCP RST [${hostKind} host]`, async () => {
+    const sdkRoot = fileURLToPath(new URL("..", import.meta.url));
+    const serverScript =
+      hostKind === "bun"
+        ? `
+      import { createGateway, hashApiKey, MAX_STREAM_BYTES } from "./src/index.ts";
+      import { serveBun } from "./src/hosts/bun.ts";
+
+      const id = "550e8400-e29b-41d4-a716-446655440000";
+      const key = "sk_backpressure_bun_0123456789abcdef";
+      const row = { id, enabled: true, fcmToken: "", apiKeyHash: hashApiKey(key) };
+      const devices = {
+        getById: async (k) => (k === id ? row : null),
+        getByApiKeyHash: async (h) => (h === row.apiKeyHash ? row : null),
+        create: async (inp) => ({ ...inp, id, createdAt: new Date(), updatedAt: new Date() }),
+        list: async () => [row],
+        update: async (_k, inp) => Object.assign(row, inp),
+        incrementSentCount: async () => {},
+        incrementReceivedCount: async () => {},
+        totals: async () => ({ totalSent: 0, totalReceived: 0, totalDevices: 1 }),
+      };
+      const map = new Map();
+      const state = {
+        transact: async (k, fn) => { const s = structuredClone(map.get(k) ?? {}); const v = fn(s); map.set(k, s); return structuredClone(v); },
+        read: async (k, fn) => structuredClone(fn(structuredClone(map.get(k) ?? {}))),
+      };
+      const gw = createGateway({
+        stores: { devices },
+        state,
+        serverSecret: "${secret}",
+        fcm: { projectId: "t", clientEmail: "t", privateKey: "t" },
+      });
+      await gw.control.grant(id, ["sms", "data"]);
+      const srv = await serveBun(gw, { hostname: "127.0.0.1", port: 0, maxBodyBytes: MAX_STREAM_BYTES });
+      const rssSrv = Bun.serve({
+        hostname: "127.0.0.1",
+        port: 0,
+        fetch() {
+          Bun.gc(true);
+          return Response.json({ rss: process.memoryUsage().rss });
+        },
+      });
+      console.log(JSON.stringify({ port: srv.port, rssPort: rssSrv.port, id, key }));
+      process.stdin.resume();
+      process.stdin.on("data", async () => {
+        gw.stop();
+        rssSrv.stop(true);
+        await srv.stop(true);
+        process.exit(0);
+      });
+    `
+        : `
+      import { createServer } from "node:http";
+      import { createGateway, hashApiKey, MAX_STREAM_BYTES } from "./dist/src/index.js";
+      import { nodeListener } from "./dist/src/hosts/node.js";
+
+      const id = "550e8400-e29b-41d4-a716-446655440000";
+      const key = "sk_backpressure_node_0123456789abcde";
+      const row = { id, enabled: true, fcmToken: "", apiKeyHash: hashApiKey(key) };
+      const devices = {
+        getById: async (k) => (k === id ? row : null),
+        getByApiKeyHash: async (h) => (h === row.apiKeyHash ? row : null),
+        create: async (inp) => ({ ...inp, id, createdAt: new Date(), updatedAt: new Date() }),
+        list: async () => [row],
+        update: async (_k, inp) => Object.assign(row, inp),
+        incrementSentCount: async () => {},
+        incrementReceivedCount: async () => {},
+        totals: async () => ({ totalSent: 0, totalReceived: 0, totalDevices: 1 }),
+      };
+      const map = new Map();
+      const state = {
+        transact: async (k, fn) => { const s = structuredClone(map.get(k) ?? {}); const v = fn(s); map.set(k, s); return structuredClone(v); },
+        read: async (k, fn) => structuredClone(fn(structuredClone(map.get(k) ?? {}))),
+      };
+      const gw = createGateway({
+        stores: { devices },
+        state,
+        serverSecret: "${secret}",
+        fcm: { projectId: "t", clientEmail: "t", privateKey: "t" },
+      });
+      await gw.control.grant(id, ["sms", "data"]);
+      const srv = createServer(nodeListener(gw, { maxBodyBytes: MAX_STREAM_BYTES }));
+      await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+      const rssSrv = createServer((_req, res) => {
+        if (globalThis.gc) globalThis.gc();
+        res.setHeader("Content-Type", "application/json");
+        res.end(JSON.stringify({ rss: process.memoryUsage().rss }));
+      });
+      await new Promise((r) => rssSrv.listen(0, "127.0.0.1", r));
+      console.log(JSON.stringify({ port: srv.address().port, rssPort: rssSrv.address().port, id, key }));
+      process.stdin.resume();
+      process.stdin.on("data", () => {
+        gw.stop();
+        rssSrv.closeAllConnections?.();
+        srv.closeAllConnections?.();
+        rssSrv.close();
+        srv.close(() => process.exit(0));
+      });
+    `;
+
+    const srvProc =
+      hostKind === "bun"
+        ? spawn(process.execPath, ["-e", serverScript], {
+            cwd: sdkRoot,
+            stdio: ["pipe", "pipe", "pipe"],
+          })
+        : spawn("node", ["--expose-gc", "--input-type=module", "-e", serverScript], {
+            cwd: sdkRoot,
+            stdio: ["pipe", "pipe", "pipe"],
+          });
+    cleanup.push(() => {
+      try {
+        srvProc.kill("SIGKILL");
+      } catch {}
+    });
+
+    const readLine = (stream: NodeJS.ReadableStream): Promise<string> =>
+      new Promise((resolve, reject) => {
+        let buf = "";
+        const onData = (chunk: Buffer) => {
+          buf += chunk.toString("utf8");
+          const nl = buf.indexOf("\n");
+          if (nl !== -1) {
+            stream.off("data", onData);
+            resolve(buf.slice(0, nl).trim());
+          }
+        };
+        stream.on("data", onData);
+        srvProc.once("exit", (code) =>
+          reject(new Error(`Server exited early (${code})`)),
+        );
+      });
+
+    const boot = JSON.parse(await readLine(srvProc.stdout!)) as {
+      port: number;
+      rssPort: number;
+      id: string;
+      key: string;
+    };
+    const getRss = async (): Promise<number> => {
+      const r = await fetch(`http://127.0.0.1:${boot.rssPort}/rss`);
+      return ((await r.json()) as { rss: number }).rss;
+    };
+
+    // Warm one request before taking baseline RSS.
+    expect((await fetch(`http://127.0.0.1:${boot.port}/health`)).status).toBe(200);
+    const rssBefore = await getRss();
+
+    const sid = makeStreamId(`stall_${hostKind}`);
+    const totalBytes = 16 * 1024 * 1024; // 16 MiB
+
+    // External Python TCP reader with kernel SO_RCVBUF = 4096 that reads <= 2048 bytes and stalls until stdin says "RST".
+    const pyReader = `
+import socket, struct, sys
+port = int(sys.argv[1])
+path = sys.argv[2]
+secret = sys.argv[3]
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
+s.connect(("127.0.0.1", port))
+req = f"GET {path} HTTP/1.1\\r\\nHost: 127.0.0.1:{port}\\r\\nx-server-secret: {secret}\\r\\nConnection: close\\r\\n\\r\\n"
+s.sendall(req.encode("ascii"))
+data = b""
+while b"\\r\\n\\r\\n" not in data and len(data) < 2048:
+    chunk = s.recv(min(512, 2048 - len(data)))
+    if not chunk:
+        break
+    data += chunk
+# Read at most one tiny body slice while keeping total <= 2048 bytes, then stall completely!
+if len(data) < 2048:
+    chunk = s.recv(2048 - len(data))
+    data += chunk
+sys.stdout.write(f"STALLED:{len(data)}\\n")
+sys.stdout.flush()
+sys.stdin.readline()
+s.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+s.close()
+sys.stdout.write("RESET_SENT\\n")
+sys.stdout.flush()
+`;
+    const readerProc = spawn(
+      "python3",
+      ["-u", "-c", pyReader, String(boot.port), `/devices/${boot.id}/streams/${sid}`, secret],
+      { stdio: ["pipe", "pipe", "pipe"] },
+    );
+    cleanup.push(() => {
+      try {
+        readerProc.kill("SIGKILL");
+      } catch {}
+    });
+
+    // External Python TCP writer pushing 16 MiB over PUT.
+    const pyWriter = `
+import socket, sys
+port = int(sys.argv[1])
+path = sys.argv[2]
+api_key = sys.argv[3]
+total = int(sys.argv[4])
+s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+s.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 65536)
+s.connect(("127.0.0.1", port))
+hdr = (
+    f"PUT {path} HTTP/1.1\\r\\n"
+    f"Host: 127.0.0.1:{port}\\r\\n"
+    f"x-api-key: {api_key}\\r\\n"
+    f"Content-Type: application/octet-stream\\r\\n"
+    f"Content-Length: {total}\\r\\n"
+    f"Connection: close\\r\\n\\r\\n"
+)
+s.sendall(hdr.encode("ascii"))
+sys.stdout.write("WRITING\\n")
+sys.stdout.flush()
+buf = b"\\x5a" * 65536
+rem = total
+try:
+    while rem > 0:
+        step = buf if rem >= 65536 else buf[:rem]
+        s.sendall(step)
+        rem -= len(step)
+except OSError:
+    pass
+resp = b""
+while True:
+    try:
+        c = s.recv(4096)
+    except OSError:
+        break
+    if not c:
+        break
+    resp += c
+s.close()
+first_line = resp.split(b"\\r\\n", 1)[0].decode("latin1", errors="replace")
+parts = first_line.split(" ")
+status = int(parts[1]) if len(parts) >= 2 and parts[1].isdigit() else 0
+sys.stdout.write(f"PUT_DONE:{status}:{total - rem}\\n")
+sys.stdout.flush()
+`;
+    const writerProc = spawn(
+      "python3",
+      [
+        "-u",
+        "-c",
+        pyWriter,
+        String(boot.port),
+        `/devices/${boot.id}/streams/${sid}`,
+        boot.key,
+        String(totalBytes),
+      ],
+      { stdio: ["pipe", "pipe", "pipe"] },
+    );
+    cleanup.push(() => {
+      try {
+        writerProc.kill("SIGKILL");
+      } catch {}
+    });
+
+    let writerLines: string[] = [];
+    let putOutcome: { status: number; sentBytes: number } | undefined;
+    let resolvePutDone!: (v: { status: number; sentBytes: number }) => void;
+    const putDonePromise = new Promise<{ status: number; sentBytes: number }>(
+      (resolve) => {
+        resolvePutDone = resolve;
+      },
+    );
+    let writerBuf = "";
+    writerProc.stdout!.on("data", (chunk: Buffer) => {
+      writerBuf += chunk.toString("utf8");
+      let nl: number;
+      while ((nl = writerBuf.indexOf("\n")) !== -1) {
+        const line = writerBuf.slice(0, nl).trim();
+        writerBuf = writerBuf.slice(nl + 1);
+        writerLines.push(line);
+        if (line.startsWith("PUT_DONE:")) {
+          const [, st, sent] = line.split(":");
+          putOutcome = { status: Number(st), sentBytes: Number(sent) };
+          resolvePutDone(putOutcome);
+        }
+      }
+    });
+
+    const readerStalledLine = await new Promise<string>((resolve, reject) => {
+      let buf = "";
+      readerProc.stdout!.on("data", (c: Buffer) => {
+        buf += c.toString("utf8");
+        const nl = buf.indexOf("\n");
+        if (nl !== -1) resolve(buf.slice(0, nl).trim());
+      });
+      readerProc.once("exit", (code) =>
+        reject(new Error(`Reader exited before stalling (${code})`)),
+      );
+    });
+    expect(readerStalledLine.startsWith("STALLED:")).toBe(true);
+    const readerReadBytes = Number(readerStalledLine.split(":")[1]);
+    expect(readerReadBytes).toBeGreaterThan(0);
+    expect(readerReadBytes).toBeLessThanOrEqual(2048);
+
+    // Hold stall for 350 ms while writer blasts 16 MiB: PUT MUST remain pending and server RSS rise < 35 MiB!
+    await new Promise((r) => setTimeout(r, 350));
+    expect(writerLines).toContain("WRITING");
+    expect(putOutcome).toBeUndefined();
+
+    const rssDuringStall = await getRss();
+    const rssDeltaBytes = Math.max(0, rssDuringStall - rssBefore);
+    expect(rssDeltaBytes).toBeLessThan(35 * 1024 * 1024);
+    expect(putOutcome).toBeUndefined();
+
+    // Command stalled reader to send TCP RST -> PUT must resolve with 502 Bad Gateway!
+    readerProc.stdin!.write("RST\n");
+    const finalPut = await putDonePromise;
+    expect(finalPut.status).toBe(502);
+
+    srvProc.stdin!.write("STOP\n");
+  });
+}
+
+test("real Node.js subprocess closes oversized WebSocket frames with 1009 without crashing on ERR_UNHANDLED_ERROR", () => {
+  const sdkRoot = fileURLToPath(new URL("..", import.meta.url));
+  const nodeWsScript = `
+    import { createServer } from "node:http";
+    import { WebSocket, WebSocketServer } from "ws";
+    import {
+      createGateway,
+      hashApiKey,
+      MAX_SCREEN_WS_PAYLOAD_BYTES,
+      MAX_WS_PAYLOAD_BYTES,
+    } from "./dist/src/index.js";
+    import { nodeListener, nodeUpgrade } from "./dist/src/hosts/node.js";
+
+    let uncaught = null;
+    process.on("uncaughtException", (e) => { uncaught = e; });
+    process.on("unhandledRejection", (e) => { uncaught = e; });
+
+    const id = crypto.randomUUID();
+    const key = "sk_node_ws_oversize_0123456789abcdef";
+    const row = { id, enabled: true, fcmToken: "", apiKeyHash: hashApiKey(key) };
+    const devices = {
+      getById: async (k) => (k === id ? row : null),
+      getByApiKeyHash: async (h) => (h === row.apiKeyHash ? row : null),
+      create: async (inp) => ({ ...inp, id, createdAt: new Date(), updatedAt: new Date() }),
+      list: async () => [row],
+      update: async (_k, inp) => Object.assign(row, inp),
+      incrementSentCount: async () => {},
+      incrementReceivedCount: async () => {},
+      totals: async () => ({ totalSent: 0, totalReceived: 0, totalDevices: 1 }),
+    };
+    const map = new Map();
+    const state = {
+      transact: async (k, fn) => { const s = structuredClone(map.get(k) ?? {}); const v = fn(s); map.set(k, s); return structuredClone(v); },
+      read: async (k, fn) => structuredClone(fn(structuredClone(map.get(k) ?? {}))),
+    };
+    const gw = createGateway({
+      stores: { devices },
+      state,
+      serverSecret: "node-ws-sec",
+      fcm: { projectId: "t", clientEmail: "t", privateKey: "t" },
+    });
+    await gw.control.grant(id, ["sms", "screen"]);
+
+    const wss = new WebSocketServer({
+      noServer: true,
+      maxPayload: MAX_SCREEN_WS_PAYLOAD_BYTES,
+    });
+    const upgrade = nodeUpgrade(gw, wss);
+    const srv = createServer(nodeListener(gw));
+    srv.on("upgrade", (req, socket, head) => {
+      if (!upgrade(req, socket, head)) socket.destroy();
+    });
+    await new Promise((r) => srv.listen(0, "127.0.0.1", r));
+    const port = srv.address().port;
+
+    // 1) Exceed WebSocketServer's own maxPayload (2 MiB + 1 KiB) on /screen/ so ws@8 emits RangeError on ws!
+    const screenCloseCode = await new Promise((resolve, reject) => {
+      const ws = new WebSocket(
+        "ws://127.0.0.1:" + port + "/devices/" + id + "/screen/sess_oversize_node",
+        { headers: { "x-api-key": key } },
+      );
+      ws.on("error", () => {});
+      ws.on("open", () => {
+        ws.send(Buffer.alloc(MAX_SCREEN_WS_PAYLOAD_BYTES + 1024, 0x01));
+      });
+      ws.on("close", (code) => resolve(code));
+      setTimeout(() => reject(new Error("timeout waiting for 1009")), 5000);
+    });
+
+    // 2) Exceed per-channel MAX_WS_PAYLOAD_BYTES (256 KiB + 1) on /socket/ control channel.
+    const ctrlCloseCode = await new Promise((resolve, reject) => {
+      const ws = new WebSocket(
+        "ws://127.0.0.1:" + port + "/devices/" + id + "/socket",
+        { headers: { "x-api-key": key } },
+      );
+      ws.on("error", () => {});
+      ws.on("open", () => {
+        ws.send("x".repeat(MAX_WS_PAYLOAD_BYTES + 1));
+      });
+      ws.on("close", (code) => resolve(code));
+      setTimeout(() => reject(new Error("timeout waiting for control 1009")), 5000);
+    });
+
+    const healthRes = await fetch("http://127.0.0.1:" + port + "/health");
+    const healthStatus = healthRes.status;
+
+    gw.stop();
+    wss.close();
+    srv.closeAllConnections?.();
+    await new Promise((r) => srv.close(r));
+    if (uncaught) {
+      console.error("UNCAUGHT:", uncaught);
+      process.exit(1);
+    }
+    console.log(JSON.stringify({ screenCloseCode, ctrlCloseCode, healthStatus }));
+  `;
+  const proc = spawnSync("node", ["--input-type=module", "-e", nodeWsScript], {
+    cwd: sdkRoot,
+    encoding: "utf8",
+    timeout: 15_000,
+  });
+  expect(proc.status).toBe(0);
+  expect(JSON.parse(proc.stdout.trim())).toEqual({
+    screenCloseCode: 1009,
+    ctrlCloseCode: 1009,
+    healthStatus: 200,
+  });
+});
+
+for (const hostKind of ["bun", "node"] as const) {
+  test(
+    `20 MB concurrent stream uploads never return false 200 OK when GET reader cuts or stalls-then-resets at 1/3 [${hostKind} host]`,
+    async () => {
+      const h = await startHost(hostKind, { maxStreamsPerDevice: 8 });
+      const totalBytes = 20 * 1024 * 1024;
+      const cutAtBytes = Math.floor(totalBytes / 3);
+      const payload = Buffer.alloc(totalBytes, 0x42);
+
+      const runOneCutTrial = async (
+        trialIdx: number,
+        stallBeforeResetMs: number,
+      ): Promise<number> => {
+        const sid = makeStreamId(`r16_${hostKind}_${trialIdx}`);
+        const readerResetDone = new Promise<void>((resolve) => {
+          let receivedBodyBytes = 0;
+          let headerEnd = -1;
+          const headerBuf: Buffer[] = [];
+          let cutTriggered = false;
+          const sock = net.connect(h.port, "127.0.0.1", () => {
+            sock.write(
+              `GET /devices/${h.id}/streams/${sid} HTTP/1.1\r\n` +
+                `Host: 127.0.0.1:${h.port}\r\n` +
+                `x-server-secret: ${secret}\r\n` +
+                `Connection: close\r\n\r\n`,
+            );
+          });
+          const resetNow = () => {
+            (
+              sock as net.Socket & { resetAndDestroy?: () => void }
+            ).resetAndDestroy?.() ?? sock.destroy();
+            resolve();
+          };
+          sock.on("data", (chunk: Buffer) => {
+            if (cutTriggered) return;
+            if (headerEnd === -1) {
+              headerBuf.push(chunk);
+              const combined = Buffer.concat(headerBuf);
+              const idx = combined.indexOf("\r\n\r\n");
+              if (idx === -1) return;
+              headerEnd = idx + 4;
+              receivedBodyBytes += combined.byteLength - headerEnd;
+            } else {
+              receivedBodyBytes += chunk.byteLength;
+            }
+            if (receivedBodyBytes >= cutAtBytes) {
+              cutTriggered = true;
+              if (stallBeforeResetMs > 0) {
+                sock.pause();
+                setTimeout(resetNow, stallBeforeResetMs);
+              } else {
+                resetNow();
+              }
+            }
+          });
+          sock.on("error", () => resolve());
+          sock.on("close", () => resolve());
+        });
+
+        await new Promise((r) => setTimeout(r, 10));
+        const putRes = await fetch(
+          `${h.base}/devices/${h.id}/streams/${sid}`,
+          {
+            method: "PUT",
+            headers: {
+              "x-api-key": h.key,
+              "Content-Type": "application/octet-stream",
+              "Content-Length": String(totalBytes),
+              Connection: "close",
+            },
+            body: payload,
+          },
+        ).catch(() => ({ status: 502 }));
+        await readerResetDone;
+        return putRes.status;
+      };
+
+      // 4 waves of 6 concurrent 20 MB cuts (24 trials) + 2 waves of 4 stall-then-reset trials (8 trials) = 32 trials per host
+      const statuses: number[] = [];
+      for (let wave = 0; wave < 4; wave++) {
+        const batch = await Promise.all(
+          Array.from({ length: 6 }, (_, k) =>
+            runOneCutTrial(wave * 6 + k, 0),
+          ),
+        );
+        statuses.push(...batch);
+      }
+      for (let wave = 0; wave < 2; wave++) {
+        const batch = await Promise.all(
+          Array.from({ length: 4 }, (_, k) =>
+            runOneCutTrial(100 + wave * 4 + k, 80),
+          ),
+        );
+        statuses.push(...batch);
+      }
+      expect(statuses.filter((s) => s === 200)).toEqual([]);
+      expect(statuses.every((s) => s === 502)).toBe(true);
+    },
+    45_000,
+  );
+}
+
 
 

@@ -10,6 +10,7 @@ import { PGlite } from "@electric-sql/pglite";
 import { pgcrypto } from "@electric-sql/pglite/contrib/pgcrypto";
 import { drizzle } from "drizzle-orm/pglite";
 import { createStores, createStateStore } from "@brokeboiflex/simp/adapters/drizzle";
+import { MAX_MMS_BYTES } from "@brokeboiflex/simp";
 import { createGateway } from "@anytech/simp-server";
 import * as QRCode from "qrcode";
 import { commands, createClient, runCli, type Env } from "../src";
@@ -3225,4 +3226,571 @@ test("files pull enforces mandatory size & sha256 result fields, handles 0-byte 
   expect(workerError).toBeUndefined();
   expect(warmTruncCode).toBe(1);
   expect(await lstat(warmTruncOut).then(() => true, () => false)).toBe(false);
+});
+
+test("CLI Round 2 hardening: readAttachment stat guards, [bracket] filenames, DEFAULT_SIM_NUMBER 1..8, upfront get_media --out checks, schema alignments, stream timeouts, independent budgetMs timers, and screen_record abnormal WS close", async () => {
+  const f = await setup();
+  const phone = await f.enrollPhone(["sms", "screen", "data"]);
+  const dir = await mkdtemp(join(tmpdir(), "simp-cli-r2-"));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+
+  // 1. DEFAULT_SIM_NUMBER > 8 rejected with exit code 2 before any request.
+  const beforeReqs = f.requests.length;
+  const badSim9 = await f.cli(["health"], { env: { DEFAULT_SIM_NUMBER: "9" } });
+  expect(badSim9.code).toBe(2);
+  expect(badSim9.stderr).toContain("DEFAULT_SIM_NUMBER must be a positive integer");
+  expect(f.requests.length).toBe(beforeReqs);
+
+  // 2. readAttachment stat() rejects directory, 0-byte empty file, and > MAX_MMS_BYTES file before sending HTTP request.
+  const emptyPng = join(dir, "empty.png");
+  await writeFile(emptyPng, new Uint8Array(0));
+  const emptyRes = await f.cli(["sms", "send", phone.id, "--recipients", "+48123456789", "--attach", emptyPng]);
+  expect(emptyRes.code).toBe(1);
+  expect(emptyRes.stderr).toContain("file is empty");
+
+  const hugePng = join(dir, "huge.png");
+  await writeFile(hugePng, new Uint8Array(MAX_MMS_BYTES + 1));
+  const hugeRes = await f.cli(["sms", "send", phone.id, "--recipients", "+48123456789", "--attach", hugePng]);
+  expect(hugeRes.code).toBe(1);
+  expect(hugeRes.stderr).toContain("MMS limit");
+
+  const dirWithExt = join(dir, "folder.png");
+  await (await import("node:fs/promises")).mkdir(dirWithExt);
+  const dirRes = await f.cli(["sms", "send", phone.id, "--recipients", "+48123456789", "--attach", dirWithExt]);
+  expect(dirRes.code).toBe(1);
+  expect(dirRes.stderr).toContain("not a regular file");
+  expect(f.requests.length).toBe(beforeReqs);
+
+  // 3. String-array flag starting with `[` (e.g. `--attach "[2026]-img.png"`) falls back to literal path,
+  //    AND `--metadata` is accepted on `sms send` and `sms send-bulk`!
+  const bracketFile = join(dir, "sub");
+  await (await import("node:fs/promises")).mkdir(bracketFile);
+  // Test relative/literal bracket filename via cwd-independent path AND direct literal `[2026]-missing.png` parse (not UsageError 2!).
+  const literalBracketMissing = await f.cli([
+    "sms", "send", phone.id,
+    "--recipients", "+48123456789",
+    "--attach", "[2026]-nonexistent-img.png",
+  ]);
+  // Exit code 1 (readAttachment ENOENT) instead of exit code 2 ("--attach expects JSON") proves parseArgs parsed literal string!
+  expect(literalBracketMissing.code).toBe(1);
+  expect(literalBracketMissing.stderr).toContain("[2026]-nonexistent-img.png");
+
+  const validPng = join(dir, "ok.png");
+  await writeFile(validPng, new Uint8Array([1, 2, 3, 4]));
+  const sentWithMeta = await f.cli([
+    "sms", "send", phone.id,
+    "--recipients", "+48123456789",
+    "--message", "with meta",
+    "--attach", validPng,
+    "--metadata", JSON.stringify({ ticketId: "T-42" }),
+  ]);
+  expect(sentWithMeta.code).toBe(0);
+  const sentMsg = (await f.cli(["sms", "get", phone.id, sentWithMeta.json().smsIds[0]])).json();
+  expect(sentMsg.metadata).toEqual({ ticketId: "T-42" });
+  const mediaId = sentMsg.attachments[0].id;
+
+  const bulkWithMeta = await f.cli([
+    "sms", "send-bulk", phone.id,
+    "--messages", JSON.stringify([
+      { message: "bulk hi", recipients: ["+48123456789"], metadata: { job: "J-1" } },
+    ]),
+  ]);
+  expect(bulkWithMeta.code).toBe(0);
+
+  // 4. `sms media --out` checks missing parent directory and existing target BEFORE fetching media over HTTP!
+  const reqCountBeforeMedia = f.requests.length;
+  const missingParentMedia = await f.cli([
+    "sms", "media", phone.id, mediaId,
+    "--out", join(dir, "no-such-dir", "out.png"),
+  ]);
+  expect(missingParentMedia.code).toBe(1);
+  expect(missingParentMedia.stderr).toContain("parent directory does not exist");
+
+  const existingMediaTarget = join(dir, "already.png");
+  await writeFile(existingMediaTarget, "keep");
+  const existingMediaRes = await f.cli([
+    "sms", "media", phone.id, mediaId,
+    "--out", existingMediaTarget,
+  ]);
+  expect(existingMediaRes.code).toBe(1);
+  expect(existingMediaRes.stderr).toContain("file already exists");
+  expect(f.requests.length).toBe(reqCountBeforeMedia);
+
+  // 5. `devices update --fcm-token null` clears fcmToken, and `webhooks create`/`update` accept short 1..15 char signingSecret.
+  const clearedTok = await f.cli(["devices", "update", phone.id, "--fcm-token", "null"]);
+  expect(clearedTok.code).toBe(0);
+  expect(clearedTok.json().fcmToken).toBeNull();
+  await f.cli(["devices", "update", phone.id, "--fcm-token", "restored-tok"]);
+
+  const shortHook = await f.cli([
+    "webhooks", "create",
+    "--delivery-url", "https://example.com/short",
+    "--signing-secret", "short-sec",
+    "--events", "message.sent",
+  ]);
+  expect(shortHook.code).toBe(0);
+  const shortUpdate = await f.cli([
+    "webhooks", "update", shortHook.json().id,
+    "--signing-secret", "s2",
+  ]);
+  expect(shortUpdate.code).toBe(0);
+
+  // 6. `createClient` getStream & putStream enforce connect/header timeoutMs when `signal` is omitted.
+  const hangingClient = createClient({
+    url: "http://127.0.0.1:3000",
+    secret,
+    timeoutMs: 80,
+    fetch: (req) =>
+      new Promise<Response>((_resolve, reject) => {
+        req.signal.addEventListener("abort", () => {
+          reject(req.signal.reason ?? new Error("aborted"));
+        });
+      }),
+  });
+  await expect(hangingClient.getStream("devices/d/streams/strm_0123456789abcdef")).rejects.toThrow(
+    "no answer within",
+  );
+  await expect(
+    hangingClient.putStream(
+      "devices/d/streams/strm_0123456789abcdef",
+      new Uint8Array([1, 2, 3]),
+    ),
+  ).rejects.toThrow("no answer within");
+
+  // 7. Independent deadline timer in `files push` and `files pull` aborts promptly at waitMs even when GET /commands/:id hangs!
+  const makeHangingPollClient = () =>
+    createClient({
+      url: "http://127.0.0.1:3000",
+      secret,
+      fetch: (req) => {
+        const u = new URL(req.url);
+        if (req.method === "POST" && u.pathname.endsWith("/commands")) {
+          return Response.json(
+            {
+              data: {
+                id: crypto.randomUUID(),
+                type: "data.files.pull",
+                status: "pending",
+              },
+            },
+            { status: 202 },
+          );
+        }
+        // Hang both GET /commands/:id and /streams/:sid until req.signal aborts!
+        return new Promise<Response>((_resolve, reject) => {
+          req.signal.addEventListener("abort", () => {
+            reject(req.signal.reason ?? new Error("aborted"));
+          });
+        });
+      },
+    });
+
+  const pullCmd = commands.find((c) => c.tool === "files_pull")!;
+  const pushCmd = commands.find((c) => c.tool === "files_push")!;
+  const timedPullOut = join(dir, "timed-pull.bin");
+  const tPull = Date.now();
+  await expect(
+    pullCmd.run(
+      { client: makeHangingPollClient() },
+      { deviceId: phone.id, path: "/sdcard/a.bin", out: timedPullOut, waitMs: 120 },
+    ),
+  ).rejects.toThrow("timed out after 120 ms");
+  expect(Date.now() - tPull).toBeLessThan(1000);
+
+  const tPush = Date.now();
+  await expect(
+    pushCmd.run(
+      { client: makeHangingPollClient() },
+      { deviceId: phone.id, in: validPng, path: "/sdcard/b.bin", waitMs: 120 },
+    ),
+  ).rejects.toThrow("timed out after 120 ms");
+  expect(Date.now() - tPush).toBeLessThan(1000);
+
+  // 8. `screen record` fails (exit 1) and unlinks `--out` if session fails ("Screen session failed") after 1 keyframe!
+  const sampleStream = new Uint8Array(
+    await readFile(
+      new URL("../../sdk/js/tests/fixtures/scrcpy-v3.3.3-sample.bin", import.meta.url),
+    ),
+  );
+  let watchFail = true;
+  const failWorker = (async () => {
+    const seen = new Set<string>();
+    while (watchFail) {
+      const res = await fetch(new URL(`devices/${phone.id}/commands`, f.server.url), {
+        headers: { "x-api-key": phone.apiKey },
+      });
+      const body = (await res.json()) as { data: Array<{ payload: string }> };
+      for (const item of body.data) {
+        const cmd = JSON.parse(Buffer.from(item.payload, "base64url").toString("utf8"));
+        if (seen.has(cmd.id)) continue;
+        seen.add(cmd.id);
+        if (cmd.type === "screen.start") {
+          await fetch(new URL(`devices/${phone.id}/results`, f.server.url), {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "x-api-key": phone.apiKey },
+            body: JSON.stringify({
+              commandId: cmd.id,
+              status: "succeeded",
+              result: { sessionId: cmd.params.sessionId },
+            }),
+          });
+          const wsUrl = new URL(
+            `devices/${phone.id}/screen/${cmd.params.sessionId}`,
+            f.server.url,
+          )
+            .toString()
+            .replace(/^http/, "ws");
+          const devWs = new WebSocket(wsUrl, {
+            headers: { "x-api-key": phone.apiKey },
+          } as any);
+          await new Promise<void>((resolveOpen, rejectOpen) => {
+            devWs.onopen = () => resolveOpen();
+            devWs.onerror = () => rejectOpen(new Error("devWs failed"));
+          });
+          const oneFrame = sampleStream.subarray(0, 11955);
+          const framed = new Uint8Array(1 + oneFrame.byteLength);
+          framed[0] = 0x01;
+          framed.set(oneFrame, 1);
+          devWs.send(framed);
+          await new Promise((r) => setTimeout(r, 35));
+          // Emit screen.session state="failed" -> gateway closes WS with 1000 "Screen session failed"!
+          await fetch(new URL(`devices/${phone.id}/events`, f.server.url), {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "x-api-key": phone.apiKey },
+            body: JSON.stringify({
+              id: crypto.randomUUID(),
+              type: "screen.session",
+              data: { sessionId: cmd.params.sessionId, state: "failed", reason: "Codec crashed" },
+            }),
+          });
+          return;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+  })();
+  cleanup.push(async () => {
+    watchFail = false;
+    await failWorker.catch(() => {});
+  });
+
+  const failedRecOut = join(dir, "failed-session.h264");
+  const failedRecRes = await f.cli([
+    "screen", "record", phone.id,
+    "--out", failedRecOut,
+    "--duration-ms", "5000",
+  ]);
+  watchFail = false;
+  await failWorker;
+  expect(failedRecRes.code).toBe(1);
+  expect(await lstat(failedRecOut).then(() => true, () => false)).toBe(false);
+});
+
+test("files pull, files push, and apps install with waitMs: 280_000 forward ttlMs: 295_000 and survive past 120s without expiring", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "simp-cli-ttl-"));
+  cleanup.push(() => rm(dir, { recursive: true, force: true }));
+
+  const pg = new PGlite({ extensions: { pgcrypto } });
+  await pg.exec(
+    await Bun.file(new URL("../../sdk/js/schema.sql", import.meta.url)).text(),
+  );
+  const db = drizzle(pg);
+  const stores = createStores(db);
+  let clockNow = 1_000_000;
+  const gateway = createGateway({
+    stores,
+    state: createStateStore(db),
+    serverSecret: secret,
+    fcm: { projectId: "test", clientEmail: "test", privateKey: "test" },
+  });
+  (gateway.control as unknown as { now: () => number }).now = () => clockNow;
+  gateway.control.onQueued = async () => {};
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: gateway.fetch,
+    websocket: gateway.websocket,
+  });
+  cleanup.push(async () => {
+    gateway.stop();
+    void server.stop(true);
+    await pg.close();
+  });
+
+  const postedCommands: Array<Record<string, any>> = [];
+  const cli = async (args: string[]) => {
+    const out: string[] = [];
+    const err: string[] = [];
+    const code = await runCli(args, {
+      env: { SIMP_URL: server.url.href, SERVER_SECRET: secret },
+      io: {
+        out: (t) => out.push(t),
+        err: (t) => err.push(t),
+        errIsTTY: false,
+        readStdin: async () => "",
+      },
+      fetch: async (request) => {
+        const u = new URL(request.url);
+        if (request.method === "POST" && u.pathname.endsWith("/commands")) {
+          postedCommands.push(
+            (await request.clone().json()) as Record<string, any>,
+          );
+        }
+        return fetch(request);
+      },
+    });
+    const stdout = out.join("\n");
+    return {
+      code,
+      stdout,
+      stderr: err.join("\n"),
+      json: () => JSON.parse(stdout),
+    };
+  };
+
+  const enrollToken = (await cli(["enroll", "--scopes", "data"])).json().token as string;
+  const regRes = await fetch(new URL("devices", server.url), {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "x-enrollment-token": enrollToken,
+    },
+    body: JSON.stringify({ fcmToken: "fake-ttl-tok" }),
+  });
+  const phone = ((await regRes.json()) as any).data as {
+    id: string;
+    apiKey: string;
+  };
+
+  const pushPayload = new Uint8Array([10, 20, 30, 40, 50]);
+  const localPushFile = join(dir, "upload.bin");
+  await writeFile(localPushFile, pushPayload);
+
+  const apkPayload = new Uint8Array([0x50, 0x4b, 0x03, 0x04, 1, 2, 3, 4]);
+  const localApkFile = join(dir, "app.apk");
+  await writeFile(localApkFile, apkPayload);
+
+  const pullPayload = new Uint8Array([99, 98, 97, 96, 95, 94]);
+  const pullSha = createHash("sha256").update(pullPayload).digest("hex");
+  const localPullOut = join(dir, "pulled.bin");
+
+  // Background simulated phone worker: advances gateway clock by +200_000 ms (> 120_000 ms default TTL!)
+  // BEFORE fetching pending commands, streaming bytes, and posting command results!
+  let workerRunning = true;
+  const handled = new Set<string>();
+  const phoneWorker = (async () => {
+    while (workerRunning) {
+      const pendingRes = await fetch(
+        new URL(`devices/${phone.id}/commands`, server.url),
+        { headers: { "x-api-key": phone.apiKey } },
+      );
+      const pendingBody = (await pendingRes.json()) as {
+        data: Array<{ payload: string }>;
+      };
+      for (const entry of pendingBody.data) {
+        const cmd = JSON.parse(
+          Buffer.from(entry.payload, "base64url").toString("utf8"),
+        ) as Record<string, any>;
+        if (handled.has(cmd.id)) continue;
+        handled.add(cmd.id);
+
+        // Advance logical clock by 200 seconds (> 120s default TTL, < 295s requested TTL)!
+        clockNow = cmd.createdAt + 200_000;
+
+        // Re-poll GET /devices/:id/commands at t + 200s to prove the command did NOT expire at 120s!
+        const checkAfter200s = (await (
+          await fetch(new URL(`devices/${phone.id}/commands`, server.url), {
+            headers: { "x-api-key": phone.apiKey },
+          })
+        ).json()) as { data: Array<{ payload: string }> };
+        const stillPending = checkAfter200s.data.some((d) => {
+          const decoded = JSON.parse(
+            Buffer.from(d.payload, "base64url").toString("utf8"),
+          );
+          return decoded.id === cmd.id;
+        });
+        if (!stillPending) {
+          throw new Error(`Command ${cmd.id} (${cmd.type}) expired prematurely at +200s!`);
+        }
+
+        if (cmd.type === "data.files.pull") {
+          const putRes = await fetch(
+            new URL(
+              `devices/${phone.id}/streams/${cmd.params.streamId}`,
+              server.url,
+            ),
+            {
+              method: "PUT",
+              headers: {
+                "x-api-key": phone.apiKey,
+                "Content-Type": "application/octet-stream",
+                "Content-Length": String(pullPayload.byteLength),
+              },
+              body: pullPayload,
+            },
+          );
+          expect(putRes.status).toBe(200);
+          const doneRes = await fetch(
+            new URL(`devices/${phone.id}/results`, server.url),
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "x-api-key": phone.apiKey,
+              },
+              body: JSON.stringify({
+                commandId: cmd.id,
+                status: "succeeded",
+                result: {
+                  path: cmd.params.path,
+                  size: pullPayload.byteLength,
+                  sha256: pullSha,
+                },
+              }),
+            },
+          );
+          expect(doneRes.status).toBe(200);
+        } else if (
+          cmd.type === "data.files.push" ||
+          cmd.type === "data.apps.install"
+        ) {
+          const getRes = await fetch(
+            new URL(
+              `devices/${phone.id}/streams/${cmd.params.streamId}`,
+              server.url,
+            ),
+            {
+              method: "GET",
+              headers: { "x-api-key": phone.apiKey },
+            },
+          );
+          expect(getRes.status).toBe(200);
+          const received = new Uint8Array(await getRes.arrayBuffer());
+          const doneRes = await fetch(
+            new URL(`devices/${phone.id}/results`, server.url),
+            {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "x-api-key": phone.apiKey,
+              },
+              body: JSON.stringify({
+                commandId: cmd.id,
+                status: "succeeded",
+                result:
+                  cmd.type === "data.files.push"
+                    ? {
+                        path: cmd.params.path,
+                        bytes: received.byteLength,
+                        sha256: createHash("sha256")
+                          .update(received)
+                          .digest("hex"),
+                      }
+                    : { packageName: "com.example.demo" },
+              }),
+            },
+          );
+          expect(doneRes.status).toBe(200);
+        } else if (cmd.type === "data.apps.list") {
+          await fetch(new URL(`devices/${phone.id}/results`, server.url), {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "x-api-key": phone.apiKey,
+            },
+            body: JSON.stringify({
+              commandId: cmd.id,
+              status: "succeeded",
+              result: { apps: [], total: 0 },
+            }),
+          });
+        }
+      }
+      await new Promise((r) => setTimeout(r, 15));
+    }
+  })();
+  cleanup.push(async () => {
+    workerRunning = false;
+    await phoneWorker.catch(() => {});
+  });
+
+  // 1. files pull with --wait-ms 280000 -> sends ttlMs: 295000 and succeeds at t + 200s!
+  const pullRes = await cli([
+    "files",
+    "pull",
+    phone.id,
+    "--path",
+    "/sdcard/big.bin",
+    "--out",
+    localPullOut,
+    "--wait-ms",
+    "280000",
+  ]);
+  expect(pullRes.code).toBe(0);
+  expect(pullRes.json()).toMatchObject({
+    type: "data.files.pull",
+    status: "succeeded",
+    bytes: pullPayload.byteLength,
+    sha256: pullSha,
+  });
+
+  // 2. files push with --wait-ms 280000 -> sends ttlMs: 295000 and succeeds at t + 200s!
+  const pushRes = await cli([
+    "files",
+    "push",
+    phone.id,
+    "--in",
+    localPushFile,
+    "--path",
+    "/sdcard/upload.bin",
+    "--wait-ms",
+    "280000",
+  ]);
+  expect(pushRes.code).toBe(0);
+  expect(pushRes.json()).toMatchObject({
+    type: "data.files.push",
+    status: "succeeded",
+    bytes: pushPayload.byteLength,
+  });
+
+  // 3. apps install with --wait-ms 280000 -> sends ttlMs: 295000 and succeeds at t + 200s!
+  const installRes = await cli([
+    "apps",
+    "install",
+    phone.id,
+    "--apk",
+    localApkFile,
+    "--wait-ms",
+    "280000",
+  ]);
+  expect(installRes.code).toBe(0);
+  expect(installRes.json()).toMatchObject({
+    type: "data.apps.install",
+    status: "succeeded",
+    bytes: apkPayload.byteLength,
+  });
+
+  // 4. dataCommand (apps list) with --wait-ms 300000 clamps ttlMs to 300000 (max gateway TTL), and default waitMs omits ttlMs.
+  const listMaxWait = await cli([
+    "apps",
+    "list",
+    phone.id,
+    "--wait-ms",
+    "300000",
+  ]);
+  expect(listMaxWait.code).toBe(0);
+
+  workerRunning = false;
+  await phoneWorker;
+
+  const listDefault = await cli(["apps", "list", phone.id]);
+  expect(listDefault.code).toBe(0);
+
+  expect(postedCommands.map((c) => [c.type, c.ttlMs])).toEqual([
+    ["data.files.pull", 295_000],
+    ["data.files.push", 295_000],
+    ["data.apps.install", 295_000],
+    ["data.apps.list", 300_000],
+    ["data.apps.list", undefined],
+  ]);
 });

@@ -8,7 +8,11 @@
 import { createHash, randomBytes } from "node:crypto";
 import { lstat, open, readFile, stat, unlink, writeFile } from "node:fs/promises";
 import { basename, dirname, extname, resolve } from "node:path";
-import { DATA_APP_PACKAGE_RE, MAX_STREAM_BYTES } from "@brokeboiflex/simp";
+import {
+  DATA_APP_PACKAGE_RE,
+  MAX_MMS_BYTES,
+  MAX_STREAM_BYTES,
+} from "@brokeboiflex/simp";
 import { createScreenClient } from "@brokeboiflex/simp/screen";
 import { z } from "zod/v4";
 import { SimpError, type Client } from "./client";
@@ -108,6 +112,10 @@ const attachment = z.strictObject({
   name: z.string().nullable().optional().describe("File name shown to the recipient."),
   data: z.string().describe("Standard padded base64 of the bytes."),
 });
+const smsMetadata = z
+  .record(z.string(), z.unknown())
+  .optional()
+  .describe("Arbitrary JSON metadata object stored on each message.");
 /** Content types for `sms send --attach`, by lowercase file extension. */
 const attachmentTypes: Record<string, string> = {
   jpg: "image/jpeg",
@@ -128,16 +136,38 @@ const attachmentTypes: Record<string, string> = {
   txt: "text/plain",
   pdf: "application/pdf",
 };
-/** Reads a local file into an inline attachment; the gateway checks the limits. */
+/** Reads a local file into an inline attachment; checks stat() size & type before reading bytes into memory. */
 async function readAttachment(path: string) {
   const contentType = attachmentTypes[extname(path).slice(1).toLowerCase()];
   if (!contentType)
     throw new Error(
       `cannot attach ${path}: unknown file type; pass it in attachments with its contentType`,
     );
+  const st = await stat(path).catch((error: Error) => {
+    throw new Error(`cannot attach ${path}: ${error.message}`);
+  });
+  if (!st.isFile()) {
+    throw new Error(`cannot attach ${path}: not a regular file`);
+  }
+  if (st.size <= 0) {
+    throw new Error(`cannot attach ${path}: file is empty`);
+  }
+  if (st.size > MAX_MMS_BYTES) {
+    throw new Error(
+      `cannot attach ${path}: file size ${st.size} exceeds ${MAX_MMS_BYTES} byte MMS limit`,
+    );
+  }
   const bytes = await readFile(path).catch((error: Error) => {
     throw new Error(`cannot attach ${path}: ${error.message}`);
   });
+  if (bytes.byteLength <= 0) {
+    throw new Error(`cannot attach ${path}: file is empty`);
+  }
+  if (bytes.byteLength > MAX_MMS_BYTES) {
+    throw new Error(
+      `cannot attach ${path}: file size ${bytes.byteLength} exceeds ${MAX_MMS_BYTES} byte MMS limit`,
+    );
+  }
   return { contentType, name: basename(path), data: bytes.toString("base64") };
 }
 // spec/webhooks.md, Events.
@@ -240,6 +270,17 @@ const uiWaitMs = z
   );
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
+function ttlForWaitMs(
+  waitMs?: number,
+  defaultBudgetMs?: number,
+): { ttlMs?: number } {
+  const budget = waitMs ?? defaultBudgetMs;
+  if (budget === undefined || budget <= 105_000) return {};
+  return {
+    ttlMs: Math.min(300_000, Math.max(120_000, Math.ceil(budget) + 15_000)),
+  };
+}
+
 async function pollCommand(
   client: Client,
   deviceId: string,
@@ -309,7 +350,12 @@ const ui = (
         "POST",
         route("devices", deviceId, "commands"),
         {
-          body: { type: `ui.${name}`, params: rest, idempotencyKey },
+          body: {
+            type: `ui.${name}`,
+            params: rest,
+            idempotencyKey,
+            ...ttlForWaitMs(waitMs),
+          },
         },
       )) as Record<string, any>;
       if (waitMs === undefined) {
@@ -413,6 +459,7 @@ const dataCommand = (
             type: `data.${group}.${action}`,
             params: rest,
             idempotencyKey: givenKey ?? crypto.randomUUID(),
+            ...ttlForWaitMs(waitMs),
           },
         },
       )) as Record<string, any>;
@@ -509,6 +556,7 @@ async function streamFileToDevice(options: {
   let pollWake: (() => void) | undefined;
   let commandRecord: Record<string, any> | undefined;
   let commandWatcher: Promise<Record<string, any>> | undefined;
+  let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
 
   try {
     const queued = (await client.request(
@@ -519,6 +567,7 @@ async function streamFileToDevice(options: {
           type: commandType,
           params: buildParams(streamId),
           idempotencyKey: key,
+          ...ttlForWaitMs(waitMs, 60_000),
         },
       },
     )) as Record<string, any>;
@@ -541,6 +590,18 @@ async function streamFileToDevice(options: {
     if (queued.status !== "pending") {
       throw formatCommandFailure(commandType, queued);
     }
+
+    deadlineTimer = setTimeout(() => {
+      deadlineTimer = undefined;
+      if (!ac.signal.aborted) {
+        ac.abort(
+          new Error(
+            `${commandType} command ${queued.id} timed out after ${budgetMs} ms`,
+          ),
+        );
+      }
+      pollWake?.();
+    }, budgetMs);
 
     commandWatcher = (async () => {
       if (commandRecord!.status !== "pending") return commandRecord!;
@@ -579,6 +640,7 @@ async function streamFileToDevice(options: {
           const latest = (await client.request(
             "GET",
             route("devices", deviceId, "commands", queued.id),
+            { signal: ac.signal },
           )) as Record<string, any>;
           commandRecord = latest;
           if (latest.status === "pending") continue;
@@ -689,20 +751,23 @@ async function streamFileToDevice(options: {
       ) {
         throw formatCommandFailure(commandType, commandRecord);
       }
-      try {
-        const latest = (await client.request(
-          "GET",
-          route("devices", deviceId, "commands", queued.id),
-        )) as Record<string, any>;
-        if (latest.status !== "pending" && latest.status !== "succeeded") {
-          throw formatCommandFailure(commandType, latest);
-        }
-      } catch (checkErr) {
-        if (
-          checkErr instanceof Error &&
-          checkErr.message.startsWith(`${commandType} command `)
-        ) {
-          throw checkErr;
+      if (!ac.signal.aborted) {
+        try {
+          const latest = (await client.request(
+            "GET",
+            route("devices", deviceId, "commands", queued.id),
+            { signal: ac.signal },
+          )) as Record<string, any>;
+          if (latest.status !== "pending" && latest.status !== "succeeded") {
+            throw formatCommandFailure(commandType, latest);
+          }
+        } catch (checkErr) {
+          if (
+            checkErr instanceof Error &&
+            checkErr.message.startsWith(`${commandType} command `)
+          ) {
+            throw checkErr;
+          }
         }
       }
       throw putErr;
@@ -715,6 +780,7 @@ async function streamFileToDevice(options: {
       const latest = (await client.request(
         "GET",
         route("devices", deviceId, "commands", queued.id),
+        { signal: ac.signal },
       )) as Record<string, any>;
       if (latest.status === "pending") {
         throw new Error(
@@ -751,6 +817,10 @@ async function streamFileToDevice(options: {
         : {}),
     };
   } finally {
+    if (deadlineTimer !== undefined) {
+      clearTimeout(deadlineTimer);
+      deadlineTimer = undefined;
+    }
     stopPolling = true;
     pollWake?.();
     if (!ac.signal.aborted) ac.abort();
@@ -1001,7 +1071,7 @@ export const commands: Command[] = [
     input: z.object({
       deviceId,
       enabled: z.boolean().optional(),
-      fcmToken: z.string().optional(),
+      fcmToken: z.string().nullable().optional(),
       ...deviceInfo(true),
     }),
     run: ({ client }, { deviceId, ...body }) =>
@@ -1095,6 +1165,7 @@ export const commands: Command[] = [
         .describe(
           `Local file to attach, read by the machine running simp or simp-mcp. Its extension sets the type: ${Object.keys(attachmentTypes).join(", ")}. Added after attachments.`,
         ),
+      metadata: smsMetadata,
     }),
     async run({ client, defaultSimNumber }, { deviceId, attach, ...body }) {
       const files = await Promise.all((attach ?? []).map(readAttachment));
@@ -1119,17 +1190,19 @@ export const commands: Command[] = [
       deviceId,
       messageTemplate: z
         .string()
+        .optional()
         .describe("Display-only template string for the batch."),
       messages: z
         .array(
-          z.object({
+          z.strictObject({
             message: z.string().min(1),
             recipients,
             simNumber,
+            metadata: smsMetadata,
           }),
         )
         .min(1)
-        .describe("JSON array of {message, recipients, simNumber?}."),
+        .describe("JSON array of {message, recipients, simNumber?, metadata?}."),
     }),
     run: ({ client }, { deviceId, ...body }) =>
       client.request("POST", route("devices", deviceId, "send-bulk-sms"), {
@@ -1263,19 +1336,38 @@ export const commands: Command[] = [
         ),
     }),
     async run({ client }, { deviceId, mediaId, out }) {
+      const targetPath = out === undefined ? undefined : resolve(out);
+      if (targetPath !== undefined) {
+        const parent = dirname(targetPath);
+        const parentIsDir = await stat(parent).then(
+          (s) => s.isDirectory(),
+          () => false,
+        );
+        if (!parentIsDir) {
+          throw new Error(
+            `cannot write ${targetPath}: parent directory does not exist`,
+          );
+        }
+        const exists = await lstat(targetPath).then(
+          () => true,
+          () => false,
+        );
+        if (exists) {
+          throw new Error(`cannot write ${targetPath}: file already exists`);
+        }
+      }
       const media = (await client.request(
         "GET",
         route("devices", deviceId, "media", mediaId),
       )) as Record<string, unknown>;
-      if (out === undefined) return media;
+      if (targetPath === undefined) return media;
       const { data, ...metadata } = media;
-      const path = resolve(out);
-      await writeFile(path, Buffer.from(String(data), "base64"), {
+      await writeFile(targetPath, Buffer.from(String(data), "base64"), {
         flag: "wx",
       }).catch((error: Error) => {
-        throw new Error(`cannot write ${path}: ${error.message}`);
+        throw new Error(`cannot write ${targetPath}: ${error.message}`);
       });
-      return { ...metadata, path };
+      return { ...metadata, path: targetPath };
     },
   }),
 
@@ -1743,7 +1835,15 @@ export const commands: Command[] = [
         "POST",
         route("devices", deviceId, "commands"),
         {
-          body: { type: "ui.screenshot", params, idempotencyKey },
+          body: {
+            type: "ui.screenshot",
+            params,
+            idempotencyKey,
+            ...ttlForWaitMs(
+              waitMs,
+              targetPath !== undefined ? 15_000 : undefined,
+            ),
+          },
         },
       )) as Record<string, any>;
       if (targetPath === undefined && waitMs === undefined) {
@@ -1867,6 +1967,7 @@ export const commands: Command[] = [
             type: "screen.start",
             params: { sessionId, ...rest },
             idempotencyKey: key,
+            ...ttlForWaitMs(waitMs),
           },
         },
       )) as Record<string, any>;
@@ -1905,6 +2006,7 @@ export const commands: Command[] = [
             type: "screen.stop",
             params: { sessionId },
             idempotencyKey: key,
+            ...ttlForWaitMs(waitMs),
           },
         },
       )) as Record<string, any>;
@@ -1995,13 +2097,19 @@ export const commands: Command[] = [
       const sessionId = crypto.randomUUID();
       let ws: WebSocket | undefined;
       let screenClient: ReturnType<typeof createScreenClient> | undefined;
+      let closeInfo: { code?: number; reason?: string } | undefined;
       let fh: Awaited<ReturnType<typeof open>> | undefined;
       let stopNeeded = false;
       let completed = false;
 
       try {
         ws = client.openSocket(route("devices", deviceId, "screen", sessionId));
-        screenClient = createScreenClient(ws, { control: false });
+        screenClient = createScreenClient(ws, {
+          control: false,
+          onClose: (info) => {
+            closeInfo = info;
+          },
+        });
         if ((ws as { readyState?: number }).readyState !== 1) {
           await new Promise<void>((resolveOpen, rejectOpen) => {
             const timer = setTimeout(() => {
@@ -2050,6 +2158,7 @@ export const commands: Command[] = [
                 ...(wake !== undefined ? { wake } : {}),
               },
               idempotencyKey: `screen.record.start:${sessionId}`,
+              ...ttlForWaitMs(durationMs + 15_000),
             },
           },
         )) as Record<string, any>;
@@ -2200,6 +2309,21 @@ export const commands: Command[] = [
         } finally {
           clearTimeout(recordTimer);
           await reader.cancel().catch(() => {});
+        }
+
+        if (
+          !timedOut &&
+          closeInfo !== undefined &&
+          ((closeInfo.code !== undefined && closeInfo.code !== 1000) ||
+            closeInfo.reason === "Screen session failed")
+        ) {
+          throw new Error(
+            closeInfo.reason === "Screen session failed"
+              ? `screen session ${sessionId} failed on device`
+              : `screen WebSocket closed abnormally (code ${closeInfo.code}${
+                  closeInfo.reason ? `: ${closeInfo.reason}` : ""
+                })`,
+          );
         }
 
         if (frames === 0 || bytesWritten === 0) {
@@ -2440,6 +2564,7 @@ export const commands: Command[] = [
       let completed = false;
       let commandRecord: Record<string, any> | undefined;
       let commandWatcher: Promise<Record<string, any>> | undefined;
+      let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
 
       try {
         const queued = (await client.request(
@@ -2450,6 +2575,7 @@ export const commands: Command[] = [
               type: "data.files.pull",
               params: { path: remotePath, streamId },
               idempotencyKey: key,
+              ...ttlForWaitMs(waitMs, 60_000),
             },
           },
         )) as Record<string, any>;
@@ -2463,6 +2589,18 @@ export const commands: Command[] = [
         if (queued.status !== "pending") {
           throw formatCommandFailure("data.files.pull", queued);
         }
+
+        deadlineTimer = setTimeout(() => {
+          deadlineTimer = undefined;
+          if (!ac.signal.aborted) {
+            ac.abort(
+              new Error(
+                `data.files.pull command ${queued.id} timed out after ${budgetMs} ms`,
+              ),
+            );
+          }
+          pollWake?.();
+        }, budgetMs);
 
         commandWatcher = (async () => {
           if (commandRecord!.status !== "pending") return commandRecord!;
@@ -2501,6 +2639,7 @@ export const commands: Command[] = [
               const latest = (await client.request(
                 "GET",
                 route("devices", deviceId, "commands", queued.id),
+                { signal: ac.signal },
               )) as Record<string, any>;
               commandRecord = latest;
               if (latest.status === "pending") continue;
@@ -2580,6 +2719,7 @@ export const commands: Command[] = [
           finalRecord = (await client.request(
             "GET",
             route("devices", deviceId, "commands", queued.id),
+            { signal: ac.signal },
           )) as Record<string, any>;
         }
         if (finalRecord.status === "pending") {
@@ -2640,6 +2780,10 @@ export const commands: Command[] = [
             : {}),
         };
       } finally {
+        if (deadlineTimer !== undefined) {
+          clearTimeout(deadlineTimer);
+          deadlineTimer = undefined;
+        }
         stopPolling = true;
         pollWake?.();
         if (!ac.signal.aborted) ac.abort();
@@ -2844,7 +2988,7 @@ export const commands: Command[] = [
       deliveryUrl: z.url(),
       signingSecret: z
         .string()
-        .min(16)
+        .min(1)
         .describe("HMAC secret. Treat like a password."),
       events: z.array(webhookEvents).min(1),
       isActive: z.boolean().optional(),
@@ -2876,7 +3020,7 @@ export const commands: Command[] = [
     input: z.object({
       webhookId: z.guid(),
       deliveryUrl: z.url().optional(),
-      signingSecret: z.string().min(16).optional(),
+      signingSecret: z.string().min(1).optional(),
       events: z.array(webhookEvents).min(1).optional(),
       isActive: z.boolean().optional(),
     }),

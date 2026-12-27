@@ -26,6 +26,15 @@
       ]
     },
     {
+      "collectionGroup": "sms",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "deviceId", "order": "ASCENDING" },
+        { "fieldPath": "status", "order": "ASCENDING" },
+        { "fieldPath": "createdAt", "order": "ASCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "webhook_subscriptions",
       "queryScope": "COLLECTION",
       "fields": [
@@ -37,6 +46,15 @@
       "collectionGroup": "webhook_notifications",
       "queryScope": "COLLECTION",
       "fields": [
+        { "fieldPath": "deliveredAt", "order": "ASCENDING" },
+        { "fieldPath": "nextDeliveryAttemptAt", "order": "ASCENDING" }
+      ]
+    },
+    {
+      "collectionGroup": "webhook_notifications",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "webhookSubscriptionId", "order": "ASCENDING" },
         { "fieldPath": "deliveredAt", "order": "ASCENDING" },
         { "fieldPath": "nextDeliveryAttemptAt", "order": "ASCENDING" }
       ]

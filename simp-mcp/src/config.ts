@@ -75,6 +75,19 @@ function loadServiceAccount(path: string): FirebaseServiceAccount {
   return sa as FirebaseServiceAccount;
 }
 
+export function parseListenPort(raw: string | undefined, fallback = 3000): number {
+  if (raw === undefined) return fallback;
+  const trimmed = raw.trim();
+  if (trimmed.length === 0 || !/^\d+$/.test(trimmed)) {
+    throw new Error(`PORT must be an integer from 1 to 65535, got "${raw}".`);
+  }
+  const port = Number(trimmed);
+  if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`PORT must be an integer from 1 to 65535, got "${raw}".`);
+  }
+  return port;
+}
+
 export function loadConfig(): AppConfig {
   // A service account file wins. Without one, firebase-admin and the SDK's FCM
   // client resolve Application Default Credentials themselves, as the
@@ -88,6 +101,22 @@ export function loadConfig(): AppConfig {
       "Set FIREBASE_SERVICE_ACCOUNT_PATH, or FIREBASE_PROJECT_ID with Application Default Credentials. See simp-mcp/.env.example.",
     );
   }
+  const rawWebhookInterval = process.env.WEBHOOK_DELIVERY_INTERVAL_MS;
+  let webhookDeliveryIntervalMs = 5_000;
+  if (rawWebhookInterval !== undefined && rawWebhookInterval.trim().length > 0) {
+    const trimmed = rawWebhookInterval.trim();
+    const parsed = /^\d+$/.test(trimmed) ? Number(trimmed) : Number.NaN;
+    if (!Number.isSafeInteger(parsed) || parsed < 100) {
+      throw new Error(
+        `WEBHOOK_DELIVERY_INTERVAL_MS must be a finite integer >= 100, got "${rawWebhookInterval}".`,
+      );
+    }
+    webhookDeliveryIntervalMs = parsed;
+  } else if (rawWebhookInterval !== undefined && rawWebhookInterval.length > 0) {
+    throw new Error(
+      `WEBHOOK_DELIVERY_INTERVAL_MS must be a finite integer >= 100, got "${rawWebhookInterval}".`,
+    );
+  }
   return {
     firebase: {
       serviceAccount,
@@ -96,9 +125,7 @@ export function loadConfig(): AppConfig {
     },
     serverSecret: requireEnv("SERVER_SECRET"),
     defaultSimNumber: readDefaultSimNumber(process.env),
-    webhookDeliveryIntervalMs: readEnv("WEBHOOK_DELIVERY_INTERVAL_MS")
-      ? Number(readEnv("WEBHOOK_DELIVERY_INTERVAL_MS"))
-      : 5_000,
+    webhookDeliveryIntervalMs,
   };
 }
 

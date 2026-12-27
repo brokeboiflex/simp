@@ -216,7 +216,7 @@ route table.
 | `get_message` | `GET /devices/:id/sms/:smsId` |
 | `get_sms_batch` | `GET /devices/:id/sms-batch/:batchId` |
 | `get_media` | `GET /devices/:id/media/:mediaId` (MMS attachment; `out` writes it to a file) |
-| `create_webhook` | `POST /webhooks` (SMS `message.*` and device control `notifications.*`, `signals.status`, `voice.*` events) |
+| `create_webhook` | `POST /webhooks` (SMS `message.*` and device control `notifications.*`, `signals.status`, `voice.*`, `screen.session` events) |
 | `list_webhooks` | `GET /webhooks` |
 | `get_webhook` | `GET /webhooks/:id` |
 | `update_webhook` | `PATCH /webhooks/:id` |

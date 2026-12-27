@@ -1,7 +1,7 @@
 {
   "name": "@anytech/simp-mcp",
-  "version": "0.2.0",
-  "description": "SIMP SMS and voice gateway with Firestore, FCM, REST/WebSocket and MCP tools.",
+  "version": "0.3.0",
+  "description": "SIMP phone gateway (sms, voice, notifications, signals, ui, screen, data) with Firestore, FCM, REST/WebSocket and MCP tools.",
   "type": "module",
   "bin": {
     "simp-mcp": "./bin/simp-mcp.ts"

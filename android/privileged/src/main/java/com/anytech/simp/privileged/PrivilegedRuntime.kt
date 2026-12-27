@@ -51,6 +51,7 @@ class PrivilegedRuntime internal constructor(
     private val mainPoster: (Runnable) -> Unit,
     private val writeSecureSettingsChecker: () -> Boolean,
     private val adbWifiRestorer: () -> Boolean,
+    private val usbAdbRestorer: () -> Boolean = { true },
     registerShizukuListeners: Boolean = true,
 ) {
     enum class TokenCheckResult {
@@ -83,7 +84,9 @@ class PrivilegedRuntime internal constructor(
 
     internal interface AdbWifiEnvironment {
         fun getAdbWifiEnabled(): Int
-        fun enableAdbPrerequisites()
+        fun getUsbAdbEnabled(): Int
+        fun setUsbAdbEnabled(enabled: Int): Boolean
+        fun disableAdbAuthorizationTimeout()
         fun setAdbWifiEnabled(enabled: Int): Boolean
         fun registerObserver(onChanged: () -> Unit): java.io.Closeable?
         fun startMdns(onEndpointFound: (String, Int) -> Unit): java.io.Closeable
@@ -156,6 +159,7 @@ class PrivilegedRuntime internal constructor(
                 shizukuRetryAfterMs = 0L
                 lastShizukuBindError = null
                 shizukuFallbackBroker = stub
+                notifyBrokerWaitersLocked()
             }
             try {
                 service.linkToDeath({
@@ -220,6 +224,20 @@ class PrivilegedRuntime internal constructor(
                     PackageManager.PERMISSION_GRANTED
                 ) {
                     Settings.Global.putInt(ctx.contentResolver, "adb_wifi_enabled", 0)
+                } else {
+                    false
+                }
+            } catch (_: Throwable) {
+                false
+            }
+        },
+        usbAdbRestorer = {
+            try {
+                val ctx = context.applicationContext
+                if (ctx.checkSelfPermission(Manifest.permission.WRITE_SECURE_SETTINGS) ==
+                    PackageManager.PERMISSION_GRANTED
+                ) {
+                    Settings.Global.putInt(ctx.contentResolver, Settings.Global.ADB_ENABLED, 0)
                 } else {
                     false
                 }
@@ -298,7 +316,10 @@ class PrivilegedRuntime internal constructor(
     }
 
     fun markPaired(paired: Boolean) {
-        prefs()?.edit()?.putBoolean(KEY_PAIRED, paired)?.apply()
+        if (!paired) {
+            lastXiaomiSecurityHint = false
+        }
+        prefs()?.edit()?.putBoolean(KEY_PAIRED, paired)?.commit()
         notifyListeners()
     }
 
@@ -335,8 +356,10 @@ class PrivilegedRuntime internal constructor(
     }
 
     /**
-     * Crash-safe recovery: if SIMP flipped `adb_wifi_enabled` from `0` to `1` and the process
-     * was killed before `finally` ran, restore `adb_wifi_enabled = 0` under [wirelessAdbStartLock].
+     * Crash-safe recovery: if SIMP flipped `adb_wifi_enabled` and/or `adb_enabled` from `0` to `1`
+     * and the process was killed before `finally` ran, always restore `adb_wifi_enabled` back to `0`
+     * and restore `adb_enabled` back to `0` only when no live or surviving broker candidate exists
+     * (keeping `adb_enabled = 1` for a surviving broker so Android `init` does not `stop adbd`).
      */
     internal fun recoverDanglingAdbWifiToggleIfNeeded(): Boolean {
         synchronized(wirelessAdbStartLock) {
@@ -346,7 +369,11 @@ class PrivilegedRuntime internal constructor(
 
     internal fun recoverDanglingAdbWifiToggleAsync() {
         val pending = try {
-            prefs()?.getBoolean(KEY_SIMP_TOGGLED_ADB_WIFI, false) == true
+            val p = prefs()
+            p != null && (
+                p.getBoolean(KEY_SIMP_TOGGLED_ADB_WIFI, false) ||
+                    p.getBoolean(KEY_SIMP_TOGGLED_USB_ADB, false)
+                )
         } catch (_: Throwable) {
             false
         }
@@ -362,21 +389,51 @@ class PrivilegedRuntime internal constructor(
 
     private fun recoverDanglingAdbWifiToggleLocked(): Boolean {
         val p = prefs() ?: return false
-        if (!p.getBoolean(KEY_SIMP_TOGGLED_ADB_WIFI, false)) {
+        val pendingWifi = p.getBoolean(KEY_SIMP_TOGGLED_ADB_WIFI, false)
+        val pendingUsb = p.getBoolean(KEY_SIMP_TOGGLED_USB_ADB, false)
+        if (!pendingWifi && !pendingUsb) {
             return false
         }
-        var restored = false
-        try {
-            restored = adbWifiRestorer()
-        } catch (_: Throwable) {
-        }
-        if (restored || !hasWriteSecureSettings()) {
+
+        var restoredAny = false
+        if (pendingWifi) {
+            var restoredWifi = false
             try {
-                p.edit().putBoolean(KEY_SIMP_TOGGLED_ADB_WIFI, false).commit()
+                restoredWifi = adbWifiRestorer()
             } catch (_: Throwable) {
             }
+            if (restoredWifi || !hasWriteSecureSettings()) {
+                try {
+                    p.edit().putBoolean(KEY_SIMP_TOGGLED_ADB_WIFI, false).commit()
+                } catch (_: Throwable) {
+                }
+            }
+            if (restoredWifi) restoredAny = true
         }
-        return restored
+        if (pendingUsb) {
+            if (isBrokerConnected() || hasSurvivingBrokerCandidate()) {
+                // Keep adb_enabled = 1 for a live/surviving broker so Android init does not run
+                // `stop adbd` and SIGKILL SimpBrokerMain's cgroup.
+                try {
+                    p.edit().putBoolean(KEY_SIMP_TOGGLED_USB_ADB, false).commit()
+                } catch (_: Throwable) {
+                }
+            } else {
+                var restoredUsb = false
+                try {
+                    restoredUsb = usbAdbRestorer()
+                } catch (_: Throwable) {
+                }
+                if (restoredUsb || !hasWriteSecureSettings()) {
+                    try {
+                        p.edit().putBoolean(KEY_SIMP_TOGGLED_USB_ADB, false).commit()
+                    } catch (_: Throwable) {
+                    }
+                }
+                if (restoredUsb) restoredAny = true
+            }
+        }
+        return restoredAny
     }
 
     /**
@@ -391,16 +448,42 @@ class PrivilegedRuntime internal constructor(
             directBroker = null
             activeLaunchToken = null
             activeApkFingerprint = null
+            lastXiaomiSecurityHint = false
             staleWaiters = ArrayList(pendingBinderWaiters.values)
             pendingBinderWaiters.clear()
             prefs()?.edit()
                 ?.remove(KEY_ACTIVE_TOKEN)
                 ?.remove(KEY_ACTIVE_APK_FINGERPRINT)
                 ?.commit()
+            notifyBrokerWaitersLocked()
         }
         destroyBrokerAsync(oldDirect)
         for (w in staleWaiters) w.countDown()
         notifyListeners()
+    }
+
+    @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+    private fun notifyBrokerWaitersLocked() {
+        (lock as java.lang.Object).notifyAll()
+    }
+
+    @Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+    private fun waitBrokerWaitersLocked(timeoutMs: Long) {
+        if (timeoutMs > 0L) {
+            (lock as java.lang.Object).wait(timeoutMs)
+        }
+    }
+
+    internal fun hasSurvivingBrokerCandidate(): Boolean {
+        val currentFp = currentApkFingerprint()
+        if (currentFp.isEmpty()) return false
+        synchronized(lock) {
+            val token = activeLaunchToken ?: prefs()?.getString(KEY_ACTIVE_TOKEN, null)
+            val storedFp = activeApkFingerprint ?: prefs()?.getString(KEY_ACTIVE_APK_FINGERPRINT, null)
+            return !token.isNullOrEmpty() &&
+                !storedFp.isNullOrEmpty() &&
+                constantTimeEquals(currentFp, storedFp)
+        }
     }
 
     fun getBroker(): IPrivilegedBroker? {
@@ -418,18 +501,60 @@ class PrivilegedRuntime internal constructor(
         return null
     }
 
-    /** Blocking helper (for background worker threads ONLY) returning an active broker if available. */
-    fun awaitOrGetBroker(timeoutMs: Long = 3_500L): IPrivilegedBroker? {
+    /**
+     * Blocking helper (for background worker threads ONLY) returning an active broker if available.
+     * If a valid `KEY_ACTIVE_TOKEN` + matching `KEY_ACTIVE_APK_FINGERPRINT` exists in preferences,
+     * waits up to `minOf(timeoutMs, 4_500L)` for a surviving `SimpBrokerMain` daemon (`4s` watchdog)
+     * to re-register after LMK or on cellular rather than aborting in 0 ms or superseding it.
+     */
+    fun awaitOrGetBroker(timeoutMs: Long = 4_500L): IPrivilegedBroker? {
         getBroker()?.let { return it }
-        if (!isExternalShizukuAllowed()) {
+        val boundedTimeoutMs = timeoutMs.coerceAtLeast(0L)
+        if (boundedTimeoutMs == 0L) return null
+
+        val hadSurvivingCandidate = hasSurvivingBrokerCandidate()
+        var triggeredAutoStart = false
+        if (!hadSurvivingCandidate && !isExternalShizukuAllowed()) {
             ensureStartedAsync()
+            triggeredAutoStart = true
         }
-        val deadline = SystemClock.elapsedRealtime() + timeoutMs
-        while (SystemClock.elapsedRealtime() < deadline) {
-            val b = getBroker()
-            if (b != null) return b
-            if (!isExternalShizukuAllowed() && !isStartingBroker()) break
-            SystemClock.sleep(80)
+
+        val startNs = System.nanoTime()
+        val deadlineNs = startNs + TimeUnit.MILLISECONDS.toNanos(boundedTimeoutMs)
+        val survivingGraceNs = startNs + TimeUnit.MILLISECONDS.toNanos(minOf(boundedTimeoutMs, 4_500L))
+
+        while (true) {
+            getBroker()?.let { return it }
+            val nowNs = System.nanoTime()
+            if (nowNs >= deadlineNs) break
+
+            val waitingForSurviving = hadSurvivingCandidate &&
+                nowNs < survivingGraceNs &&
+                hasSurvivingBrokerCandidate()
+            if (!waitingForSurviving) {
+                if (!triggeredAutoStart && !isExternalShizukuAllowed()) {
+                    ensureStartedAsync()
+                    triggeredAutoStart = true
+                }
+                if (!isExternalShizukuAllowed() && !isStartingBroker()) {
+                    break
+                }
+            }
+
+            val remainingMs = TimeUnit.NANOSECONDS.toMillis(deadlineNs - nowNs).coerceAtLeast(1L)
+            val sliceMs = minOf(remainingMs, 80L)
+            try {
+                synchronized(lock) {
+                    if (directBroker?.asBinder()?.pingBinder() != true &&
+                        shizukuFallbackBroker?.asBinder()?.pingBinder() != true
+                    ) {
+                        waitBrokerWaitersLocked(sliceMs)
+                    }
+                }
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                break
+            }
         }
         return getBroker()
     }
@@ -505,7 +630,7 @@ class PrivilegedRuntime internal constructor(
             }
         }
 
-        val broker = awaitOrGetBroker(3_500L)
+        val broker = awaitOrGetBroker(4_500L)
             ?: throw IllegalStateException(
                 "Requires WRITE_SECURE_SETTINGS or an active privileged broker (set up Privileged access in SIMP)",
             )
@@ -532,12 +657,14 @@ class PrivilegedRuntime internal constructor(
             directBroker = null
             activeLaunchToken = null
             activeApkFingerprint = null
+            lastXiaomiSecurityHint = false
             staleWaiters = ArrayList(pendingBinderWaiters.values)
             pendingBinderWaiters.clear()
             prefs()?.edit()
                 ?.remove(KEY_ACTIVE_TOKEN)
                 ?.remove(KEY_ACTIVE_APK_FINGERPRINT)
                 ?.commit()
+            notifyBrokerWaitersLocked()
         }
         destroyBrokerAsync(oldDirect)
         for (w in staleWaiters) w.countDown()
@@ -640,7 +767,7 @@ class PrivilegedRuntime internal constructor(
             } else {
                 val (wss, xiaomiHint) = applyBrokerSelfGrants()
                 val granted = hasWriteSecureSettings() || wss
-                lastXiaomiSecurityHint = xiaomiHint
+                lastXiaomiSecurityHint = if (granted) false else xiaomiHint
                 if (granted) {
                     prefs()?.let { p ->
                         if (!p.contains(KEY_AUTO_START)) p.edit().putBoolean(KEY_AUTO_START, true).apply()
@@ -649,7 +776,7 @@ class PrivilegedRuntime internal constructor(
                 val msg = when {
                     granted -> "Privileged broker active · Reboot auto-start ready"
                     xiaomiHint ->
-                        "Turn on \"USB debugging (Security settings)\" in Developer options, then tap Retry permissions"
+                        "Turn on \"USB debugging (Security settings)\" in Developer options, then tap \"Grant & verify\""
                     else -> "Privileged broker active (WRITE_SECURE_SETTINGS still denied by ROM)"
                 }
                 lastStatusMessage = msg
@@ -668,9 +795,13 @@ class PrivilegedRuntime internal constructor(
     /**
      * Serialized Wireless-ADB startup:
      * - Acquires [wirelessAdbStartLock] so auto-start and manual start never race.
-     * - Recovers any dangling `adb_wifi_enabled` toggle left by a prior mid-start process kill.
-     * - Persists [KEY_SIMP_TOGGLED_ADB_WIFI] BEFORE flipping `adb_wifi_enabled` from `0` to `1`,
-     *   and restores `adb_wifi_enabled = 0` + clears [KEY_SIMP_TOGGLED_ADB_WIFI] in `finally`.
+     * - Recovers any dangling `adb_wifi_enabled` or failed pre-connect `adb_enabled` toggle left by a prior mid-start process kill.
+     * - Persists [KEY_SIMP_TOGGLED_USB_ADB] / [KEY_SIMP_TOGGLED_ADB_WIFI] BEFORE flipping
+     *   `adb_enabled` / `adb_wifi_enabled` from `0` to `1`, always restores `adb_wifi_enabled = 0`
+     *   in `finally`, and retains `adb_enabled = 1` on bootstrap success (rolling it back to `0` on
+     *   failure) so Android `init` keeps `adbd`'s cgroup alive without leaving Wireless debugging on.
+     * - Leaves `adb_enabled` untouched if it was already `1`, and intentionally keeps
+     *   `adb_allowed_connection_time = 0L` permanently for reboot survival.
      * - Issues a fresh token-scoped waiter on every spawn attempt so retries never leave orphans.
      */
     @RequiresApi(Build.VERSION_CODES.R)
@@ -696,18 +827,34 @@ class PrivilegedRuntime internal constructor(
             return@synchronized StartOutcome(false, message = "ADB key unavailable: ${t.message}")
         }
 
-        val cr = ctx.contentResolver
-        val toggledWifiAdbOn = AtomicBoolean(false)
-        try {
-            val discovery = prepareAdbWifiAndDiscoverEndpoint(
-                env = androidAdbWifiEnvironment(ctx),
-                prefs = p,
-                manageAdbWifiToggle = manageAdbWifiToggle,
-                hasWriteSecureSettings = hasWriteSecureSettings(),
-                explicitPort = explicitPort,
-                discoveryTimeoutMs = discoveryTimeoutMs,
-                toggledWifiAdbOn = toggledWifiAdbOn,
-            )
+        val env = androidAdbWifiEnvironment(ctx)
+        return@synchronized withManagedAdbToggles(
+            env = env,
+            prefs = p,
+            manageAdbWifiToggle = manageAdbWifiToggle,
+            explicitPort = explicitPort,
+            discoveryTimeoutMs = discoveryTimeoutMs,
+            onError = { t ->
+                Log.w(TAG, "startBrokerOverWirelessAdbBlocking failed", t)
+                val rawMsg = t.message ?: t.javaClass.simpleName
+                val friendly = if (rawMsg.contains("A_CNXN") || rawMsg.contains("AUTH")) {
+                    "Wireless debugging pairing expired or revoked. Pair Wireless debugging again."
+                } else {
+                    "Could not start broker: $rawMsg"
+                }
+                lastStatusMessage = friendly
+                notifyListeners()
+                StartOutcome(false, message = friendly)
+            },
+            keepUsbAdbOnSuccess = { it.success },
+        ) { discovery ->
+            if (isBrokerConnected()) {
+                return@withManagedAdbToggles StartOutcome(
+                    success = true,
+                    writeSecureSettings = hasWriteSecureSettings(),
+                    message = "Privileged broker is already active",
+                )
+            }
             val endpoint = discovery.endpoint
             if (endpoint == null) {
                 val msg = if (discovery.untrustedNetwork) {
@@ -717,25 +864,32 @@ class PrivilegedRuntime internal constructor(
                 }
                 lastStatusMessage = msg
                 notifyListeners()
-                return@synchronized StartOutcome(
+                return@withManagedAdbToggles StartOutcome(
                     success = false,
                     message = msg,
                     untrustedNetwork = discovery.untrustedNetwork,
                 )
             }
 
+            if (isBrokerConnected()) {
+                return@withManagedAdbToggles StartOutcome(
+                    success = true,
+                    writeSecureSettings = hasWriteSecureSettings(),
+                    message = "Privileged broker is already active",
+                )
+            }
             val connected = spawnBrokerAndAwaitConnection(ctx, p, key, endpoint.first, endpoint.second)
             if (!connected) {
                 val msg = "Broker process spawned but did not connect"
                 lastStatusMessage = msg
                 notifyListeners()
-                return@synchronized StartOutcome(false, message = msg)
+                return@withManagedAdbToggles StartOutcome(false, message = msg)
             }
 
             markPaired(true)
             val grantResult = applyBrokerSelfGrants()
             val wss = hasWriteSecureSettings() || grantResult.first
-            lastXiaomiSecurityHint = grantResult.second
+            lastXiaomiSecurityHint = if (wss) false else grantResult.second
             if (wss && !p.contains(KEY_AUTO_START)) {
                 p.edit().putBoolean(KEY_AUTO_START, true).apply()
             }
@@ -747,35 +901,99 @@ class PrivilegedRuntime internal constructor(
             }
             lastStatusMessage = msg
             notifyListeners()
-            return@synchronized StartOutcome(
+            StartOutcome(
                 success = true,
                 writeSecureSettings = wss,
                 xiaomiSecurityHint = grantResult.second,
                 message = msg,
             )
+        }
+    }
+
+    internal fun <T> withManagedAdbToggles(
+        env: AdbWifiEnvironment,
+        prefs: SharedPreferences,
+        manageAdbWifiToggle: Boolean,
+        explicitPort: Int?,
+        discoveryTimeoutMs: Long,
+        onError: (Throwable) -> T,
+        keepUsbAdbOnSuccess: (T) -> Boolean = { true },
+        block: (DiscoveryOutcome) -> T,
+    ): T {
+        val toggledWifiAdbOn = AtomicBoolean(false)
+        val toggledUsbAdbOn = AtomicBoolean(false)
+        var keepUsbAdbForActiveBroker = false
+        return try {
+            val discovery = prepareAdbWifiAndDiscoverEndpoint(
+                env = env,
+                prefs = prefs,
+                manageAdbWifiToggle = manageAdbWifiToggle,
+                hasWriteSecureSettings = hasWriteSecureSettings(),
+                explicitPort = explicitPort,
+                discoveryTimeoutMs = discoveryTimeoutMs,
+                toggledWifiAdbOn = toggledWifiAdbOn,
+                toggledUsbAdbOn = toggledUsbAdbOn,
+            )
+            val result = block(discovery)
+            keepUsbAdbForActiveBroker = keepUsbAdbOnSuccess(result) || isBrokerConnected()
+            result
         } catch (t: Throwable) {
-            Log.w(TAG, "startBrokerOverWirelessAdbBlocking failed", t)
-            val rawMsg = t.message ?: t.javaClass.simpleName
-            val friendly = if (rawMsg.contains("A_CNXN") || rawMsg.contains("AUTH")) {
-                "Wireless debugging pairing expired or revoked. Pair Wireless debugging again."
-            } else {
-                "Could not start broker: $rawMsg"
-            }
-            lastStatusMessage = friendly
-            notifyListeners()
-            return@synchronized StartOutcome(false, message = friendly)
+            keepUsbAdbForActiveBroker = isBrokerConnected()
+            onError(t)
         } finally {
-            if (toggledWifiAdbOn.get()) {
-                var restored = false
-                if (hasWriteSecureSettings()) {
+            restoreTemporaryAdbToggles(
+                env = env,
+                prefs = prefs,
+                toggledWifiAdbOn = toggledWifiAdbOn,
+                toggledUsbAdbOn = toggledUsbAdbOn,
+                hasWriteSecureSettings = hasWriteSecureSettings(),
+                keepUsbAdbForActiveBroker = keepUsbAdbForActiveBroker,
+            )
+        }
+    }
+
+    internal fun restoreTemporaryAdbToggles(
+        env: AdbWifiEnvironment,
+        prefs: SharedPreferences,
+        toggledWifiAdbOn: AtomicBoolean,
+        toggledUsbAdbOn: AtomicBoolean,
+        hasWriteSecureSettings: Boolean,
+        keepUsbAdbForActiveBroker: Boolean = false,
+    ) {
+        if (toggledWifiAdbOn.get()) {
+            var restoredWifi = false
+            if (hasWriteSecureSettings) {
+                try {
+                    restoredWifi = env.setAdbWifiEnabled(0)
+                } catch (_: Throwable) {
+                }
+            }
+            if (restoredWifi || !hasWriteSecureSettings) {
+                try {
+                    prefs.edit().putBoolean(KEY_SIMP_TOGGLED_ADB_WIFI, false).commit()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        if (toggledUsbAdbOn.get()) {
+            if (keepUsbAdbForActiveBroker) {
+                // Intentionally retain adb_enabled = 1 for the running broker so Android init does
+                // not execute `stop adbd` and SIGKILL SimpBrokerMain's cgroup.
+                try {
+                    prefs.edit().putBoolean(KEY_SIMP_TOGGLED_USB_ADB, false).commit()
+                } catch (_: Throwable) {
+                }
+            } else {
+                var restoredUsb = false
+                if (hasWriteSecureSettings) {
                     try {
-                        restored = Settings.Global.putInt(cr, "adb_wifi_enabled", 0)
+                        restoredUsb = env.setUsbAdbEnabled(0)
                     } catch (_: Throwable) {
                     }
                 }
-                if (restored || !hasWriteSecureSettings()) {
+                if (restoredUsb || !hasWriteSecureSettings) {
                     try {
-                        p.edit().putBoolean(KEY_SIMP_TOGGLED_ADB_WIFI, false).commit()
+                        prefs.edit().putBoolean(KEY_SIMP_TOGGLED_USB_ADB, false).commit()
                     } catch (_: Throwable) {
                     }
                 }
@@ -789,8 +1007,16 @@ class PrivilegedRuntime internal constructor(
         return object : AdbWifiEnvironment {
             override fun getAdbWifiEnabled(): Int = Settings.Global.getInt(cr, "adb_wifi_enabled", 0)
 
-            override fun enableAdbPrerequisites() {
-                Settings.Global.putInt(cr, Settings.Global.ADB_ENABLED, 1)
+            override fun getUsbAdbEnabled(): Int = Settings.Global.getInt(cr, Settings.Global.ADB_ENABLED, 0)
+
+            override fun setUsbAdbEnabled(enabled: Int): Boolean =
+                Settings.Global.putInt(cr, Settings.Global.ADB_ENABLED, enabled)
+
+            override fun disableAdbAuthorizationTimeout() {
+                // Intentionally keep adb_allowed_connection_time = 0L ("Disable adb authorization
+                // timeout") permanently: Android's AdbDebuggingManager otherwise deletes paired
+                // Wireless-ADB keys from /data/misc/adb/adb_keys after 7 days without an active
+                // connection, which would break hands-free reboot survival.
                 Settings.Global.putLong(cr, "adb_allowed_connection_time", 0L)
             }
 
@@ -820,6 +1046,24 @@ class PrivilegedRuntime internal constructor(
         }
     }
 
+    private fun enableAdbPrerequisites(
+        env: AdbWifiEnvironment,
+        prefs: SharedPreferences,
+        toggledUsbAdbOn: AtomicBoolean,
+    ) {
+        if (env.getUsbAdbEnabled() == 0) {
+            prefs.edit().putBoolean(KEY_SIMP_TOGGLED_USB_ADB, true).commit()
+            toggledUsbAdbOn.set(true)
+            val wrote = env.setUsbAdbEnabled(1)
+            if (!wrote) {
+                toggledUsbAdbOn.set(false)
+                prefs.edit().putBoolean(KEY_SIMP_TOGGLED_USB_ADB, false).commit()
+            }
+        }
+        // Kept permanently at 0L so Android does not expire paired Wireless-ADB keys after 7 days idle.
+        env.disableAdbAuthorizationTimeout()
+    }
+
     /**
      * Registers the `adb_wifi_enabled` observer BEFORE flipping `adb_wifi_enabled = 1`, immediately
      * verifies whether Android reset `adb_wifi_enabled` back to `0` on an untrusted Wi-Fi network
@@ -833,6 +1077,7 @@ class PrivilegedRuntime internal constructor(
         explicitPort: Int?,
         discoveryTimeoutMs: Long,
         toggledWifiAdbOn: AtomicBoolean,
+        toggledUsbAdbOn: AtomicBoolean = AtomicBoolean(false),
     ): DiscoveryOutcome {
         val latch = CountDownLatch(1)
         val found = AtomicReference<Pair<String, Int>?>(null)
@@ -860,7 +1105,7 @@ class PrivilegedRuntime internal constructor(
         try {
             if (manageAdbWifiToggle && hasWriteSecureSettings) {
                 val wasOn = env.getAdbWifiEnabled() != 0
-                env.enableAdbPrerequisites()
+                enableAdbPrerequisites(env, prefs, toggledUsbAdbOn)
                 if (wasOn) {
                     expectAdbWifiEnabled.set(true)
                 } else {
@@ -970,6 +1215,7 @@ class PrivilegedRuntime internal constructor(
         try {
             outer@ for (host in candidates) {
                 for (attempt in 1..3) {
+                    if (isBrokerConnected()) return true
                     if (currentToken != null && currentWaiter != null) {
                         removeWaiter(currentToken, currentWaiter)
                     }
@@ -1026,7 +1272,7 @@ class PrivilegedRuntime internal constructor(
             wss to xiaomiHint
         } catch (t: Throwable) {
             Log.w(TAG, "grantSelfPermissions failed", t)
-            false to SettingsNavigator.isXiaomiFamily()
+            false to (appContext?.let { SettingsNavigator.requiresXiaomiSecuritySettings(it) } ?: false)
         }
     }
 
@@ -1153,6 +1399,7 @@ class PrivilegedRuntime internal constructor(
             activeApkFingerprint = currentFp
             lastShizukuBindError = null
             waiterToWake = pendingBinderWaiters.remove(incomingToken)
+            notifyBrokerWaitersLocked()
         }
 
         if (previous != null && previous.asBinder() !== binder) {
@@ -1192,7 +1439,7 @@ class PrivilegedRuntime internal constructor(
             if (!shizukuBinding) return
             shizukuBinding = false
             shizukuRetryAfterMs = SystemClock.elapsedRealtime() + 15_000L
-            lastShizukuBindError = "Audio service did not start. Open Privileged access setup in SIMP"
+            lastShizukuBindError = "Privileged broker did not start. Open Privileged access setup in SIMP"
             timedOut = true
         }
         if (timedOut) {
@@ -1251,7 +1498,7 @@ class PrivilegedRuntime internal constructor(
                 synchronized(lock) {
                     shizukuBinding = false
                     shizukuRetryAfterMs = SystemClock.elapsedRealtime() + 15_000L
-                    lastShizukuBindError = "Unable to start the audio service. Open Privileged access setup in SIMP"
+                    lastShizukuBindError = "Unable to start the privileged broker. Open Privileged access setup in SIMP"
                 }
                 unbindShizukuFallbackQuietly()
                 notifyListeners()
@@ -1267,6 +1514,7 @@ class PrivilegedRuntime internal constructor(
         internal const val KEY_ACTIVE_TOKEN = "active_launch_token"
         internal const val KEY_ACTIVE_APK_FINGERPRINT = "active_apk_fingerprint"
         internal const val KEY_SIMP_TOGGLED_ADB_WIFI = "simp_toggled_adb_wifi"
+        internal const val KEY_SIMP_TOGGLED_USB_ADB = "simp_toggled_usb_adb"
 
         internal fun shellSingleQuote(value: String): String {
             require(!value.contains('\u0000')) { "Shell argument must not contain NUL" }

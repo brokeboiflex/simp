@@ -67,11 +67,16 @@ installer extensions reuse and harden:
   `IntentSenderUtils.java`) at `5ab1d6f844ca6d24fff691bdaa3bc44c308ce1ca` (MIT):
   replaces `compileOnly` hidden-API stubs with a version-agnostic `Binder` +
   dynamic `IIntentSender` proxy (eliminating `AbstractMethodError` across OEM
-  `IIntentSender.send` overloads), streams APK bytes once into
-  `PackageInstaller.Session` while parsing binary `AndroidManifest.xml` in-flight
-  to reject SIMP's own `ownerPackageName` before commit, verifies reliable-pipe
-  truncation + ZIP EOCD integrity, and guarantees `session.abandon()` on any
-  abort or failure.
+  `IIntentSender.send` overloads), stages APK bytes through a private `0700`
+  `O_NOFOLLOW` temp file under `/data/local/tmp/simp-pkg-<ownerUid>` under
+  `uid 2000` (avoiding AOSP `shell.te`'s SELinux `{ read }` denial on
+  `apk_tmp_file` `session.openRead("base.apk")`, while retaining zero-copy
+  `session.openRead` when running as `uid 0` on API 27+), verifies reliable-pipe
+  `checkError()` immediately after EOF before `fsync`/`commit`, performs
+  authoritative ZIP Central-Directory binary `AndroidManifest.xml` inspection
+  via seekable `FileChannel` to reject decoy-LFH and SIMP self-package
+  (`ownerPackageName`) installs prior to commit, and guarantees
+  `session.abandon()` on any abort or failure.
 
 The Apache-2.0 and MIT license notices are bundled in APKs containing
 `:privileged` at `assets/licenses/shizuku.txt`, `assets/licenses/boringssl.txt`,

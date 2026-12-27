@@ -26,16 +26,62 @@
             android:layout_height="wrap_content"
             android:orientation="vertical"
             android:paddingStart="16dp"
-            android:paddingTop="8dp"
+            android:paddingTop="16dp"
             android:paddingEnd="16dp"
             android:paddingBottom="24dp">
+
+            <!-- Authoritative top readiness banner: status dot, clear verdict, and next action. -->
+            <com.google.android.material.card.MaterialCardView
+                android:id="@+id/simpPrivStatusCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                app:contentPadding="20dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:gravity="top"
+                    android:orientation="horizontal">
+
+                    <View
+                        android:id="@+id/simpPrivStatusDot"
+                        android:layout_width="10dp"
+                        android:layout_height="10dp"
+                        android:layout_marginTop="6dp"
+                        android:background="?attr/simpStatusDotWarn" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="14dp"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/simpPrivStatusTitle"
+                            style="?attr/simpSectionTitleStyle"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content" />
+
+                        <TextView
+                            android:id="@+id/simpPrivStatusDetail"
+                            style="?attr/simpCaptionStyle"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp" />
+                    </LinearLayout>
+                </LinearLayout>
+            </com.google.android.material.card.MaterialCardView>
 
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
                 android:gravity="center_vertical"
                 android:minHeight="64dp"
-                android:orientation="horizontal">
+                android:orientation="horizontal"
+                android:paddingTop="8dp"
+                android:paddingBottom="12dp">
 
                 <LinearLayout
                     android:layout_width="0dp"
@@ -80,37 +126,32 @@
                 android:background="?attr/simpBorderColor" />
 
             <LinearLayout
-                android:id="@+id/simpPrivSteps"
+                android:id="@+id/simpPrivChecklistSection"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="16dp"
-                android:orientation="vertical" />
+                android:orientation="vertical">
 
-            <com.google.android.material.card.MaterialCardView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                app:contentPadding="20dp">
+                <TextView
+                    style="?attr/simpSectionTitleStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/simp_priv_checklist_heading" />
+
+                <TextView
+                    android:id="@+id/simpPrivProgressTxt"
+                    style="?attr/simpCaptionStyle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp" />
 
                 <LinearLayout
+                    android:id="@+id/simpPrivSteps"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="vertical">
-
-                    <TextView
-                        android:id="@+id/simpPrivStatusTitle"
-                        style="?attr/simpLabelStyle"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content" />
-
-                    <TextView
-                        android:id="@+id/simpPrivStatusDetail"
-                        style="?attr/simpCaptionStyle"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp" />
-                </LinearLayout>
-            </com.google.android.material.card.MaterialCardView>
+                    android:layout_marginTop="12dp"
+                    android:orientation="vertical" />
+            </LinearLayout>
 
             <LinearLayout
                 android:id="@+id/simpPrivFooterActions"
@@ -120,11 +161,11 @@
                 android:orientation="vertical">
 
                 <com.google.android.material.button.MaterialButton
-                    android:id="@+id/simpPrivRetryGrantsBtn"
+                    android:id="@+id/simpPrivBatteryBtn"
                     style="?attr/materialButtonOutlinedStyle"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:text="@string/simp_priv_action_retry_grants"
+                    android:text="@string/simp_priv_action_allow_battery"
                     android:visibility="gone" />
 
                 <com.google.android.material.button.MaterialButton

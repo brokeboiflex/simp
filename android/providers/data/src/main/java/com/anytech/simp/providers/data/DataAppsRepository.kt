@@ -1,11 +1,13 @@
 package com.anytech.simp.providers.data
 
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.content.pm.PackageInfo
 import android.content.pm.PackageManager
 import android.os.Build
+import android.provider.Settings
 import com.anytech.simp.privileged.PrivilegedRuntime
 import com.google.gson.JsonArray
 import com.google.gson.JsonNull
@@ -205,13 +207,49 @@ internal class AndroidAppsBackend(
             throw IllegalStateException("Package has no launchable main activity: $packageName")
         }
         intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED)
-        val activityName = intent.component?.className
+        val component = intent.component
+        val activityName = component?.className
+        val broker = privilegedRuntime.getBroker() ?: privilegedRuntime.awaitOrGetBroker(2_000L)
+        if (broker != null && component != null && !activityName.isNullOrEmpty()) {
+            val rawReply = broker.launchComponent(component.packageName, activityName)
+            val parsed = try {
+                JsonParser.parseString(rawReply).asJsonObject
+            } catch (_: Throwable) {
+                throw IllegalStateException("Malformed response from PrivilegedBroker.launchComponent")
+            }
+            val status = parsed.get("status")?.takeIf { it.isJsonPrimitive }?.asString
+            if (status != "launched") {
+                val err = parsed.get("error")?.takeIf { it.isJsonPrimitive }?.asString
+                    ?: "Failed to launch package: $packageName"
+                throw IllegalStateException(err)
+            }
+            return activityName
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && !canStartActivityFromCurrentProcess()) {
+            throw IllegalStateException(
+                "privilege_unavailable: Background activity launch on Android 10+ requires Privileged broker (uid 2000) or SIMP in foreground"
+            )
+        }
         context.startActivity(intent)
         return activityName
     }
 
+    private fun canStartActivityFromCurrentProcess(): Boolean {
+        try {
+            if (Settings.canDrawOverlays(context)) return true
+        } catch (_: Throwable) {
+        }
+        return try {
+            val info = ActivityManager.RunningAppProcessInfo()
+            ActivityManager.getMyMemoryState(info)
+            info.importance <= ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
     override fun uninstallPackage(packageName: String, keepData: Boolean) {
-        val broker = privilegedRuntime.awaitOrGetBroker(3_500L)
+        val broker = privilegedRuntime.awaitOrGetBroker(4_500L)
             ?: throw IllegalStateException(
                 "privilege_unavailable: Privileged broker (uid 2000) is required for package uninstallation"
             )

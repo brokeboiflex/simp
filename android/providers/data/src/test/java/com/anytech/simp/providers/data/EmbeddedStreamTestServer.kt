@@ -35,6 +35,9 @@ internal class EmbeddedStreamTestServer(
     val downloadableStreams = ConcurrentHashMap<String, ByteArray>()
     val truncatedStreams = ConcurrentHashMap<String, Pair<ByteArray, Int>>()
     val stallingStreams = ConcurrentHashMap<String, CountDownLatch>()
+    val stalledStreamStarted = ConcurrentHashMap<String, CountDownLatch>()
+    val preGetResponseHooks = ConcurrentHashMap<String, () -> Unit>()
+    val prePutReadHooks = ConcurrentHashMap<String, () -> Unit>()
 
     init {
         pool.execute {
@@ -85,11 +88,15 @@ internal class EmbeddedStreamTestServer(
             val streamId = path.substringAfterLast('/')
             when (method) {
                 "PUT" -> {
+                    prePutReadHooks[streamId]?.invoke()
                     val body = readRequestBody(input, headers)
                     uploadedStreams[streamId] = body
                     sendJson(output, 200, """{"data":{"streamId":"$streamId","bytes":${body.size}}}""")
                 }
-                "GET" -> handleGet(sock, output, streamId)
+                "GET" -> {
+                    preGetResponseHooks[streamId]?.invoke()
+                    handleGet(sock, output, streamId)
+                }
                 else -> sendJson(output, 405, """{"error":"Method not allowed"}""")
             }
         }
@@ -105,6 +112,7 @@ internal class EmbeddedStreamTestServer(
             try {
                 output.write(ByteArray(8192) { 0x55 })
                 output.flush()
+                stalledStreamStarted[streamId]?.countDown()
                 stall.await(5, TimeUnit.SECONDS)
             } catch (_: Throwable) {
             }

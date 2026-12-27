@@ -10,6 +10,7 @@ import com.google.gson.*;
 import com.anytech.simp.AppConstants;
 import com.anytech.simp.SimpUtils;
 import com.anytech.simp.core.*;
+import com.anytech.simp.helpers.InflightSmsTracker;
 import com.anytech.simp.helpers.SMSHelper;
 import com.anytech.simp.helpers.SharedPreferenceHelper;
 import com.anytech.simp.mms.MmsInbox;
@@ -17,17 +18,61 @@ import com.anytech.simp.mms.MmsInboxWorker;
 import com.anytech.simp.mms.MmsSender;
 import com.anytech.simp.models.SMSPayload;
 
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
 public final class SmsProvider implements CapabilityProvider {
-    private Context context;
+    interface MmsTask {
+        JsonObject run(JsonObject params) throws Exception;
+    }
+
+    private volatile Context context;
+    private ExecutorService mmsExecutor;
+    private ScheduledExecutorService reconcileExecutor;
+    private final MmsTask mmsTask;
+
+    public SmsProvider() {
+        this.mmsTask = params -> execute("mms.send", params);
+    }
+
+    SmsProvider(MmsTask mmsTask) {
+        this.mmsTask = mmsTask != null ? mmsTask : (params -> execute("mms.send", params));
+    }
     @Override public String name() { return "sms"; }
     @Override public void start(Context context, GatewayRuntime host) {
         this.context = context;
+        MmsSender.sweepStalePduFiles(context);
+        scheduleInflightReconcile(context);
         // Inbound MMS that arrive from now on are forwarded; older ones stay on the phone.
         if (SimpUtils.isPermissionGranted(context, android.Manifest.permission.READ_SMS)) {
             try { MmsInbox.startForwarding(context); } catch (RuntimeException e) { android.util.Log.w("SIMP-MMS", "Cannot read the MMS store: " + e.getMessage()); }
             // Catch up on MMS downloaded while the app was stopped or offline.
             MmsInboxWorker.enqueue(context, "start", 5);
         }
+    }
+
+    private synchronized void scheduleInflightReconcile(Context ctx) {
+        if (ctx == null) return;
+        final Context appCtx = ctx.getApplicationContext() != null ? ctx.getApplicationContext() : ctx;
+        if (reconcileExecutor == null || reconcileExecutor.isShutdown()) {
+            reconcileExecutor = Executors.newSingleThreadScheduledExecutor(runnable -> {
+                Thread t = new Thread(runnable, "SIMP-sms-inflight-reconcile");
+                t.setDaemon(true);
+                return t;
+            });
+        }
+        Runnable task = () -> {
+            try {
+                InflightSmsTracker.reconcile(appCtx);
+            } catch (Throwable t) {
+                android.util.Log.w("SIMP", "In-flight SMS reconcile failed: " + t.getClass().getSimpleName());
+            }
+        };
+        reconcileExecutor.schedule(task, 1500L, TimeUnit.MILLISECONDS);
+        reconcileExecutor.schedule(task, 15_000L, TimeUnit.MILLISECONDS);
     }
     @Override public JsonObject health() {
         JsonObject result = new JsonObject(); result.addProperty("permission", context != null && SimpUtils.isPermissionGranted(context, android.Manifest.permission.SEND_SMS));
@@ -80,12 +125,68 @@ public final class SmsProvider implements CapabilityProvider {
         throw new IllegalStateException("Requested SIM is unavailable");
     }
     private void notifyStatus(String title, String message) {
+        if (Build.VERSION.SDK_INT >= 33 && !SimpUtils.isPermissionGranted(context, "android.permission.POST_NOTIFICATIONS")) {
+            return;
+        }
         NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager == null) return;
         if (Build.VERSION.SDK_INT >= 26) manager.createNotificationChannel(new NotificationChannel("N1", "SMS status", NotificationManager.IMPORTANCE_DEFAULT));
         NotificationCompat.Builder notification = new NotificationCompat.Builder(context, "N1").setSmallIcon(android.R.drawable.stat_notify_chat).setContentTitle(title).setContentText(message).setAutoCancel(true);
         Intent launch = context.getPackageManager().getLaunchIntentForPackage(context.getPackageName());
         if (launch != null) notification.setContentIntent(PendingIntent.getActivity(context, 0, launch, PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE));
-        manager.notify(0, notification.build());
+        try {
+            manager.notify(0, notification.build());
+        } catch (SecurityException ignored) {
+        }
     }
-    @Override public void stop() {}
+    private synchronized ExecutorService ensureMmsExecutor() {
+        if (mmsExecutor == null || mmsExecutor.isShutdown()) {
+            AtomicInteger seq = new AtomicInteger(1);
+            mmsExecutor = Executors.newFixedThreadPool(2, runnable -> {
+                Thread t = new Thread(runnable, "SIMP-mms-send-" + seq.getAndIncrement());
+                t.setDaemon(true);
+                return t;
+            });
+        }
+        return mmsExecutor;
+    }
+
+    @Override
+    public void executeAsync(String type, JsonObject params, ResultCallback callback) {
+        if ("mms.send".equals(type)) {
+            final JsonObject copy = params != null ? params.deepCopy() : new JsonObject();
+            try {
+                ensureMmsExecutor().execute(() -> {
+                    try {
+                        JsonObject res = mmsTask.run(copy);
+                        callback.succeeded(res);
+                    } catch (Throwable t) {
+                        callback.failed(t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+                    }
+                });
+            } catch (Throwable t) {
+                callback.failed(t.getMessage() == null ? t.getClass().getSimpleName() : t.getMessage());
+            }
+            return;
+        }
+        CapabilityProvider.super.executeAsync(type, params, callback);
+    }
+
+    @Override
+    public void stop() {
+        ExecutorService exec;
+        ScheduledExecutorService recon;
+        synchronized (this) {
+            exec = mmsExecutor;
+            mmsExecutor = null;
+            recon = reconcileExecutor;
+            reconcileExecutor = null;
+        }
+        if (exec != null) {
+            exec.shutdownNow();
+        }
+        if (recon != null) {
+            recon.shutdownNow();
+        }
+    }
 }

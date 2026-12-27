@@ -30,6 +30,12 @@ import java.util.List;
 final class ShellClipboardBridge {
     private static final String TAG = "SIMP-ShellClip";
     static final String SHELL_PACKAGE = "com.android.shell";
+    // 131,072 UTF-16 code units (~256 KiB in Binder Parcel): safely below Android's 1 MiB Binder
+    // transaction buffer while strictly larger than DataClipboardRepository.MAX_JSON_ESCAPED_TEXT_BYTES
+    // (96 KiB = 98,304 bytes) even for 100% 1-byte ASCII so downstream truncation detection always fires.
+    static final int MAX_BINDER_TEXT_CHARS = 128 * 1024;
+    static final int MAX_BINDER_MIME_TYPES = 64;
+    static final int MAX_BINDER_MIME_TOTAL_CHARS = 4_096;
 
     static final class ClipSnapshot {
         final String text;
@@ -66,11 +72,41 @@ final class ShellClipboardBridge {
                 // never opens a third-party ContentProvider URI placed on the clipboard.
                 CharSequence cs = item.getText();
                 if (cs != null) {
-                    text = cs.toString();
+                    text = boundForBinderIpc(cs, MAX_BINDER_TEXT_CHARS);
                 }
             }
         }
         return new ClipSnapshot(text, mimes);
+    }
+
+    /**
+     * Bounds a clipboard {@link CharSequence} to at most {@code maxChars} UTF-16 code units without
+     * ever splitting a surrogate pair, preventing Binder {@code TransactionTooLargeException} on
+     * multi-megabyte clipboards while preserving downstream truncation detection.
+     */
+    static String boundForBinderIpc(CharSequence cs) {
+        return boundForBinderIpc(cs, MAX_BINDER_TEXT_CHARS);
+    }
+
+    static String boundForBinderIpc(CharSequence cs, int maxChars) {
+        if (cs == null) {
+            return null;
+        }
+        if (maxChars <= 0) {
+            return "";
+        }
+        int len = cs.length();
+        if (len <= maxChars) {
+            return cs.toString();
+        }
+        int end = maxChars;
+        if (end > 0
+                && Character.isHighSurrogate(cs.charAt(end - 1))
+                && end < len
+                && Character.isLowSurrogate(cs.charAt(end))) {
+            end--;
+        }
+        return cs.subSequence(0, end).toString();
     }
 
     String getText() {
@@ -146,12 +182,19 @@ final class ShellClipboardBridge {
         if (count <= 0) {
             return new String[0];
         }
-        List<String> out = new ArrayList<>(count);
-        for (int i = 0; i < count; i++) {
+        int cappedCount = Math.min(count, MAX_BINDER_MIME_TYPES);
+        List<String> out = new ArrayList<>(cappedCount);
+        int totalChars = 0;
+        for (int i = 0; i < count && out.size() < MAX_BINDER_MIME_TYPES; i++) {
             String mime = desc.getMimeType(i);
-            if (mime != null && !mime.isEmpty()) {
-                out.add(mime);
+            if (mime == null || mime.isEmpty()) {
+                continue;
             }
+            if (totalChars + mime.length() > MAX_BINDER_MIME_TOTAL_CHARS) {
+                break;
+            }
+            out.add(mime);
+            totalChars += mime.length();
         }
         return out.toArray(new String[0]);
     }

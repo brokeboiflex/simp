@@ -41,11 +41,18 @@ class UsageError extends Error {}
 export function readDefaultSimNumber(env: Env): number | undefined {
   const raw = env.DEFAULT_SIM_NUMBER?.trim();
   if (!raw) return undefined;
-  if (!/^[1-9]\d*$/.test(raw))
+  if (!/^[1-9]\d*$/.test(raw)) {
     throw new ConfigError(
-      `DEFAULT_SIM_NUMBER must be a positive integer, got "${raw}"`,
+      `DEFAULT_SIM_NUMBER must be a positive integer from 1 to 8, got "${raw}"`,
     );
-  return Number(raw);
+  }
+  const num = Number(raw);
+  if (!Number.isSafeInteger(num) || num < 1 || num > 8) {
+    throw new ConfigError(
+      `DEFAULT_SIM_NUMBER must be a positive integer from 1 to 8, got "${raw}"`,
+    );
+  }
+  return num;
 }
 
 const kebab = (name: string) =>
@@ -157,14 +164,30 @@ function parseArgs(command: Command, args: string[]): Parsed {
     if (!field) {
       if (name === "url") parsed.url = raw;
       else parsed.inputSource = raw;
-    } else if (
-      field.schema.type === "array" &&
-      !raw.startsWith("[") &&
-      !takesJson(field.schema)
-    ) {
-      // Repeat the option for each item; a JSON array (e.g. []) replaces the list.
-      const list = parsed.values[field.name];
-      parsed.values[field.name] = [...(Array.isArray(list) ? list : []), raw];
+    } else if (field.schema.type === "array" && !takesJson(field.schema)) {
+      // Repeat the option for each item; a valid JSON string array (e.g. [] or ["sms"])
+      // replaces the list, while literal values starting with `[` (e.g. "[2026]-img.png")
+      // fall back to a literal string entry.
+      let jsonList: string[] | undefined;
+      if (raw.startsWith("[")) {
+        try {
+          const candidate = JSON.parse(raw);
+          if (
+            Array.isArray(candidate) &&
+            candidate.every((item) => typeof item === "string")
+          ) {
+            jsonList = candidate;
+          }
+        } catch {
+          // Not valid JSON; treat `raw` as a literal string item.
+        }
+      }
+      if (jsonList !== undefined) {
+        parsed.values[field.name] = jsonList;
+      } else {
+        const list = parsed.values[field.name];
+        parsed.values[field.name] = [...(Array.isArray(list) ? list : []), raw];
+      }
     } else {
       parsed.values[field.name] =
         field.schema.type === "array"

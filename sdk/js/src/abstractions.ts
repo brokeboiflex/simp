@@ -53,7 +53,7 @@ export interface DeviceUpdate {
   enabled?: boolean;
   /** Only ever `null`: an admin disable revokes the device key (spec/auth.md#revocation). */
   apiKeyHash?: null;
-  fcmToken?: string;
+  fcmToken?: string | null;
   brand?: string | null;
   manufacturer?: string | null;
   model?: string | null;
@@ -83,6 +83,7 @@ export interface SmsBatchUpdate {
 }
 
 export interface NewSms {
+  id?: string;
   deviceId: string;
   smsBatchId?: string | null;
   message: string | null;
@@ -96,6 +97,25 @@ export interface NewSms {
   metadata?: Record<string, unknown> | null;
   receivedAt?: Date | null;
   requestedAt?: Date | null;
+}
+
+export interface ReceiveInboundSmsInput {
+  id: string;
+  explicitSmsId: boolean;
+  deduplicateByTimestamp: boolean;
+  deviceId: string;
+  sender: string;
+  message: string;
+  subject: string | null;
+  attachments: MmsAttachment[] | null;
+  receivedAt: Date;
+  atomicWebhookEvent?: string;
+}
+
+export interface ReceiveInboundSmsResult {
+  sms: Sms;
+  created: boolean;
+  webhooksEnqueued?: boolean;
 }
 
 export interface NewMedia {
@@ -122,10 +142,32 @@ export interface SmsUpdate {
   errorMessage?: string | null;
 }
 
+export interface TransitionSmsStatusInput {
+  deviceId: string;
+  smsId: string;
+  requestedBatchId: string | null;
+  status: "pending" | "sent" | "delivered" | "failed";
+  patch: SmsUpdate;
+  sentAt?: Date;
+  onlyFromPending?: boolean;
+  atomicWebhookEvent?: string;
+}
+
+export interface TransitionSmsStatusResult {
+  sms: Sms;
+  transitioned: boolean;
+  webhooksEnqueued?: boolean;
+}
+
 export interface ListSmsOptions {
   type?: "sent" | "received" | "all";
   page?: number;
   limit?: number;
+}
+
+export interface StalePendingSmsCursor {
+  createdAt: Date;
+  id: string;
 }
 
 export interface NewWebhookSubscription {
@@ -165,6 +207,11 @@ export interface ListNotificationsOptions {
   event?: string;
 }
 
+export interface ClaimDueWebhookOptions {
+  maxPerSubscription?: number;
+  excludeSubscriptionIds?: string[];
+}
+
 export interface StatsTotals {
   totalSent: number;
   totalReceived: number;
@@ -193,13 +240,70 @@ export interface SmsStore {
 
   // messages
   create(input: NewSms): Promise<Sms>;
+  /**
+   * Optional atomic inbound SMS/MMS persistence in a single storage transaction:
+   * locks the owning `Device`, deduplicates phone retries, inserts the `RECEIVED`
+   * `Sms` row, increments `device.receivedSmsCount`, and (when paired with the
+   * same transactional `WebhookStore`) enqueues matching `WebhookNotification` rows.
+   */
+  receiveInbound?(
+    input: ReceiveInboundSmsInput,
+  ): Promise<ReceiveInboundSmsResult>;
+  /**
+   * Returns true only when `webhooks` is the native unaltered `WebhookStore`
+   * sharing the exact transactional database handle with this `SmsStore`.
+   */
+  canEnqueueWebhooksWith?(webhooks: WebhookStore): boolean;
+  /**
+   * Optional atomic batch + message insert in a single storage transaction so a
+   * transient storage failure during persistence rolls back cleanly without
+   * leaving partially inserted `pending` rows. Falls back to `createBatch` +
+   * `create` when omitted.
+   */
+  createBatchWithMessages?(
+    batch: NewSmsBatch,
+    messages: NewSms[],
+  ): Promise<{ batch: SmsBatch; messages: Sms[] }>;
   getById(id: string): Promise<Sms | null>;
   update(id: string, input: SmsUpdate): Promise<Sms | null>;
+  /**
+   * Optional atomic status transition + batch rollup. Transactional adapters implement this
+   * to prevent lost updates or duplicate webhook emissions across concurrent workers.
+   */
+  transitionStatus?(
+    input: TransitionSmsStatusInput,
+  ): Promise<TransitionSmsStatusResult>;
   listByDevice(
     deviceId: string,
     opts?: ListSmsOptions,
   ): Promise<Paginated<Sms>>;
   listForBatch(batchId: string): Promise<Sms[]>;
+  /**
+   * Optional indexed lookup of outbound (`type = "SENT"`) `Sms` rows for
+   * `deviceId` still in `status = "pending"` whose `COALESCE(requestedAt,
+   * createdAt) <= olderThan`, ordered by `(createdAt ASC, id ASC)` (default limit
+   * 200). When `cursor` is provided, returns rows strictly after
+   * `(cursor.createdAt, cursor.id)` so the gateway's `DISPATCH_INTERRUPTED` sweep
+   * can paginate past 500+ older command-backed `pending` rows without starving
+   * newer orphaned sends.
+   */
+  listStalePendingSent?(
+    deviceId: string,
+    olderThan: Date,
+    limit?: number,
+    cursor?: StalePendingSmsCursor,
+  ): Promise<Sms[]>;
+  /**
+   * Optional cross-process live-dispatch guard held from before `SmsBatch`/`Sms`
+   * rows are inserted until command queueing finishes. Automatically released by
+   * the database when the session ends or the process crashes.
+   */
+  acquireDispatchGuard?(deviceId: string): Promise<() => Promise<void>>;
+  /**
+   * Optional non-blocking check returning `true` when any live process holds
+   * `acquireDispatchGuard(deviceId)`.
+   */
+  hasActiveDispatch?(deviceId: string): Promise<boolean>;
 
   // media
   /** Storage assigns `id` and `createdAt` and sets `size` to the byte length. */
@@ -233,6 +337,16 @@ export interface WebhookStore {
     opts?: ListNotificationsOptions,
   ): Promise<Paginated<WebhookNotification>>;
   listDueNotifications(limit: number): Promise<WebhookNotification[]>;
+  /**
+   * Optional atomic lease over due notifications so concurrent delivery workers do not
+   * double-deliver the same notification, with per-subscription fairness options so one
+   * slow or saturated subscriber cannot monopolize the claim window.
+   */
+  claimDueNotifications?(
+    limit: number,
+    leaseMs?: number,
+    options?: ClaimDueWebhookOptions,
+  ): Promise<WebhookNotification[]>;
   updateNotification(
     id: string,
     input: WebhookNotificationUpdate,

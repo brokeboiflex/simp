@@ -1,4 +1,4 @@
-import type { IncomingMessage, ServerResponse } from "node:http";
+import { STATUS_CODES, type IncomingMessage, type ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import {
   MAX_MEDIUM_JSON_BODY_BYTES,
@@ -7,6 +7,7 @@ import {
   MAX_SMALL_JSON_BODY_BYTES,
   MAX_STREAM_BYTES,
   MAX_WS_PAYLOAD_BYTES,
+  STREAM_READER_INCOMPLETE,
   type Gateway,
 } from "../gateway/index.js";
 
@@ -25,6 +26,8 @@ export interface NodeWebSocketServer {
 export interface NodeListenerOptions {
   /** Defaults to MAX_REQUEST_BODY_BYTES, which fits the largest MMS. */
   maxBodyBytes?: number;
+  /** Read timeout in ms for buffered non-stream JSON bodies (default 60000). */
+  bodyReadTimeoutMs?: number;
   /**
    * The raw body when a body parser already consumed the stream, such as Express
    * `express.json({ verify })` keeping a copy. Return undefined to read the stream.
@@ -32,41 +35,109 @@ export interface NodeListenerOptions {
   rawBody?: (req: IncomingMessage) => Uint8Array | undefined;
 }
 
+function parseSafeHost(rawHost: string | string[] | undefined): string {
+  if (rawHost === undefined) return "localhost";
+  if (Array.isArray(rawHost)) {
+    if (rawHost.length !== 1) {
+      throw new BodyReadError(400, "Duplicate Host header");
+    }
+    rawHost = rawHost[0];
+  }
+  const trimmed = (rawHost ?? "").trim();
+  if (
+    trimmed.length === 0 ||
+    /[\s/\\?#@\u0000-\u001f\u007f]/.test(trimmed)
+  ) {
+    throw new BodyReadError(400, "Invalid Host header");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(`http://${trimmed}`);
+  } catch {
+    throw new BodyReadError(400, "Invalid Host header");
+  }
+  if (
+    parsed.pathname !== "/" ||
+    parsed.username !== "" ||
+    parsed.password !== "" ||
+    parsed.search !== "" ||
+    parsed.hash !== ""
+  ) {
+    throw new BodyReadError(400, "Invalid Host header");
+  }
+  return parsed.host;
+}
+
 function buildHeaders(req: IncomingMessage) {
   const headers = new Headers();
-  for (const [name, value] of Object.entries(req.headers))
-    for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value])
-      headers.append(name, item);
+  for (const [name, value] of Object.entries(req.headers)) {
+    for (const item of Array.isArray(value) ? value : value === undefined ? [] : [value]) {
+      try {
+        headers.append(name, item);
+      } catch {
+        throw new BodyReadError(400, "Invalid request header");
+      }
+    }
+  }
   return headers;
 }
 
 function requestUrl(req: IncomingMessage) {
-  return new URL(req.url ?? "/", `http://${req.headers.host ?? "localhost"}`);
+  const host = parseSafeHost(req.headers.host);
+  const rawTarget = req.url ?? "/";
+  try {
+    if (rawTarget.startsWith("/")) {
+      return new URL(`http://${host}${rawTarget}`);
+    }
+    if (/^https?:\/\//i.test(rawTarget)) {
+      return new URL(rawTarget);
+    }
+  } catch {
+    throw new BodyReadError(400, "Invalid request URL");
+  }
+  throw new BodyReadError(400, "Invalid request URL");
 }
 
 function toRequest(req: IncomingMessage, body?: Uint8Array) {
-  return new Request(requestUrl(req).toString(), {
-    method: req.method,
-    headers: buildHeaders(req),
-    body: body?.byteLength ? body : undefined,
-  });
+  const url = requestUrl(req).toString();
+  const headers = buildHeaders(req);
+  try {
+    return new Request(url, {
+      method: req.method,
+      headers,
+      body: body?.byteLength ? body : undefined,
+    });
+  } catch {
+    throw new BodyReadError(400, "Invalid HTTP request");
+  }
 }
 
-function routePathParts(req: IncomingMessage): string[] {
-  const pathname = requestUrl(req).pathname
-    .replace(/^\/api\/v1\/sender(?=\/|$)/, "")
-    .replace(/^\/gateway(?=\/|$)/, "");
-  return pathname
-    .split("/")
+function decodeNodePathSegments(req: IncomingMessage): string[] {
+  const rawSegments = requestUrl(req)
+    .pathname.split("/")
     .filter(Boolean)
-    .map((p) => p.toLowerCase());
+    .map((seg) => {
+      try {
+        return decodeURIComponent(seg);
+      } catch {
+        throw new BodyReadError(400, "Malformed URL path");
+      }
+    });
+  if (
+    rawSegments.length >= 3 &&
+    rawSegments[0]?.toLowerCase() === "api" &&
+    rawSegments[1]?.toLowerCase() === "v1" &&
+    rawSegments[2]?.toLowerCase() === "sender"
+  ) {
+    return rawSegments.slice(3);
+  }
+  if (rawSegments.length >= 1 && rawSegments[0]?.toLowerCase() === "gateway") {
+    return rawSegments.slice(1);
+  }
+  return rawSegments;
 }
 
-function streamPairKey(req: IncomingMessage): string | undefined {
-  const pathname = requestUrl(req).pathname
-    .replace(/^\/api\/v1\/sender(?=\/|$)/, "")
-    .replace(/^\/gateway(?=\/|$)/, "");
-  const parts = pathname.split("/").filter(Boolean);
+function streamPairKeyFromSegments(parts: string[]): string | undefined {
   if (
     parts.length === 4 &&
     parts[0]?.toLowerCase() === "devices" &&
@@ -89,8 +160,8 @@ function hasConnectionClose(
     .some((token) => token.trim().toLowerCase() === "close");
 }
 
-function routeBodyLimit(req: IncomingMessage): number {
-  const parts = routePathParts(req);
+function routeBodyLimitFromSegments(rawParts: string[]): number {
+  const parts = rawParts.map((p) => p.toLowerCase());
   if (
     parts.length === 3 &&
     parts[0] === "devices" &&
@@ -124,97 +195,145 @@ class BodyReadError extends Error {
  * HTTP socket before the ServerResponse has written a `4xx`/`5xx` error payload.
  */
 function incomingToWebStream(req: IncomingMessage): ReadableStream<Uint8Array> {
+  const queued: Buffer[] = [];
+  let ended = req.readableEnded;
+  let closed = Boolean((req as { closed?: boolean }).closed) || req.destroyed;
+  let streamErr: Error | undefined =
+    req.aborted || (req.destroyed && !req.complete)
+      ? new Error("Request aborted")
+      : ended && !req.complete
+        ? new Error("Request truncated")
+        : undefined;
   let cancelled = false;
-  let closed = Boolean((req as { closed?: boolean }).closed);
-  let cleanupWait: (() => void) | undefined;
+  let cleanedUp = false;
+  let wake: (() => void) | undefined;
+
+  const pauseIngress = () => {
+    req.pause();
+    if (!ended && !closed && !req.complete && !req.readableEnded) {
+      req.socket?.pause?.();
+    }
+  };
+  const resumeIngress = () => {
+    req.socket?.resume?.();
+    req.resume();
+  };
+  pauseIngress();
+
+  const notifyWake = () => {
+    const fn = wake;
+    wake = undefined;
+    fn?.();
+  };
+  const cleanup = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    req.off("data", onData);
+    req.off("end", onEnd);
+    req.off("aborted", onAborted);
+    req.off("error", onError);
+    req.off("close", onClose);
+  };
+  const onData = (chunk: Buffer | Uint8Array) => {
+    const buf = Buffer.isBuffer(chunk)
+      ? chunk
+      : Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    if (buf.byteLength > 0) {
+      queued.push(buf);
+    }
+    pauseIngress();
+    notifyWake();
+  };
+  const onEnd = () => {
+    ended = true;
+    if (!req.complete && !streamErr) {
+      streamErr = new Error("Request truncated");
+    }
+    cleanup();
+    notifyWake();
+  };
+  const onAborted = () => {
+    closed = true;
+    if (!streamErr) {
+      streamErr = new Error("Request aborted");
+    }
+    cleanup();
+    notifyWake();
+  };
+  const onError = (err: Error) => {
+    closed = true;
+    if (!streamErr) {
+      streamErr = err;
+    }
+    cleanup();
+    notifyWake();
+  };
+  const onClose = () => {
+    closed = true;
+    if (!ended && !req.complete && !streamErr) {
+      streamErr = new Error("Request closed before EOF");
+    }
+    cleanup();
+    notifyWake();
+  };
+
+  if (!ended && !closed && !streamErr) {
+    req.on("data", onData);
+    req.on("end", onEnd);
+    req.on("aborted", onAborted);
+    req.on("error", onError);
+    req.on("close", onClose);
+    pauseIngress();
+  }
+
   return new ReadableStream<Uint8Array>(
     {
       async pull(controller) {
         while (!cancelled) {
+          if (queued.length > 0) {
+            const chunk = queued.shift()!;
+            pauseIngress();
+            if (queued.length === 0 && (ended || closed || streamErr)) {
+              cleanup();
+            }
+            controller.enqueue(
+              new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength),
+            );
+            return;
+          }
+          if (streamErr) {
+            cleanup();
+            controller.error(streamErr);
+            return;
+          }
           if (req.aborted || (req.destroyed && !req.complete)) {
-            closed = true;
+            cleanup();
             controller.error(new Error("Request aborted"));
             return;
           }
-          const chunk = req.read() as Buffer | null;
-          if (chunk !== null) {
-            if (chunk.byteLength > 0) {
-              controller.enqueue(
-                new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength),
-              );
-              return;
-            }
-            continue;
-          }
           if (
+            ended ||
             closed ||
             (req as { closed?: boolean }).closed ||
             req.destroyed ||
             req.readableEnded
           ) {
-            closed = true;
+            cleanup();
             if (!req.complete) controller.error(new Error("Request truncated"));
             else controller.close();
             return;
           }
-          try {
-            await new Promise<void>((resolve, reject) => {
-              const onReadable = () => {
-                done();
-                resolve();
-              };
-              const onEnd = () => {
-                done();
-                resolve();
-              };
-              const onAbort = () => {
-                closed = true;
-                done();
-                reject(new Error("Request aborted"));
-              };
-              const onError = (err: Error) => {
-                closed = true;
-                done();
-                reject(err);
-              };
-              const onClose = () => {
-                closed = true;
-                done();
-                if (!req.complete) reject(new Error("Request closed before EOF"));
-                else resolve();
-              };
-              const done = () => {
-                cleanupWait = undefined;
-                req.off("readable", onReadable);
-                req.off("end", onEnd);
-                req.off("aborted", onAbort);
-                req.off("error", onError);
-                req.off("close", onClose);
-              };
-              cleanupWait = () => {
-                done();
-                resolve();
-              };
-              req.on("readable", onReadable);
-              req.on("end", onEnd);
-              req.on("aborted", onAbort);
-              req.on("error", onError);
-              req.on("close", onClose);
-            });
-          } catch (err) {
-            if (!cancelled) {
-              controller.error(
-                err instanceof Error ? err : new Error(String(err)),
-              );
-            }
-            return;
-          }
+          await new Promise<void>((resolve) => {
+            wake = resolve;
+            resumeIngress();
+          });
         }
       },
       cancel() {
         cancelled = true;
-        cleanupWait?.();
-        req.pause();
+        pauseIngress();
+        cleanup();
+        notifyWake();
       },
     },
     { highWaterMark: 0 },
@@ -249,7 +368,13 @@ function parseContentLength(
   return parsed;
 }
 
-async function readBody(req: IncomingMessage, limit: number): Promise<Uint8Array> {
+const DEFAULT_BODY_READ_TIMEOUT_MS = 60_000;
+
+async function readBody(
+  req: IncomingMessage,
+  limit: number,
+  timeoutMs = DEFAULT_BODY_READ_TIMEOUT_MS,
+): Promise<Uint8Array> {
   const expectedLength = parseContentLength(req, limit);
   if (req.aborted || (req.destroyed && !req.complete)) {
     throw new BodyReadError(400, "Request aborted");
@@ -264,7 +389,15 @@ async function readBody(req: IncomingMessage, limit: number): Promise<Uint8Array
     const chunks: Buffer[] = [];
     let total = 0;
     let settled = false;
+    const timer =
+      timeoutMs > 0
+        ? setTimeout(() => {
+            fail(new BodyReadError(408, "Request timeout"));
+          }, timeoutMs)
+        : undefined;
+    (timer as { unref?: () => void } | undefined)?.unref?.();
     const cleanup = () => {
+      if (timer !== undefined) clearTimeout(timer);
       req.off("data", onData);
       req.off("end", onEnd);
       req.off("aborted", onAborted);
@@ -381,28 +514,47 @@ async function handleStreamNodeRequest(
   };
 
   const isCloseReq = hasConnectionClose(req.headers.connection);
-  req.socket?.setTimeout?.(0);
+  const sock = req.socket;
+  sock?.setTimeout?.(0);
+  if ((sock as any)?.server?.requestTimeout === 300_000) {
+    (sock as any).server.requestTimeout = 0;
+  }
   const ac = new AbortController();
   let readerClosed = false;
+  let expectedGetBytes: number | undefined;
+  let getBytesDrained = 0;
+  let getStreamCompleted = false;
+  const isGetReaderSatisfied = () =>
+    getStreamCompleted ||
+    (expectedGetBytes !== undefined && getBytesDrained >= expectedGetBytes);
+  const abortStreamSignal = () => {
+    if (ac.signal.aborted) return;
+    if (req.method === "GET" && !isGetReaderSatisfied()) {
+      ac.abort(STREAM_READER_INCOMPLETE);
+    } else {
+      ac.abort();
+    }
+  };
   const onReqAbort = () => {
     readerClosed = true;
-    ac.abort();
+    abortStreamSignal();
   };
   const onReqClose = () => {
     if (!req.complete) {
       readerClosed = true;
-      ac.abort();
+      abortStreamSignal();
     }
   };
   const onResClose = () => {
     if (!res.writableEnded) {
       readerClosed = true;
-      ac.abort();
+      abortStreamSignal();
     }
   };
   req.on("aborted", onReqAbort);
   req.on("close", onReqClose);
   res.on("close", onResClose);
+  sock?.on("close", onResClose);
 
   try {
     const parsed = options.rawBody?.(req);
@@ -448,12 +600,19 @@ async function handleStreamNodeRequest(
     res.statusCode = response.status;
     response.headers.forEach((value, name) => res.setHeader(name, value));
     res.setHeader("Connection", "close");
-    if (response.status >= 400 && !req.complete) {
-      const destroyReq = () => {
-        if (!req.complete && !req.destroyed) req.destroy();
+    if (response.status >= 400) {
+      const closeErrorSocket = () => {
+        if (hasBody && (!req.complete || !req.readableEnded)) {
+          setImmediate(() => {
+            if (!req.destroyed) req.destroy();
+            if (res.socket && !res.socket.destroyed) res.socket.destroy();
+          });
+        } else if (res.socket && !res.socket.destroyed) {
+          res.socket.end();
+        }
       };
-      res.once("finish", destroyReq);
-      res.once("close", destroyReq);
+      res.once("finish", closeErrorSocket);
+      res.once("close", closeErrorSocket);
     }
 
     if (!response.body || req.method === "HEAD") {
@@ -462,21 +621,72 @@ async function handleStreamNodeRequest(
     }
 
     if (req.method === "GET" && response.status === 200) {
+      const rawExpectedCl = response.headers.get("content-length");
+      if (rawExpectedCl !== null && /^\d+$/.test(rawExpectedCl.trim())) {
+        const parsedCl = Number(rawExpectedCl.trim());
+        if (Number.isSafeInteger(parsedCl) && parsedCl >= 0) {
+          expectedGetBytes = parsedCl;
+        }
+      }
       res.flushHeaders?.();
       const reader = response.body.getReader();
       try {
         while (true) {
           const { done, value } = await reader.read();
-          if (done) break;
-          if (res.destroyed || res.writableEnded) {
-            await reader.cancel().catch(() => {});
+          if (done) {
+            if (readerClosed || res.destroyed || sock?.destroyed) {
+              readerClosed = true;
+              abortStreamSignal();
+              await reader
+                .cancel(
+                  isGetReaderSatisfied() ? undefined : STREAM_READER_INCOMPLETE,
+                )
+                .catch(() => {});
+              return;
+            }
+            getStreamCompleted = true;
+            break;
+          }
+          if (
+            readerClosed ||
+            ac.signal.aborted ||
+            res.destroyed ||
+            res.writableEnded ||
+            sock?.destroyed
+          ) {
+            readerClosed = true;
+            abortStreamSignal();
+            await reader.cancel(STREAM_READER_INCOMPLETE).catch(() => {});
             return;
           }
-          const ok = res.write(
-            Buffer.from(value.buffer, value.byteOffset, value.byteLength),
+          const buf = Buffer.from(
+            value.buffer,
+            value.byteOffset,
+            value.byteLength,
           );
+          const beforeProgress =
+            (sock?.bytesWritten ?? 0) +
+            (sock?.writableLength ?? 0) +
+            (res.writableLength ?? 0);
+          const ok = res.write(buf);
+          const afterProgress =
+            (sock?.bytesWritten ?? 0) +
+            (sock?.writableLength ?? 0) +
+            (res.writableLength ?? 0);
+          if (buf.byteLength > 0 && sock && afterProgress <= beforeProgress) {
+            // Bun's NodeHTTPResponse returns `true` without advancing `bytesWritten`
+            // once uSockets marks the response aborted before emitting `'close'`.
+            readerClosed = true;
+            ac.abort(STREAM_READER_INCOMPLETE);
+            await reader.cancel(STREAM_READER_INCOMPLETE).catch(() => {});
+            return;
+          }
           if (!ok) {
             await new Promise<void>((resolve, reject) => {
+              if (ac.signal.aborted || res.destroyed || sock?.destroyed) {
+                reject(new Error("Response closed while draining"));
+                return;
+              }
               const onDrain = () => {
                 cleanupDrain();
                 resolve();
@@ -493,12 +703,25 @@ async function handleStreamNodeRequest(
                 res.off("drain", onDrain);
                 res.off("close", onClose);
                 res.off("error", onError);
+                sock?.off("close", onClose);
+                sock?.off("error", onError);
+                ac.signal.removeEventListener("abort", onClose);
               };
               res.on("drain", onDrain);
               res.on("close", onClose);
               res.on("error", onError);
+              sock?.on("close", onClose);
+              sock?.on("error", onError);
+              ac.signal.addEventListener("abort", onClose, { once: true });
             });
           }
+          if (readerClosed || res.destroyed || sock?.destroyed) {
+            readerClosed = true;
+            ac.abort(STREAM_READER_INCOMPLETE);
+            await reader.cancel(STREAM_READER_INCOMPLETE).catch(() => {});
+            return;
+          }
+          getBytesDrained += buf.byteLength;
         }
         if (!res.destroyed && !res.writableEnded) {
           res.end();
@@ -507,7 +730,12 @@ async function handleStreamNodeRequest(
         if (!readerClosed && !res.destroyed && !isCloseReq) {
           setRecentAbortedGet(pairKey, Date.now() + 50);
         }
-        await reader.cancel().catch(() => {});
+        abortStreamSignal();
+        await reader
+          .cancel(
+            isGetReaderSatisfied() ? undefined : STREAM_READER_INCOMPLETE,
+          )
+          .catch(() => {});
         if (!res.destroyed) {
           res.destroy(err instanceof Error ? err : new Error(String(err)));
         }
@@ -526,6 +754,7 @@ async function handleStreamNodeRequest(
     req.off("aborted", onReqAbort);
     req.off("close", onReqClose);
     res.off("close", onResClose);
+    sock?.off("close", onResClose);
   }
 }
 
@@ -535,6 +764,7 @@ async function handleStreamNodeRequest(
  */
 export function nodeListener(gateway: Gateway, options: NodeListenerOptions = {}) {
   const limit = options.maxBodyBytes ?? MAX_REQUEST_BODY_BYTES;
+  const bodyReadTimeoutMs = options.bodyReadTimeoutMs ?? DEFAULT_BODY_READ_TIMEOUT_MS;
   const recentAbortedGets = new Map<string, number>();
   return async (req: IncomingMessage, res: ServerResponse) => {
     const ignoreStreamError = () => {};
@@ -542,7 +772,8 @@ export function nodeListener(gateway: Gateway, options: NodeListenerOptions = {}
     res.on("error", ignoreStreamError);
 
     try {
-      const pairKey = streamPairKey(req);
+      const segments = decodeNodePathSegments(req);
+      const pairKey = streamPairKeyFromSegments(segments);
       if (pairKey !== undefined) {
         await handleStreamNodeRequest(
           gateway,
@@ -554,7 +785,10 @@ export function nodeListener(gateway: Gateway, options: NodeListenerOptions = {}
         );
         return;
       }
-      const effectiveLimit = Math.min(limit, routeBodyLimit(req));
+      const effectiveLimit = Math.min(
+        limit,
+        routeBodyLimitFromSegments(segments),
+      );
       const hasBody = req.method !== "GET" && req.method !== "HEAD";
       let body: Uint8Array | undefined;
       if (hasBody) {
@@ -565,7 +799,7 @@ export function nodeListener(gateway: Gateway, options: NodeListenerOptions = {}
           }
           body = parsed;
         } else {
-          body = await readBody(req, effectiveLimit);
+          body = await readBody(req, effectiveLimit, bodyReadTimeoutMs);
         }
       }
       const response = await gateway.handle(toRequest(req, body));
@@ -588,7 +822,7 @@ export function nodeListener(gateway: Gateway, options: NodeListenerOptions = {}
           res,
           err.status,
           { success: false, error: err.message },
-          err.status === 413 || !req.complete,
+          err.status === 408 || err.status === 413 || !req.complete,
         );
         return;
       }
@@ -596,7 +830,7 @@ export function nodeListener(gateway: Gateway, options: NodeListenerOptions = {}
         req,
         res,
         500,
-        { error: "Internal server error" },
+        { success: false, error: "Internal server error" },
         true,
       );
     }
@@ -623,33 +857,195 @@ function toBinaryView(data: Buffer | ArrayBuffer | Buffer[], byteLength: number)
  * Node `upgrade` handler for a gateway over a `ws` server created with
  * `{ noServer: true, maxPayload: MAX_SCREEN_WS_PAYLOAD_BYTES }`.
  * Returns false for requests that are not SIMP sockets so the host can route them elsewhere.
- * The upgrade completes synchronously and the socket authorizes after opening, closing with 1008 on rejection.
+ * Authorizes the SIMP session before completing the HTTP 101 handshake, answering with the
+ * gateway's HTTP 4xx/5xx error response when unauthorized or disabled.
  * Control and audio sockets enforce `MAX_WS_PAYLOAD_BYTES` (256 KiB) per frame while `/screen/` allows up to 2 MiB.
  */
 export function nodeUpgrade(gateway: Gateway, server: NodeWebSocketServer) {
   return (req: IncomingMessage, socket: Duplex, head: Buffer): boolean => {
-    const session = gateway.accept(toRequest(req));
+    socket.on("error", () => {
+      if (!socket.destroyed) socket.destroy();
+    });
+    const writeHttpRejection = (
+      status: number,
+      headers: Headers | Record<string, string>,
+      bodyBytes: Uint8Array,
+    ) => {
+      queueMicrotask(() => {
+        const statusText = STATUS_CODES[status] ?? "Error";
+        const bodyBuf = Buffer.from(bodyBytes);
+        const entries =
+          headers instanceof Headers
+            ? Array.from(headers.entries())
+            : Object.entries(headers);
+        const bunRes = (socket as Duplex & { _httpMessage?: ServerResponse })
+          ._httpMessage;
+        if (bunRes && !bunRes.headersSent && !bunRes.writableEnded) {
+          try {
+            const outHeaders: Record<string, string> = {};
+            for (const [key, value] of entries) {
+              if (key.toLowerCase() === "transfer-encoding") continue;
+              outHeaders[key] = value;
+            }
+            outHeaders["Content-Length"] = String(bodyBuf.byteLength);
+            outHeaders["Connection"] = "close";
+            bunRes.writeHead(status, statusText, outHeaders);
+            bunRes.end(bodyBuf);
+            return;
+          } catch {
+            // Fall through to raw socket write on standard Node.js sockets.
+          }
+        }
+        let raw = `HTTP/1.1 ${status} ${statusText}\r\n`;
+        let hasContentLength = false;
+        let hasConnection = false;
+        for (const [key, value] of entries) {
+          const lower = key.toLowerCase();
+          if (lower === "transfer-encoding") continue;
+          if (lower === "content-length") hasContentLength = true;
+          if (lower === "connection") hasConnection = true;
+          raw += `${key}: ${value}\r\n`;
+        }
+        if (!hasContentLength) {
+          raw += `Content-Length: ${bodyBuf.byteLength}\r\n`;
+        }
+        if (!hasConnection) {
+          raw += "Connection: close\r\n";
+        }
+        raw += "\r\n";
+        const fullResponse = Buffer.concat([Buffer.from(raw, "utf8"), bodyBuf]);
+        try {
+          if (!socket.destroyed) {
+            socket.end(fullResponse);
+          }
+        } catch {
+          if (!socket.destroyed) socket.destroy();
+        }
+        const destroyTimer = setTimeout(() => {
+          if (!socket.destroyed) socket.destroy();
+        }, 2_000);
+        (destroyTimer as { unref?: () => void }).unref?.();
+      });
+    };
+    const rejectBadUpgrade = () => {
+      const bodyBytes = Buffer.from(
+        '{"success":false,"error":"Bad request"}',
+        "utf8",
+      );
+      writeHttpRejection(
+        400,
+        { "Content-Type": "application/json; charset=utf-8" },
+        bodyBytes,
+      );
+      return true;
+    };
+
+    if ((req.method ?? "GET").toUpperCase() !== "GET") {
+      return rejectBadUpgrade();
+    }
+    let session: ReturnType<Gateway["accept"]>;
+    try {
+      session = gateway.accept(toRequest(req));
+    } catch {
+      return rejectBadUpgrade();
+    }
     if (!session) return false;
     const limit = session.maxPayloadBytes ?? MAX_WS_PAYLOAD_BYTES;
-    server.handleUpgrade(req, socket, head, ws => {
-      session.open({ send: data => ws.send(data), close: (code, reason) => ws.close(code, reason), bufferedAmount: () => ws.bufferedAmount });
-      ws.on("message", (data: Buffer | ArrayBuffer | Buffer[], isBinary: boolean) => {
-        const byteLength = Array.isArray(data)
-          ? data.reduce((sum, chunk) => sum + chunk.byteLength, 0)
-          : data.byteLength;
-        if (byteLength > limit) {
-          ws.close(1009, "Message too big");
+
+    let socketClosed = false;
+    const onEarlyClose = () => {
+      socketClosed = true;
+    };
+    socket.once("close", onEarlyClose);
+
+    // Capture any pipelined TCP bytes arriving while async authorize() resolves.
+    const preUpgradeChunks: Buffer[] = head.length > 0 ? [head] : [];
+    let preUpgradeBytes = head.length;
+    let preUpgradeOverflow = false;
+    const onPreUpgradeData = (chunk: Buffer) => {
+      preUpgradeBytes += chunk.byteLength;
+      if (preUpgradeBytes > limit) {
+        preUpgradeOverflow = true;
+        if (!socket.destroyed) socket.destroy();
+        return;
+      }
+      preUpgradeChunks.push(chunk);
+    };
+    socket.on("data", onPreUpgradeData);
+
+    void session
+      .authorize()
+      .then(async (rejected) => {
+        socket.off("data", onPreUpgradeData);
+        socket.off("close", onEarlyClose);
+        if (socketClosed || socket.destroyed || preUpgradeOverflow) {
+          if (!socket.destroyed) socket.destroy();
           return;
         }
-        const view = toBinaryView(data, byteLength);
-        session.message(
-          isBinary
-            ? view
-            : Buffer.from(view.buffer, view.byteOffset, view.byteLength).toString("utf8"),
-        );
+        if (rejected) {
+          const bodyBytes = new Uint8Array(await rejected.arrayBuffer());
+          if (!socketClosed && !socket.destroyed) {
+            writeHttpRejection(rejected.status || 403, rejected.headers, bodyBytes);
+          }
+          return;
+        }
+        const fullHead =
+          preUpgradeChunks.length === 0
+            ? Buffer.alloc(0)
+            : preUpgradeChunks.length === 1
+              ? preUpgradeChunks[0]!
+              : Buffer.concat(preUpgradeChunks);
+        try {
+          server.handleUpgrade(req, socket, fullHead, (ws) => {
+            ws.on("error", () => {
+              try {
+                ws.close();
+              } catch {
+                // Ignore close errors after protocol/payload fault.
+              }
+              session.close();
+            });
+            session.open({
+              send: (data) => ws.send(data),
+              close: (code, reason) => ws.close(code, reason),
+              bufferedAmount: () => ws.bufferedAmount,
+            });
+            ws.on(
+              "message",
+              (data: Buffer | ArrayBuffer | Buffer[], isBinary: boolean) => {
+                const byteLength = Array.isArray(data)
+                  ? data.reduce((sum, chunk) => sum + chunk.byteLength, 0)
+                  : data.byteLength;
+                if (byteLength > limit) {
+                  ws.close(1009, "Message too big");
+                  return;
+                }
+                const view = toBinaryView(data, byteLength);
+                session.message(
+                  isBinary
+                    ? view
+                    : Buffer.from(
+                        view.buffer,
+                        view.byteOffset,
+                        view.byteLength,
+                      ).toString("utf8"),
+                );
+              },
+            );
+            ws.on("close", () => session.close());
+          });
+        } catch {
+          if (!socket.destroyed) socket.destroy();
+        }
+      })
+      .catch(() => {
+        socket.off("data", onPreUpgradeData);
+        socket.off("close", onEarlyClose);
+        if (!socketClosed && !socket.destroyed) {
+          rejectBadUpgrade();
+        }
       });
-      ws.on("close", () => session.close());
-    });
+
     return true;
   };
 }

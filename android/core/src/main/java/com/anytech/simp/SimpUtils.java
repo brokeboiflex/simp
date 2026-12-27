@@ -11,7 +11,6 @@ import android.telephony.SubscriptionManager;
 import android.telephony.TelephonyManager;
 import android.util.Log;
 
-import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
 
 import com.google.firebase.crashlytics.FirebaseCrashlytics;
@@ -30,15 +29,16 @@ public class SimpUtils {
     }
 
     public static List<SubscriptionInfo> getAvailableSimSlots(Context context) {
-
-        if (ActivityCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
+        if (ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) != PackageManager.PERMISSION_GRANTED) {
             return new ArrayList<>();
         }
-
-        SubscriptionManager subscriptionManager = SubscriptionManager.from(context);
-        List<SubscriptionInfo> subscriptions = subscriptionManager.getActiveSubscriptionInfoList();
-        return subscriptions != null ? subscriptions : new ArrayList<>();
-
+        try {
+            SubscriptionManager subscriptionManager = SubscriptionManager.from(context);
+            List<SubscriptionInfo> subscriptions = subscriptionManager.getActiveSubscriptionInfoList();
+            return subscriptions != null ? subscriptions : new ArrayList<>();
+        } catch (SecurityException e) {
+            return new ArrayList<>();
+        }
     }
 
     /**

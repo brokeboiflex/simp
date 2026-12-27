@@ -128,4 +128,99 @@ public class MmsPduTest {
         assertNull(MmsPdu.sendConfirmationStatus(new byte[]{(byte) 0x8C, (byte) 0x80, (byte) 0x92, (byte) 0x80}));
         assertNull(MmsPdu.sendConfirmationStatus(new byte[]{(byte) 0x8C, (byte) 0x81, (byte) 0x98, 'T'}));
     }
+
+    @Test(timeout = 1_000L)
+    public void rejectsCrafted32BitIntegerOverflowAndOverlongUintvarWithoutInfiniteLoop() {
+        // i=2 + 5-octet uintvar 0xFFFFFFFE (with i advancing to 7 -> 7 + 0xFFFFFFF9 == 0x1_0000_0000 -> int 0!)
+        byte[] wrapToZeroPdu = new byte[]{
+            (byte) 0x84, 0x1F, (byte) 0x8F, (byte) 0xFF, (byte) 0xFF, (byte) 0xFF, 0x79
+        };
+        assertNull(MmsPdu.sendConfirmationStatus(wrapToZeroPdu));
+
+        // 6-octet overlong uintvar (> 5 octets per WAP-230 8.1.2)
+        byte[] overlongUintvar = new byte[]{
+            (byte) 0x8C, (byte) 0x81,
+            (byte) 0x84, 0x1F, (byte) 0x81, (byte) 0x80, (byte) 0x80, (byte) 0x80, (byte) 0x80, 0x01,
+            (byte) 0x92, (byte) 0x80
+        };
+        assertNull(MmsPdu.sendConfirmationStatus(overlongUintvar));
+
+        // Declared uintvar length exceeds remaining PDU bytes
+        byte[] outOfBoundsLength = new byte[]{
+            (byte) 0x8C, (byte) 0x81, (byte) 0x84, 0x1F, 0x40, (byte) 0x92, (byte) 0x80
+        };
+        assertNull(MmsPdu.sendConfirmationStatus(outOfBoundsLength));
+
+        // Truncated 0x1F length-quote at end of array & truncated extension header (< 0x80)
+        assertNull(MmsPdu.sendConfirmationStatus(new byte[]{(byte) 0x8C, (byte) 0x81, (byte) 0x84, 0x1F}));
+        assertNull(MmsPdu.sendConfirmationStatus(new byte[]{'X', '-', 'E', 'x', 't', 0}));
+    }
+
+    @Test public void validatesMmsSmsIdsSweepsStalePdusAndAggregatesMultipartSentCallbacks() throws Exception {
+        assertTrue(MmsSender.isValidSmsId("sms_123-ABC_def"));
+        assertFalse(MmsSender.isValidSmsId(null));
+        assertFalse(MmsSender.isValidSmsId(""));
+        assertFalse(MmsSender.isValidSmsId("../PREF"));
+        assertFalse(MmsSender.isValidSmsId("id/with/slash"));
+        assertFalse(MmsSender.isValidSmsId(new String(new char[129]).replace('\0', 'a')));
+
+        try {
+            MmsSender.decodeBoundedMediaData("att1", null, null);
+            fail("Expected failure on null base64 media data");
+        } catch (MmsSender.Failure expected) {
+            assertEquals("MEDIA_UNAVAILABLE", expected.code);
+        }
+        try {
+            MmsSender.decodeBoundedMediaData("att2", "AAAA", (long) MmsSender.MAX_ATTACHMENT_BYTES + 1L);
+            fail("Expected failure on oversized attachment");
+        } catch (MmsSender.Failure expected) {
+            assertEquals("MMS_TOO_LARGE", expected.code);
+        }
+
+        java.io.File tmpCache = java.nio.file.Files.createTempDirectory("simp-mms-sweep-").toFile();
+        try {
+            java.io.File mmsDir = new java.io.File(tmpCache, "mms");
+            assertTrue(mmsDir.mkdirs());
+            long now = System.currentTimeMillis();
+            java.io.File stalePdu = new java.io.File(mmsDir, "stale_1.pdu");
+            java.io.File freshPdu = new java.io.File(mmsDir, "fresh_2.pdu");
+            assertTrue(stalePdu.createNewFile());
+            assertTrue(freshPdu.createNewFile());
+            assertTrue(stalePdu.setLastModified(now - MmsSender.STALE_PDU_MAX_AGE_MS - 10_000L));
+            assertTrue(freshPdu.setLastModified(now - 5_000L));
+
+            assertEquals(1, MmsSender.sweepStalePduFiles(tmpCache, now));
+            assertFalse(stalePdu.exists());
+            assertTrue(freshPdu.exists());
+        } finally {
+            for (java.io.File child : new java.io.File(tmpCache, "mms").listFiles() != null
+                    ? new java.io.File(tmpCache, "mms").listFiles() : new java.io.File[0]) {
+                child.delete();
+            }
+            new java.io.File(tmpCache, "mms").delete();
+            tmpCache.delete();
+        }
+
+        com.anytech.simp.receivers.SMSStatusReceiver.MultipartSentAggregator agg =
+                new com.anytech.simp.receivers.SMSStatusReceiver.MultipartSentAggregator();
+        assertEquals(
+                com.anytech.simp.receivers.SMSStatusReceiver.PartDecision.WAIT_FOR_MORE_PARTS,
+                agg.onPartResult("sms-mp-1", "+15550101", 0, 3, true, 1_000L));
+        assertEquals(
+                com.anytech.simp.receivers.SMSStatusReceiver.PartDecision.WAIT_FOR_MORE_PARTS,
+                agg.onPartResult("sms-mp-1", "+15550101", 2, 3, true, 1_010L));
+        assertEquals(
+                com.anytech.simp.receivers.SMSStatusReceiver.PartDecision.REPORT_ALL_SENT,
+                agg.onPartResult("sms-mp-1", "+15550101", 1, 3, true, 1_020L));
+
+        assertEquals(
+                com.anytech.simp.receivers.SMSStatusReceiver.PartDecision.WAIT_FOR_MORE_PARTS,
+                agg.onPartResult("sms-mp-fail", "+15550102", 0, 3, true, 2_000L));
+        assertEquals(
+                com.anytech.simp.receivers.SMSStatusReceiver.PartDecision.REPORT_FAILED_ONCE,
+                agg.onPartResult("sms-mp-fail", "+15550102", 1, 3, false, 2_010L));
+        assertEquals(
+                com.anytech.simp.receivers.SMSStatusReceiver.PartDecision.ALREADY_TERMINATED,
+                agg.onPartResult("sms-mp-fail", "+15550102", 2, 3, false, 2_020L));
+    }
 }

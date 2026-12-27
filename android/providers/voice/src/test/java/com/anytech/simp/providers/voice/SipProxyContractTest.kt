@@ -103,4 +103,80 @@ class SipProxyContractTest {
         assertTrue(outbound.from!!.contains("sip:simp@example.org"))
         assertEquals("+48123456789", outbound.callerNumber)
     }
+
+    @Test fun tlsSipTransportFramesMultiByteUtf8BodiesSplitMidCodepointAndCapsBufferAt64KiB() {
+        val body1 = "Cześć 👋 Zażółć gęślą jaźń — こんにちは世界 🌍!"
+        val msg1Raw = SipBuilder.message(
+            targetUri = "sip:1000@example.org",
+            fromUser = "simp",
+            domain = "example.org",
+            localIp = "192.168.1.2",
+            localPort = 5061,
+            callId = "utf8-msg-1",
+            cseq = 1,
+            body = body1,
+        )
+        val body2 = "Druga wiadomość 🚀 café naïve"
+        val msg2Raw = SipBuilder.message(
+            targetUri = "sip:1000@example.org",
+            fromUser = "simp",
+            domain = "example.org",
+            localIp = "192.168.1.2",
+            localPort = 5061,
+            callId = "utf8-msg-2",
+            cseq = 2,
+            body = body2,
+        )
+        // Prepend and interleave RFC 5626 bare CRLF keepalives, then stream 3 bytes at a time
+        // so 2-byte, 3-byte, and 4-byte UTF-8 sequences are sliced right across read() boundaries!
+        val wireBytes = ("\r\n\r\n" + msg1Raw + "\r\n" + msg2Raw).toByteArray(Charsets.UTF_8)
+        for (chunkSize in listOf(1, 3, 7, 64)) {
+            var pos = 0
+            val dripStream = object : java.io.InputStream() {
+                override fun read(): Int = if (pos >= wireBytes.size) -1 else (wireBytes[pos++].toInt() and 0xff)
+                override fun read(b: ByteArray, off: Int, len: Int): Int {
+                    if (pos >= wireBytes.size) return -1
+                    val n = minOf(len, chunkSize, wireBytes.size - pos)
+                    System.arraycopy(wireBytes, pos, b, off, n)
+                    pos += n
+                    return n
+                }
+            }
+            val transport = TlsSipTransport("pbx.example.org", 5061, dripStream)
+            val first = SipMessage.parse(transport.receive()!!.first)!!
+            val second = SipMessage.parse(transport.receive()!!.first)!!
+            assertEquals("Failed for chunkSize=$chunkSize", body1, first.body)
+            assertEquals("Failed for chunkSize=$chunkSize", body2, second.body)
+            assertEquals(body1.toByteArray(Charsets.UTF_8).size.toString(), first.header("content-length"))
+            assertEquals(body2.toByteArray(Charsets.UTF_8).size.toString(), second.header("content-length"))
+        }
+
+        // Verify invite and ok200 also emit UTF-8 byte Content-Length.
+        val utf8Host = "host-żółć.example.org"
+        val inviteRaw = SipBuilder.invite("sip:100@example.org", "simp", "example.org", utf8Host, 5061, "c-utf8", 1, 4000)
+        val parsedInvite = SipMessage.parse(inviteRaw)!!
+        assertEquals(parsedInvite.body.toByteArray(Charsets.UTF_8).size.toString(), parsedInvite.header("content-length"))
+        val okRaw = SipBuilder.ok200(parsedInvite, "simp", utf8Host, 5061, localRtpPort = 4002)
+        val parsedOk = SipMessage.parse(okRaw)!!
+        assertEquals(parsedOk.body.toByteArray(Charsets.UTF_8).size.toString(), parsedOk.header("content-length"))
+
+        // Unbounded header flood > 65_536 bytes without \r\n\r\n MUST throw IOException.
+        val floodBytes = ByteArray(TlsSipTransport.MAX_BUFFER_BYTES + 128) { 'A'.code.toByte() }
+        val floodTransport = TlsSipTransport("pbx.example.org", 5061, java.io.ByteArrayInputStream(floodBytes))
+        try {
+            floodTransport.receive()
+            fail("Expected IOException when TLS SIP frame exceeds 64 KiB cap")
+        } catch (_: java.io.IOException) {
+        }
+
+        // Oversized Content-Length (> 64 KiB or > Int.MAX_VALUE) MUST throw IOException immediately without smuggling.
+        val oversizedCl = ("MESSAGE sip:1@example.org SIP/2.0\r\nContent-Length: 999999999999\r\n\r\nsmuggled")
+            .toByteArray(Charsets.UTF_8)
+        val clTransport = TlsSipTransport("pbx.example.org", 5061, java.io.ByteArrayInputStream(oversizedCl))
+        try {
+            clTransport.receive()
+            fail("Expected IOException on oversized Content-Length")
+        } catch (_: java.io.IOException) {
+        }
+    }
 }

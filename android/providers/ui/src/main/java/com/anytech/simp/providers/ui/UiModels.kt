@@ -181,7 +181,11 @@ internal class SnapshotNode(
     val password: Boolean,
     val children: MutableList<SnapshotNode> = ArrayList(),
     val ref: UiNodeRef? = null,
+    val wasVisible: Boolean = true,
 ) {
+    @Volatile var mutatedText: String? = null
+    @Volatile var hasMutatedText: Boolean = false
+
     fun simpleClassName(): String = className.substringAfterLast('.').ifEmpty { className }
 
     fun shortResourceId(): String? = resourceId?.substringAfterLast(":id/")?.takeIf { it.isNotEmpty() }

@@ -5,7 +5,7 @@
 
 import type { MmsAttachment } from "./domain.js";
 import { badRequest } from "./errors.js";
-import { isUuid } from "./utils.js";
+import { hasInvalidText, isUuid, LONE_SURROGATE_RE } from "./utils.js";
 
 /** Most attachments one send or receive may carry. */
 export const MAX_MMS_ATTACHMENTS = 20;
@@ -25,9 +25,15 @@ const tooLong = (text: string, max: number) =>
   text.length > max && (text.length > 2 * max || [...text].length > max);
 
 const isContentType = (value: unknown): value is string =>
-  typeof value === "string" && value.length <= 127 && CONTENT_TYPE.test(value);
+  typeof value === "string" &&
+  value.length <= 127 &&
+  !hasInvalidText(value) &&
+  CONTENT_TYPE.test(value);
 const isName = (value: unknown): value is string =>
-  typeof value === "string" && !tooLong(value, 128) && NAME.test(value);
+  typeof value === "string" &&
+  !tooLong(value, 128) &&
+  !LONE_SURROGATE_RE.test(value) &&
+  NAME.test(value);
 
 export interface DecodedAttachment {
   contentType: string;
@@ -103,7 +109,8 @@ export function parseSubject(
   if (
     typeof value !== "string" ||
     value.length < minLength ||
-    tooLong(value, MAX_MMS_SUBJECT)
+    tooLong(value, MAX_MMS_SUBJECT) ||
+    hasInvalidText(value)
   )
     throw badRequest(
       `${label}subject must be ${minLength} to ${MAX_MMS_SUBJECT} characters`,

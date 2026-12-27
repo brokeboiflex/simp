@@ -1,13 +1,16 @@
 package com.anytech.simp.core;
 
+import android.Manifest;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
 import android.app.PendingIntent;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageManager;
 import android.os.Build;
 import androidx.core.app.NotificationCompat;
 import androidx.core.app.NotificationManagerCompat;
+import androidx.core.content.ContextCompat;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -64,7 +67,11 @@ public final class SetupAlerts {
             .setContentIntent(open)
             .addAction(0, alert.actionLabel, open)
             .setAutoCancel(false);
-        try { NotificationManagerCompat.from(context).notify(alert.key, 0, builder.build()); }
-        catch (SecurityException ignored) { /* Notifications denied: the main screen still shows the alert. */ }
+        if (Build.VERSION.SDK_INT < 33
+                || ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS)
+                        == PackageManager.PERMISSION_GRANTED) {
+            try { NotificationManagerCompat.from(context).notify(alert.key, 0, builder.build()); }
+            catch (SecurityException ignored) { /* Notifications denied: the main screen still shows the alert. */ }
+        }
     }
 }

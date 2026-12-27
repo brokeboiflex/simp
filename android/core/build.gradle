@@ -30,3 +30,6 @@ android.defaultConfig {
     buildConfigField 'boolean', 'PHONE_STATE_ENABLED', (rootProject.simpFeatures.any { it in ['sms', 'voice'] }).toString()
     buildConfigField 'String', 'PROVIDERS', groovy.json.JsonOutput.toJson(rootProject.simpFeatures.join(','))
 }
+if (!rootProject.simpFeatures.any { it in ['sms', 'voice', 'signals'] }) {
+    android.sourceSets.main.manifest.srcFile 'src/minimal/AndroidManifest.xml'
+}

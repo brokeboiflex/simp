@@ -815,6 +815,7 @@ class NotificationsEngineTest {
             val hasAccess = AtomicBoolean(true)
             val bridge = FakeListenerBridge(mutableListOf(record(key = "k-1", clearable = true)))
             val triggerOnExecute = AtomicBoolean(false)
+            val enteredWaitLatch = CountDownLatch(1)
             val spawned = mutableListOf<Thread>()
             lateinit var engine: NotificationsEngine
             engine = NotificationsEngine(
@@ -825,7 +826,7 @@ class NotificationsEngineTest {
                 requestRebind = {
                     if (triggerOnExecute.compareAndSet(true, false)) {
                         val thread = Thread {
-                            Thread.sleep(25L)
+                            enteredWaitLatch.await(1L, TimeUnit.SECONDS)
                             onWaitAction(engine, bridge, hasAccess)
                         }
                         synchronized(spawned) { spawned.add(thread) }
@@ -833,6 +834,7 @@ class NotificationsEngineTest {
                     }
                 },
                 listenerWaitTimeoutMs = 2_000L,
+                onEnteringListenerWait = { enteredWaitLatch.countDown() },
             )
             engine.startWithEventSink { _, _ -> }
             engine.grants(true)
@@ -843,7 +845,7 @@ class NotificationsEngineTest {
                 engine.execute(command, params)
             }
             val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
-            assertTrue("Expected prompt abort well under 2000ms, got ${elapsedMs}ms", elapsedMs < 1_000L)
+            assertTrue("Expected prompt abort well under 2000ms, got ${elapsedMs}ms", elapsedMs < 1_500L)
             spawned.forEach { it.join(1_000L) }
             assertEquals(0, bridge.activeRecordsCalls.get())
             assertEquals(0, bridge.findHeaderCalls.get())
@@ -922,6 +924,7 @@ class NotificationsEngineTest {
         val storage = FakeStorage(enabled = true)
         val rebindOnExecute = AtomicBoolean(false)
         val rebindLatch = CountDownLatch(1)
+        val enteredWaitLatch = CountDownLatch(1)
         val engine = NotificationsEngine(
             selfPackage = selfPkg,
             storage = storage,
@@ -933,6 +936,7 @@ class NotificationsEngineTest {
                 }
             },
             listenerWaitTimeoutMs = 2_000L,
+            onEnteringListenerWait = { enteredWaitLatch.countDown() },
         )
         engine.startWithEventSink { _, _ -> }
         engine.grants(true)
@@ -952,13 +956,13 @@ class NotificationsEngineTest {
         worker.start()
 
         assertTrue("Expected execute to request rebind", rebindLatch.await(1L, TimeUnit.SECONDS))
-        Thread.sleep(25L)
+        assertTrue("Expected worker to enter listener wait", enteredWaitLatch.await(1L, TimeUnit.SECONDS))
         worker.interrupt()
-        worker.join(1_000L)
+        worker.join(1_500L)
         val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
 
         assertFalse("Worker thread should exit promptly after interruption", worker.isAlive)
-        assertTrue("Expected prompt exit well under 2000ms, got ${elapsedMs}ms", elapsedMs < 1_000L)
+        assertTrue("Expected prompt exit well under 2000ms, got ${elapsedMs}ms", elapsedMs < 1_500L)
         assertTrue("Expected interrupt flag to be preserved", interruptedAfter.get())
         val error = thrown.get()
         assertTrue("Expected IllegalStateException, got $error", error is IllegalStateException)

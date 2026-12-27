@@ -3,6 +3,7 @@ package com.anytech.simp.providers.data
 import com.anytech.simp.core.JournalRecords
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
+import com.google.gson.JsonPrimitive
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -355,7 +356,7 @@ class DataContactsClipboardAppsTest {
         val hugeListed = engine.execute("data.contacts.list", json("{}"))
         assertEquals(1, hugeListed.get("count").asInt)
         assertTrue("Expected truncated=true when individual contact fields exceed safety bounds", hugeListed.get("truncated").asBoolean)
-        assertTrue(hugeListed.get("hasMore").asBoolean)
+        assertFalse("Single huge contact at end of list must report hasMore=false", hugeListed.get("hasMore").asBoolean)
         val returnedHuge = hugeListed.getAsJsonArray("contacts")[0].asJsonObject
         assertEquals(DataContactsRepository.MAX_CONTACT_PHONES, returnedHuge.getAsJsonArray("phones").size())
         assertEquals(DataContactsRepository.MAX_CONTACT_EMAILS, returnedHuge.getAsJsonArray("emails").size())
@@ -364,6 +365,23 @@ class DataContactsClipboardAppsTest {
         assertTrue(DataValidation.utf8ByteLength(hugeListed) <= DataValidation.MAX_INNER_RESULT_BYTES)
         val hugeWireFrame = JournalRecords.buildResult("b7ceac64-de1d-42fc-bddb-e8f659676987", "succeeded", null, hugeListed)
         assertTrue(DataValidation.utf8ByteLength(hugeWireFrame) <= JournalRecords.MAX_RESULT_BYTES)
+
+        // Adding a second contact after the huge contact: page 1 (limit=1) reports hasMore=true,
+        // while listing both in one page reports hasMore=false (and still truncated=true due to huge contact's fields).
+        contactsMap["lk_zeta"] = ContactRecord(
+            lookupKey = "lk_zeta",
+            contactId = 10_000L,
+            displayName = "Zeta Trailing Contact",
+        )
+        val hugePage1 = engine.execute("data.contacts.list", json("""{"limit":1,"offset":0}"""))
+        assertEquals(1, hugePage1.get("count").asInt)
+        assertTrue(hugePage1.get("truncated").asBoolean)
+        assertTrue("More contacts remain after offset+count", hugePage1.get("hasMore").asBoolean)
+
+        val bothContacts = engine.execute("data.contacts.list", json("""{"limit":10,"offset":0}"""))
+        assertEquals(2, bothContacts.get("count").asInt)
+        assertTrue(bothContacts.get("truncated").asBoolean)
+        assertFalse("All contacts returned -> hasMore must be false", bothContacts.get("hasMore").asBoolean)
 
         // Permission check
         contactsReadGranted = false
@@ -432,6 +450,47 @@ class DataContactsClipboardAppsTest {
         assertTrue("Truncated text must contain ZERO lone UTF-16 surrogates", DataValidation.isWellFormedNoNul(truncatedStr, 1, 40_000))
         val wireFrame = JournalRecords.buildResult("b7ceac64-de1d-42fc-bddb-e8f659676987", "succeeded", null, truncatedClip)
         assertTrue(DataValidation.utf8ByteLength(wireFrame) <= JournalRecords.MAX_RESULT_BYTES)
+
+        // U+2028 / U+2029 (3 UTF-8 bytes each, but 6 ASCII bytes in Gson's \u2028 / \u2029 escaping!)
+        // Without U+2028/U+2029 6-byte accounting, 20_000 pairs would serialize to 240 KiB in Gson and blow the 128 KiB wire cap!
+        clipSnapshot = RawClipboardSnapshot(
+            text = "\u2028\u2029".repeat(20_000),
+            mimeTypes = listOf("text/plain"),
+        )
+        val lineSepClip = engine.execute("data.clipboard.get", json("{}"))
+        assertTrue(lineSepClip.get("truncated").asBoolean)
+        val lineSepText = lineSepClip.get("text").asString
+        assertTrue(
+            DataValidation.utf8ByteLength(JsonPrimitive(lineSepText)) - 2 <=
+                DataClipboardRepository.MAX_JSON_ESCAPED_TEXT_BYTES,
+        )
+        val lineSepWireFrame = JournalRecords.buildResult("b7ceac64-de1d-42fc-bddb-e8f659676987", "succeeded", null, lineSepClip)
+        assertTrue(DataValidation.utf8ByteLength(lineSepWireFrame) <= JournalRecords.MAX_RESULT_BYTES)
+
+        // Pathological ClipDescription with hundreds of huge MIME types + max-size text MUST cap
+        // serialized mimeTypes <= 2048 bytes and keep the entire inner result <= MAX_INNER_RESULT_BYTES!
+        val pathologicalMimes = (1..400).map { idx ->
+            "application/vnd.acme.pathological-mime-entry-${"x".repeat(60)}-$idx"
+        }
+        clipSnapshot = RawClipboardSnapshot(
+            text = "A".repeat(128 * 1024),
+            mimeTypes = pathologicalMimes,
+        )
+        val cappedMimeClip = engine.execute("data.clipboard.get", json("{}"))
+        assertTrue(cappedMimeClip.get("hasText").asBoolean)
+        assertTrue(cappedMimeClip.get("truncated").asBoolean)
+        val mimeArr = cappedMimeClip.getAsJsonArray("mimeTypes")
+        assertTrue(mimeArr.size() in 1 until pathologicalMimes.size)
+        assertTrue(
+            "Serialized mimeTypes JSON must stay <= MAX_MIME_TYPES_JSON_BYTES",
+            DataValidation.utf8ByteLength(mimeArr) <= DataClipboardRepository.MAX_MIME_TYPES_JSON_BYTES,
+        )
+        assertTrue(
+            "Inner clipboard result must stay <= MAX_INNER_RESULT_BYTES",
+            DataValidation.utf8ByteLength(cappedMimeClip) <= DataValidation.MAX_INNER_RESULT_BYTES,
+        )
+        val mimeWireFrame = JournalRecords.buildResult("b7ceac64-de1d-42fc-bddb-e8f659676987", "succeeded", null, cappedMimeClip)
+        assertTrue(DataValidation.utf8ByteLength(mimeWireFrame) <= JournalRecords.MAX_RESULT_BYTES)
 
         // Background Android 10+ without PrivilegedBroker fails cleanly with privilege_unavailable
         clipBackendPrivileged = false
@@ -695,6 +754,66 @@ class DataContactsClipboardAppsTest {
         assertTrue(committed.get())
 
         engine.stop()
+    }
+
+    @Test
+    fun pumpApkStreamOverReliablePipeCleansUpPipeAndAbortHookOnRejectedExecutionException() {
+        val shutDownPool = java.util.concurrent.Executors.newSingleThreadExecutor()
+        shutDownPool.shutdownNow()
+
+        val readerClosed = AtomicBoolean(false)
+        val writerFailed = AtomicBoolean(false)
+        val writerFinishedCleanly = AtomicBoolean(false)
+        val httpAborted = AtomicBoolean(false)
+        val hookHistory = ArrayList<Boolean>() // true = registered, false = cleared (null)
+
+        val trackingPipe = object : ReliableApkPipe {
+            override fun writeChunk(buf: ByteArray, off: Int, len: Int) {
+                fail("writeChunk must not be called when pool.submit rejects")
+            }
+
+            override fun finishWriterCleanly() {
+                writerFinishedCleanly.set(true)
+            }
+
+            override fun failWriter(reason: String) {
+                writerFailed.set(true)
+            }
+
+            override fun invokeBroker(allowDowngrade: Boolean, grantRuntimePermissions: Boolean): String =
+                error("invokeBroker must not run on shut-down pool")
+
+            override fun closeReaderQuietly() {
+                readerClosed.set(true)
+            }
+        }
+
+        try {
+            DataStreamClient.pumpApkStreamOverReliablePipe(
+                pool = shutDownPool,
+                pipe = trackingPipe,
+                httpInput = java.io.ByteArrayInputStream("apk-bytes".toByteArray()),
+                declaredLength = 9L,
+                allowDowngrade = false,
+                grantRuntimePermissions = false,
+                onAbortHttp = { httpAborted.set(true) },
+                isAborted = { false },
+                registerAbortHook = { hook -> hookHistory.add(hook != null) },
+            )
+            fail("Expected RejectedExecutionException when submitting to shut-down ExecutorService")
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            // expected
+        }
+
+        assertTrue("Reader FD must be closed on RejectedExecutionException", readerClosed.get())
+        assertTrue("Writer FD must be failed/closed on RejectedExecutionException", writerFailed.get())
+        assertFalse("Writer must NOT finish cleanly on RejectedExecutionException", writerFinishedCleanly.get())
+        assertTrue("HTTP call must be aborted on RejectedExecutionException", httpAborted.get())
+        assertEquals(
+            "Abort hook must be registered then cleared with null in finally",
+            listOf(true, false),
+            hookHistory,
+        )
     }
 
     /**

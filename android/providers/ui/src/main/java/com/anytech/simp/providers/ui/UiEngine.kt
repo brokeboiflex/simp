@@ -545,7 +545,7 @@ class UiEngine internal constructor(
         }
 
         val resolved = when (val target = params.target) {
-            is TapTarget.Node -> resolveCachedNode(target.snapshotId, target.nodeId)
+            is TapTarget.Node -> resolveCachedNode(backend, target.snapshotId, target.nodeId)
             is TapTarget.Selector -> selectNodeFromFreshSnapshot(backend, target.selector, target.index, abortFlag)
             is TapTarget.Coords -> error("unreachable")
         }
@@ -650,7 +650,7 @@ class UiEngine internal constructor(
         val ownedRef: UiNodeRef?
         when (val target = params.target) {
             is TypeTarget.Node -> {
-                resolved = resolveCachedNode(target.snapshotId, target.nodeId)
+                resolved = resolveCachedNode(backend, target.snapshotId, target.nodeId)
                 ownedRef = null
             }
             is TypeTarget.Selector -> {
@@ -697,6 +697,10 @@ class UiEngine internal constructor(
             }
             val updated = node.performAction(UiActions.ACTION_SET_TEXT, finalText)
             check(updated) { "Target node refused text entry" }
+            if (resolved.snapshotNode != null && !node.password) {
+                resolved.snapshotNode.mutatedText = finalText.takeIf { it.isNotEmpty() }
+                resolved.snapshotNode.hasMutatedText = true
+            }
 
             var submitted = false
             if (params.submit) {
@@ -812,7 +816,7 @@ class UiEngine internal constructor(
         val deadlineNs = nanoClock() + TimeUnit.MILLISECONDS.toNanos(params.timeoutMs)
 
         val explicitTarget = if (params.snapshotId != null && params.nodeId != null) {
-            resolveCachedNode(params.snapshotId, params.nodeId)
+            resolveCachedNode(backend, params.snapshotId, params.nodeId)
         } else {
             null
         }
@@ -913,6 +917,15 @@ class UiEngine internal constructor(
                     false
                 }
                 check(refreshed) { "Scroll container node is stale; re-run ui.tree or ui.find" }
+                if (explicitTarget.snapshotNode != null) {
+                    verifyNodeIdentity(
+                        backend = backend,
+                        node = explicitTarget.snapshotNode,
+                        ref = targetNode,
+                        verifyContent = false,
+                        staleMessage = "Scroll container node is stale; re-run ui.tree or ui.find",
+                    )
+                }
             }
             if (targetNode.packageName == selfPackage) {
                 throw IllegalStateException("Refusing to scroll SIMP's own window")
@@ -1345,9 +1358,52 @@ class UiEngine internal constructor(
         val bounds: IntBox,
         val snapshotId: String?,
         val nodeId: Int?,
+        val snapshotNode: SnapshotNode? = null,
     )
 
-    private fun resolveCachedNode(snapshotId: String, nodeId: Int): ResolvedNode {
+    private fun verifyNodeIdentity(
+        backend: UiBackend,
+        node: SnapshotNode,
+        ref: UiNodeRef,
+        verifyContent: Boolean,
+        staleMessage: String = "Snapshot node is stale; re-run ui.tree or ui.find",
+    ) {
+        if (ref.packageName == selfPackage) {
+            throw IllegalStateException("Refusing to target SIMP's own window")
+        }
+        val curResourceId = ref.resourceId?.takeIf { it.isNotEmpty() }
+        val structuralMatch = ref.packageName == node.packageName &&
+            ref.className == node.className &&
+            curResourceId == node.resourceId &&
+            ref.password == node.password &&
+            (!node.wasVisible || ref.visibleToUser || isInsideWebView(ref))
+        if (!structuralMatch) {
+            throw IllegalStateException(staleMessage)
+        }
+        if (verifyContent) {
+            val apiLevel = backend.apiLevel()
+            val curDesc = UiSnapshotBuilder.extractNormalizedDesc(ref)
+            val curHint = UiSnapshotBuilder.extractNormalizedHint(ref, apiLevel)
+            val curText = UiSnapshotBuilder.extractNormalizedText(ref, apiLevel)
+            val expectedTextMatch = if (node.password) {
+                true
+            } else if (node.hasMutatedText) {
+                curText == node.mutatedText || curText == node.text
+            } else {
+                curText == node.text
+            }
+            if (!expectedTextMatch || curDesc != node.contentDescription || curHint != node.hintText) {
+                throw IllegalStateException(staleMessage)
+            }
+        }
+    }
+
+    private fun resolveCachedNode(
+        backend: UiBackend,
+        snapshotId: String,
+        nodeId: Int,
+        verifyContent: Boolean = true,
+    ): ResolvedNode {
         val node = cache.getNode(snapshotId, nodeId)
             ?: throw IllegalStateException("Stale or unknown snapshotId/nodeId; re-run ui.tree or ui.find")
         val ref = node.ref ?: throw IllegalStateException("Snapshot node reference is no longer available")
@@ -1357,10 +1413,8 @@ class UiEngine internal constructor(
             false
         }
         check(refreshed) { "Snapshot node is stale; re-run ui.tree or ui.find" }
-        if (ref.packageName == selfPackage) {
-            throw IllegalStateException("Refusing to target SIMP's own window")
-        }
-        return ResolvedNode(ref, ref.boundsInScreen, snapshotId, nodeId)
+        verifyNodeIdentity(backend, node, ref, verifyContent)
+        return ResolvedNode(ref, ref.boundsInScreen, snapshotId, nodeId, node)
     }
 
     private fun selectNodeFromFreshSnapshot(
@@ -1376,7 +1430,7 @@ class UiEngine internal constructor(
             throw IllegalStateException("No matching element found at index $index")
         }
         val (snapshotId, retained) = retainSingleMatch(built, chosen)
-        return ResolvedNode(retained.ref, retained.bounds, snapshotId, retained.id)
+        return ResolvedNode(retained.ref, retained.bounds, snapshotId, retained.id, retained)
     }
 
     private fun findFirstMatch(

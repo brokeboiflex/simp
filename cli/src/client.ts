@@ -35,7 +35,7 @@ export interface Client {
   request(
     method: string,
     path: string,
-    options?: { query?: Query; body?: unknown },
+    options?: { query?: Query; body?: unknown; signal?: AbortSignal },
   ): Promise<unknown>;
   /** Opens a binary download stream against `/devices/{id}/streams/{streamId}`. */
   getStream(
@@ -110,20 +110,24 @@ export function createClient({
 
   return {
     url: base,
-    async request(method, path, { query, body } = {}) {
+    async request(method, path, { query, body, signal } = {}) {
       const target = new URL(path, base);
       for (const [key, value] of Object.entries(query ?? {}))
         if (value !== undefined) target.searchParams.set(key, String(value));
       const headers: Record<string, string> = {};
       if (secret) headers["x-server-secret"] = secret;
       if (body !== undefined) headers["Content-Type"] = "application/json";
+      const timeoutSignal = AbortSignal.timeout(timeoutMs);
+      const requestSignal = signal
+        ? AbortSignal.any([signal, timeoutSignal])
+        : timeoutSignal;
       const request = new Request(target.href, {
         method,
         headers,
         body: body === undefined ? undefined : JSON.stringify(body),
         // Following would resend the secret to the new origin and turn a POST into a GET.
         redirect: "manual",
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: requestSignal,
       });
       let response: Response;
       let text: string;
@@ -131,7 +135,10 @@ export function createClient({
         response = await send(request);
         text = await response.text();
       } catch (error) {
-        const reason = request.signal.aborted
+        if (signal?.aborted && signal.reason instanceof Error) {
+          throw signal.reason;
+        }
+        const reason = timeoutSignal.aborted
           ? `no answer within ${timeoutMs / 1000} s`
           : error instanceof Error
             ? error.message
@@ -163,39 +170,65 @@ export function createClient({
         Connection: "close",
       };
       if (secret) headers["x-server-secret"] = secret;
+      let headerAc: AbortController | undefined;
+      let headerTimer: ReturnType<typeof setTimeout> | undefined;
+      const clearHeaderTimer = () => {
+        if (headerTimer !== undefined) {
+          clearTimeout(headerTimer);
+          headerTimer = undefined;
+        }
+      };
+      if (!signal) {
+        headerAc = new AbortController();
+        headerTimer = setTimeout(() => {
+          headerTimer = undefined;
+          headerAc!.abort(new Error(`no answer within ${timeoutMs / 1000} s`));
+        }, timeoutMs);
+      }
       const request = new Request(target.href, {
         method: "GET",
         headers,
         redirect: "manual",
-        signal,
+        signal: signal ?? headerAc?.signal,
       });
       let response: Response;
       try {
         response = await send(request);
       } catch (error) {
+        clearHeaderTimer();
         if (signal?.aborted && signal.reason instanceof Error) {
           throw signal.reason;
         }
-        const reason =
-          error instanceof Error ? error.message : String(error);
+        const reason = headerAc?.signal.aborted
+          ? `no answer within ${timeoutMs / 1000} s`
+          : error instanceof Error
+            ? error.message
+            : String(error);
         throw new Error(`cannot reach ${base}: ${reason}`);
       }
       if (response.status >= 300 && response.status < 400) {
+        clearHeaderTimer();
         throwForRedirect(response);
       }
       if (!response.ok) {
-        if (signal?.aborted && signal.reason instanceof Error) {
-          throw signal.reason;
-        }
-        const text = await response.text().catch(() => "");
-        let parsed: any;
         try {
-          parsed = text ? JSON.parse(text) : undefined;
-        } catch {
-          parsed = undefined;
+          if (signal?.aborted && signal.reason instanceof Error) {
+            throw signal.reason;
+          }
+          const text = await response.text().catch(() => "");
+          let parsed: any;
+          try {
+            parsed = text ? JSON.parse(text) : undefined;
+          } catch {
+            parsed = undefined;
+          }
+          throwForHttpError(response, text, parsed);
+        } finally {
+          clearHeaderTimer();
         }
-        throwForHttpError(response, text, parsed);
       }
+      // Headers received cleanly; disarm connect/header timer so body streaming is not cut off.
+      clearHeaderTimer();
       const ct = response.headers.get("content-type") ?? "";
       if (
         !response.body ||
@@ -218,12 +251,65 @@ export function createClient({
       if (contentLength !== undefined) {
         headers["Content-Length"] = String(contentLength);
       }
+      let idleAc: AbortController | undefined;
+      let idleTimer: ReturnType<typeof setTimeout> | undefined;
+      const clearIdleTimer = () => {
+        if (idleTimer !== undefined) {
+          clearTimeout(idleTimer);
+          idleTimer = undefined;
+        }
+      };
+      const armIdleTimer = () => {
+        if (!idleAc) return;
+        clearIdleTimer();
+        idleTimer = setTimeout(() => {
+          idleTimer = undefined;
+          idleAc!.abort(new Error(`no answer within ${timeoutMs / 1000} s`));
+        }, timeoutMs);
+      };
+      let requestBody: NonNullable<RequestInit["body"]>;
+      if (body instanceof Uint8Array) {
+        if (!signal) {
+          idleAc = new AbortController();
+          armIdleTimer();
+        }
+        requestBody = Buffer.from(
+          body.buffer,
+          body.byteOffset,
+          body.byteLength,
+        );
+      } else if (!signal) {
+        idleAc = new AbortController();
+        armIdleTimer();
+        const upstream = body.getReader();
+        requestBody = new ReadableStream<Uint8Array>(
+          {
+            async pull(controller) {
+              armIdleTimer();
+              const { done, value } = await upstream.read();
+              armIdleTimer();
+              if (done) {
+                upstream.releaseLock();
+                controller.close();
+                return;
+              }
+              controller.enqueue(value);
+            },
+            cancel(reason) {
+              return upstream.cancel(reason).catch(() => {});
+            },
+          },
+          { highWaterMark: 0 },
+        );
+      } else {
+        requestBody = body;
+      }
       const init: RequestInit & { duplex?: "half" } = {
         method: "PUT",
         headers,
-        body: body instanceof Uint8Array ? Buffer.from(body.buffer, body.byteOffset, body.byteLength) : body,
+        body: requestBody,
         redirect: "manual",
-        signal,
+        signal: signal ?? idleAc?.signal,
       };
       if (!(body instanceof Uint8Array)) {
         init.duplex = "half";
@@ -233,14 +319,21 @@ export function createClient({
       let text: string;
       try {
         response = await send(request);
+        armIdleTimer();
         text = await response.text();
       } catch (error) {
+        clearIdleTimer();
         if (signal?.aborted && signal.reason instanceof Error) {
           throw signal.reason;
         }
-        const reason =
-          error instanceof Error ? error.message : String(error);
+        const reason = idleAc?.signal.aborted
+          ? `no answer within ${timeoutMs / 1000} s`
+          : error instanceof Error
+            ? error.message
+            : String(error);
         throw new Error(`cannot reach ${base}: ${reason}`);
+      } finally {
+        clearIdleTimer();
       }
       let parsed: any;
       try {

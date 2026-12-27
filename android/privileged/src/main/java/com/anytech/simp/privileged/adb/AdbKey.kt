@@ -43,9 +43,11 @@ internal class PreferenceAdbKeyStore(
     private val preferenceKey: String = "simp_adbkey",
 ) : AdbKeyStore {
     override fun put(bytes: ByteArray) {
-        preferences.edit()
-            .putString(preferenceKey, Base64.encodeToString(bytes, Base64.NO_WRAP))
-            .apply()
+        check(
+            preferences.edit()
+                .putString(preferenceKey, Base64.encodeToString(bytes, Base64.NO_WRAP))
+                .commit(),
+        ) { "Failed to persist encrypted ADB key" }
     }
 
     override fun get(): ByteArray? {

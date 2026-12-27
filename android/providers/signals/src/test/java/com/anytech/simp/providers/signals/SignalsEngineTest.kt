@@ -299,4 +299,59 @@ class SignalsEngineTest {
         assertTrue(callbackInvoked)
         assertNull(delivered)
     }
+
+    @Test
+    fun healthNeverBlocksCallerOnSynchronousCollectionAndServesCachedSnapshotOnceRefreshed() {
+        val queuedTasks = ArrayList<Runnable>()
+        var collectCalls = 0
+        val engine = SignalsEngine(
+            SignalsEngine.Dependencies(
+                getEnabled = { true },
+                setEnabled = {},
+                hasPhoneState = { true },
+                hasPhonePermissions = { true },
+                hasCallLogPermission = { false },
+                hasSmsLogPermission = { true },
+                collectSnapshot = {
+                    collectCalls++
+                    JsonObject().apply {
+                        addProperty("collectedAt", 1_700_000_050_000L)
+                        add("battery", JsonObject().apply { addProperty("level", 91); addProperty("charging", true) })
+                        add("network", JsonObject().apply { addProperty("connected", true); addProperty("transport", "wifi") })
+                        add("sims", JsonArray())
+                        add("permissions", JsonObject().apply {
+                            addProperty("phoneState", true)
+                            addProperty("callLog", false)
+                            addProperty("smsLog", true)
+                        })
+                    }
+                },
+                readCallLog = { JsonObject() },
+                readSmsLog = { JsonObject() },
+                elapsedRealtimeMs = { 50_000L },
+                registerSystemListeners = { { } },
+                showPermissionAlert = {},
+                clearPermissionAlert = {},
+                emitEvent = { _, _, _ -> },
+                worker = Executor { r -> queuedTasks.add(r) },
+                postMain = { it.run() },
+                postMainDelayed = { _, _ -> },
+                removeMainCallbacks = {},
+            ),
+        )
+        engine.grants(true)
+
+        // Caller invokes health() BEFORE background worker drains: ZERO synchronous collectSnapshot() calls!
+        val beforeDrain = engine.health()
+        assertEquals(0, collectCalls)
+        assertEquals("ready", beforeDrain.get("status").asString)
+        assertEquals(1, queuedTasks.size)
+
+        // Drain background worker -> cachedSnapshot is populated and served on next health() call without re-collecting!
+        queuedTasks.removeAt(0).run()
+        assertEquals(1, collectCalls)
+        val afterDrain = engine.health()
+        assertEquals(1, collectCalls)
+        assertEquals(91, afterDrain.getAsJsonObject("battery").get("level").asInt)
+    }
 }

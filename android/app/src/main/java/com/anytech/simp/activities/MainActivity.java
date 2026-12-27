@@ -316,9 +316,22 @@ public class MainActivity extends AppCompatActivity {
         String typed = typedServer == null ? "" : typedServer.trim();
         // An untouched server field keeps following the brand default.
         String server = link.url != null ? link.url : typed.isEmpty() || typed.equals(ApiManager.resolveBaseUrl(mContext)) ? null : typed;
-        if (server != null && !server.matches("(?i)https?://.+")) {
-            Snackbar.make(anchor, "The server address must start with http:// or https://", Snackbar.LENGTH_LONG).show();
-            return;
+        boolean debuggable = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+        if (server != null) {
+            if (!debuggable && !server.toLowerCase(java.util.Locale.ROOT).startsWith("https://")) {
+                Snackbar.make(anchor, "The server address must start with https://", Snackbar.LENGTH_LONG).show();
+                return;
+            }
+            if (!server.matches("(?i)https?://.+")) {
+                Snackbar.make(anchor, "The server address must start with http:// or https://", Snackbar.LENGTH_LONG).show();
+                return;
+            }
+        } else {
+            String effective = ApiManager.resolveBaseUrl(mContext);
+            if (!debuggable && !effective.toLowerCase(java.util.Locale.ROOT).startsWith("https://")) {
+                Snackbar.make(anchor, "The server address must start with https://", Snackbar.LENGTH_LONG).show();
+                return;
+            }
         }
         if (!firebaseConfigured()) return;
 
@@ -357,9 +370,11 @@ public class MainActivity extends AppCompatActivity {
                         fail.run();
                         return;
                     }
-                    SharedPreferenceHelper.setSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_DEVICE_ID_KEY, id.toString());
-                    SharedPreferenceHelper.setSharedPreferenceString(mContext, AppConstants.SHARED_PREFS_API_KEY_KEY, key.toString());
-                    SharedPreferenceHelper.setSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_GATEWAY_ENABLED_KEY, true);
+                    if (!SharedPreferenceHelper.saveRegistrationCredentialsSync(mContext, id.toString(), key.toString(), true)) {
+                        Snackbar.make(anchor, "Could not save device credentials", Snackbar.LENGTH_LONG).show();
+                        fail.run();
+                        return;
+                    }
                     VersionTracker.updateStoredVersion(mContext);
                     if (stickyNotificationEnabled()) SimpUtils.startStickyNotificationService(mContext);
                     GatewayRuntime.get(mContext).connect();
@@ -487,12 +502,13 @@ public class MainActivity extends AppCompatActivity {
                 @Override
                 public void onResponse(@NonNull Call<RegisterDeviceResponseDTO> call, @NonNull Response<RegisterDeviceResponseDTO> response) {
                     compoundButton.setEnabled(true);
-                    if (!response.isSuccessful()) {
-                        Snackbar.make(view, "Server error " + response.code(), Snackbar.LENGTH_LONG).show();
+                    RegisterDeviceResponseDTO body = response.body();
+                    if (!response.isSuccessful() || body == null || body.data == null) {
+                        Snackbar.make(view, response.isSuccessful() ? "The server returned an empty response" : "Server error " + response.code(), Snackbar.LENGTH_LONG).show();
                         renderReady();
                         return;
                     }
-                    boolean enabled = Boolean.TRUE.equals(Objects.requireNonNull(response.body()).data.get("enabled"));
+                    boolean enabled = Boolean.TRUE.equals(body.data.get("enabled"));
                     SharedPreferenceHelper.setSharedPreferenceBoolean(mContext, AppConstants.SHARED_PREFS_GATEWAY_ENABLED_KEY, enabled);
                     if (enabled) {
                         if (stickyNotificationEnabled()) SimpUtils.startStickyNotificationService(mContext);

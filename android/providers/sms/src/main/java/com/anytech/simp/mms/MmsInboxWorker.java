@@ -17,6 +17,7 @@ import androidx.work.WorkerParameters;
 import com.google.gson.JsonObject;
 import com.anytech.simp.ApiManager;
 import com.anytech.simp.AppConstants;
+import com.anytech.simp.core.CallbackRetry;
 import com.anytech.simp.helpers.SharedPreferenceHelper;
 import java.io.IOException;
 import java.util.concurrent.TimeUnit;
@@ -73,17 +74,29 @@ public class MmsInboxWorker extends Worker {
                     continue;
                 }
                 if (type != MmsInbox.RETRIEVE_CONF) { MmsInbox.markForwarded(context, id); continue; }
-                JsonObject body = MmsInbox.read(context, id, date, row.getString(3), row.isNull(4) ? 0 : row.getInt(4));
+                JsonObject body = MmsInbox.read(context, deviceId, id, date, row.getString(3), row.isNull(4) ? 0 : row.getInt(4));
                 Response<JsonObject> response = ApiManager.getApiService(context).sendReceivedMms(deviceId, apiKey, body).execute();
                 int code = response.code();
-                if (!response.isSuccessful() && (code < 400 || code >= 500 || code == 408 || code == 429)) return Result.retry();
+                if (!response.isSuccessful() && CallbackRetry.isFinal(code)) {
+                    Log.e(TAG, "The server refused this device's key (HTTP " + code + "); stopping MMS forwarding");
+                    return Result.failure();
+                }
+                if (!response.isSuccessful() && (code < 400 || code >= 500 || code == 408 || code == 429)) {
+                    return retryOrGiveUp();
+                }
                 if (!response.isSuccessful()) Log.e(TAG, "The server rejected MMS " + id + " with HTTP " + code + "; skipping it");
                 MmsInbox.markForwarded(context, id);
             }
         } catch (IOException e) {
             Log.w(TAG, "Forwarding MMS failed: " + e.getMessage());
-            return Result.retry();
+            return retryOrGiveUp();
         }
         return Result.success();
+    }
+
+    private Result retryOrGiveUp() {
+        if (CallbackRetry.mayRetry(getRunAttemptCount())) return Result.retry();
+        Log.e(TAG, "Maximum retry count reached for forwarding inbound MMS");
+        return Result.failure();
     }
 }

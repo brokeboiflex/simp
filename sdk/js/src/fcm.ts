@@ -1,4 +1,5 @@
 import { GoogleAuth, JWT } from 'google-auth-library'
+import type { SmsStore } from './abstractions.js'
 
 const FCM_SCOPE = 'https://www.googleapis.com/auth/firebase.messaging'
 
@@ -51,14 +52,26 @@ export class FcmClient {
   }
 
   private async sendOne(message: FcmMessage, headers: Headers) {
-    const res = await fetch(
-      this.endpoint,
-      {
-        method: 'POST',
-        headers,
-        body: JSON.stringify({ message }),
-      },
-    )
+    let res: Response
+    try {
+      res = await fetch(
+        this.endpoint,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ message }),
+          signal: AbortSignal.timeout(10_000),
+        },
+      )
+    } catch (err) {
+      return {
+        success: false as const,
+        error: {
+          code: (err as { name?: string })?.name === 'TimeoutError' ? 'DEADLINE_EXCEEDED' : 'NETWORK_ERROR',
+          message: err instanceof Error ? err.message : String(err),
+        },
+      }
+    }
 
     if (!res.ok) {
       const text = await res.text()
@@ -99,9 +112,39 @@ export class FcmClient {
   }
 }
 
+const DISPATCH_STORAGE_ERROR_SYM = Symbol.for('simp.dispatchStorageError')
+
+export function attachDispatchStorageError(
+  response: FcmSendResponse,
+  error: unknown,
+): FcmSendResponse {
+  Object.defineProperty(response, DISPATCH_STORAGE_ERROR_SYM, {
+    value: error,
+    enumerable: false,
+    configurable: true,
+  })
+  return response
+}
+
+export function getDispatchStorageError(response: FcmSendResponse): unknown {
+  return (response as unknown as Record<symbol, unknown>)[
+    DISPATCH_STORAGE_ERROR_SYM
+  ]
+}
+
+export interface SmsTransportSendOptions {
+  smsStore?: SmsStore
+  brandNewSmsIds?: boolean
+  persistedAtMs?: number
+}
+
 /** Delivery adapter shared by legacy FCM and SIMP durable commands. */
 export interface SmsTransport {
-  sendEach(messages: FcmMessage[], deviceId?: string): Promise<FcmSendResponse>;
+  sendEach(
+    messages: FcmMessage[],
+    deviceId?: string,
+    options?: SmsTransportSendOptions,
+  ): Promise<FcmSendResponse>;
   /**
    * True when the transport delivers `mms.send` commands. Legacy FCM `smsData`
    * carries no attachments (spec/fcm.md), so an MMS send to a transport

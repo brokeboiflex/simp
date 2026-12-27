@@ -1,6 +1,6 @@
 {
   "name": "@anytech/simp-cli",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Command-line admin client for a SIMP gateway's HTTP API. simp-mcp exposes the same commands as MCP tools.",
   "type": "module",
   "bin": {

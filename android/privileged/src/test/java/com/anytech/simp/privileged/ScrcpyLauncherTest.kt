@@ -234,6 +234,7 @@ class ScrcpyLauncherTest {
 
     private class TrackableChannelStream(
         private val channel: SocketChannel,
+        private val onEnteringRead: ((Thread) -> Unit)? = null,
         private val onClosedOnce: () -> Unit,
     ) {
         private val closed = AtomicBoolean(false)
@@ -253,6 +254,7 @@ class ScrcpyLauncherTest {
 
             override fun read(b: ByteArray, off: Int, len: Int): Int {
                 if (len == 0) return 0
+                onEnteringRead?.invoke(Thread.currentThread())
                 val buf = ByteBuffer.wrap(b, off, len)
                 return channel.read(buf)
             }
@@ -433,6 +435,9 @@ class ScrcpyLauncherTest {
         @Volatile
         var spawnHook: (() -> Unit)? = null
 
+        @Volatile
+        var onDupReadEntered: ((Thread) -> Unit)? = null
+
         private val listeningQueues = ConcurrentHashMap<String, LinkedBlockingQueue<SocketChannel>>()
         val spawnedPeers = Collections.synchronizedList(ArrayList<SimulatedScrcpyServerPeer>())
 
@@ -587,7 +592,10 @@ class ScrcpyLauncherTest {
                                 releaseBrokerRef()
                             }
                         }
-                        val streamHelper = TrackableChannelStream(brokerChannel) { closeDupOnce() }
+                        val streamHelper = TrackableChannelStream(
+                            channel = brokerChannel,
+                            onEnteringRead = { t -> onDupReadEntered?.invoke(t) },
+                        ) { closeDupOnce() }
                         return object : ScrcpyLauncher.DupHandle {
                             override fun openInputStream(): InputStream = streamHelper.inputStream()
                             override fun openOutputStream(): OutputStream = streamHelper.outputStream()
@@ -832,6 +840,12 @@ class ScrcpyLauncherTest {
     @Test
     fun cleanVideoEofUnblocksVideoEofWatcherImmediatelyOnRealPosixSocketPairWhileClientDrainsBufferedBytes() {
         val h = PosixLauncherHarness()
+        val eofEnteringRead = CountDownLatch(1)
+        h.onDupReadEntered = { thread ->
+            if (thread.name.startsWith("scrcpy-eof-")) {
+                eofEnteringRead.countDown()
+            }
+        }
         val outcome = h.launcher.startScrcpyInternal(
             TrackableJarSource(h.validJarBytes),
             h.defaultOpts(control = false),
@@ -849,8 +863,10 @@ class ScrcpyLauncherTest {
 
         // Client takes clientVideo but does NOT read or close it yet!
         val clientVideo = session.takeClientVideoCloseableForTest() as PosixClientSocketHandle
-        // Give videoEofWatcher time to enter blocking POSIX AF_UNIX read() on videoEofDup.
-        Thread.sleep(60L)
+        assertTrue(
+            "Expected videoEofWatcher to enter POSIX AF_UNIX read() on videoEofDup",
+            eofEnteringRead.await(2, TimeUnit.SECONDS),
+        )
         assertTrue("videoEofWatcher should be blocked in read() while stream is live", eofWatcherThread.isAlive)
 
         // Simulated scrcpy-server writes 3,500 bytes of video and closes its video socket cleanly (cleanVideoEof = true -> stopInternal(false)).

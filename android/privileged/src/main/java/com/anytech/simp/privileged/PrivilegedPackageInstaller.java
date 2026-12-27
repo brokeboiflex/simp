@@ -303,12 +303,19 @@ final class PrivilegedPackageInstaller {
                 }
             };
 
+            // Under uid 2000 (u:r:shell:s0), AOSP SELinux policy (shell.te) grants { write getattr }
+            // on apk_tmp_file (/data/app/vmdl*.tmp/base.apk) for session.openWrite, but forbids { read },
+            // causing kernel binder_transfer_file to reject session.openRead("base.apk") with
+            // FAILED BINDER TRANSACTION / DeadSystemException. Stage through PrivateTempApk (0700,
+            // O_NOFOLLOW under /data/local/tmp/simp-pkg-<ownerUid>, shell_data_file) when not uid 0.
+            boolean canReadSessionTmpFile =
+                    Process.myUid() == 0 && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1;
             ApkManifestInspector.ApkMetadata meta;
             try (PipeSource pipeSource = new ParcelFileDescriptorPipeSource(apkPipeFd)) {
                 meta = stageAndInspectApk(
                         pipeSource,
                         stagingTarget,
-                        Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1,
+                        canReadSessionTmpFile,
                         DEFAULT_PRIVILEGED_TMP_DIR,
                         ownerUid,
                         ownerPackageName
@@ -429,28 +436,38 @@ final class PrivilegedPackageInstaller {
         private final FileOutputStream outStream;
         private final FileInputStream inStream;
         private final FileChannel channel;
+        private final boolean alreadyUnlinked;
 
         PrivateTempApk(File file, FileDescriptor osFd) {
-            this(file, osFd, null);
+            this(file, osFd, null, false);
+        }
+
+        PrivateTempApk(File file, FileDescriptor osFd, boolean alreadyUnlinked) {
+            this(file, osFd, null, alreadyUnlinked);
         }
 
         PrivateTempApk(File file, RandomAccessFile raf) throws IOException {
-            this(file, raf.getFD(), raf);
+            this(file, raf.getFD(), raf, false);
         }
 
-        private PrivateTempApk(File file, FileDescriptor fd, RandomAccessFile rafOwner) {
+        private PrivateTempApk(File file, FileDescriptor fd, RandomAccessFile rafOwner, boolean alreadyUnlinked) {
             if (file == null || fd == null) {
                 throw new IllegalArgumentException("file and fd are required");
             }
             this.file = file;
             this.osFd = (rafOwner == null) ? fd : null;
             this.raf = rafOwner;
+            this.alreadyUnlinked = alreadyUnlinked;
             // FileOutputStream(fd).getChannel() is always write-only (readable=false) and throws
             // NonReadableChannelException on read; obtain a readable FileChannel via
             // FileInputStream(fd).getChannel() while keeping both streams open until close().
             this.outStream = new FileOutputStream(fd);
             this.inStream = new FileInputStream(fd);
             this.channel = this.inStream.getChannel();
+        }
+
+        boolean isAlreadyUnlinked() {
+            return alreadyUnlinked;
         }
 
         OutputStream outputStream() {
@@ -487,23 +504,159 @@ final class PrivilegedPackageInstaller {
                 } catch (Throwable ignored) {
                 }
             }
-            try {
-                Os.remove(file.getAbsolutePath());
-            } catch (Throwable ignored) {
-            }
-            if (file.exists()) {
-                //noinspection ResultOfMethodCallIgnored
-                file.delete();
+            if (!alreadyUnlinked) {
+                try {
+                    Os.remove(file.getAbsolutePath());
+                } catch (Throwable ignored) {
+                }
+                if (file.exists()) {
+                    //noinspection ResultOfMethodCallIgnored
+                    file.delete();
+                }
             }
         }
     }
 
+    interface StagingOs {
+        StructStat lstat(String path) throws ErrnoException;
+        boolean isSymlink(StructStat st);
+        boolean isDirectory(StructStat st);
+        void mkdir(String path, int mode) throws ErrnoException;
+        void chmod(String path, int mode) throws ErrnoException;
+        FileDescriptor open(String path, int flags, int mode) throws ErrnoException;
+        void remove(String path) throws ErrnoException;
+        void close(FileDescriptor fd) throws ErrnoException;
+        int myUid();
+        int myPid();
+        int cloexecFlag();
+    }
+
+    private static final StagingOs ANDROID_STAGING_OS = new StagingOs() {
+        @Override
+        public StructStat lstat(String path) throws ErrnoException {
+            return Os.lstat(path);
+        }
+
+        @Override
+        public boolean isSymlink(StructStat st) {
+            return st != null && OsConstants.S_ISLNK(st.st_mode);
+        }
+
+        @Override
+        public boolean isDirectory(StructStat st) {
+            return st != null && OsConstants.S_ISDIR(st.st_mode);
+        }
+
+        @Override
+        public void mkdir(String path, int mode) throws ErrnoException {
+            Os.mkdir(path, mode);
+        }
+
+        @Override
+        public void chmod(String path, int mode) throws ErrnoException {
+            Os.chmod(path, mode);
+        }
+
+        @Override
+        public FileDescriptor open(String path, int flags, int mode) throws ErrnoException {
+            return Os.open(path, flags, mode);
+        }
+
+        @Override
+        public void remove(String path) throws ErrnoException {
+            Os.remove(path);
+        }
+
+        @Override
+        public void close(FileDescriptor fd) throws ErrnoException {
+            Os.close(fd);
+        }
+
+        @Override
+        public int myUid() {
+            return Process.myUid();
+        }
+
+        @Override
+        public int myPid() {
+            return Process.myPid();
+        }
+
+        @Override
+        public int cloexecFlag() {
+            return PrivilegedPackageInstaller.cloexecFlag(Build.VERSION.SDK_INT);
+        }
+    };
+
+    static int cloexecFlag(int sdkInt) {
+        if (sdkInt < Build.VERSION_CODES.O_MR1) {
+            return 0;
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+            return OsConstants.O_CLOEXEC;
+        }
+        try {
+            return OsConstants.class.getField("O_CLOEXEC").getInt(null);
+        } catch (Throwable ignored) {
+            return 0;
+        }
+    }
+
+    private static boolean isStaleStagingApkName(String name) {
+        return name != null && name.startsWith("stage-") && name.endsWith(".apk");
+    }
+
+    static int sweepStaleStagingFiles(File dir, StagingOs os) {
+        if (dir == null) {
+            return 0;
+        }
+        File[] children = dir.listFiles();
+        if (children == null || children.length == 0) {
+            return 0;
+        }
+        int removed = 0;
+        for (File child : children) {
+            if (child == null || !isStaleStagingApkName(child.getName())) {
+                continue;
+            }
+            String childPath = child.getAbsolutePath();
+            try {
+                StructStat st = os != null ? os.lstat(childPath) : null;
+                if (st != null) {
+                    if (os.isDirectory(st)) {
+                        continue;
+                    }
+                    os.remove(childPath);
+                    removed++;
+                } else {
+                    if (child.isDirectory()) {
+                        continue;
+                    }
+                    if (child.delete()) {
+                        removed++;
+                    }
+                }
+            } catch (Throwable ignored) {
+                // Best-effort sweep of orphaned staging files; never fail a new install.
+            }
+        }
+        return removed;
+    }
+
     private static PrivateTempApk createPrivateTempApk(File baseTmpDir, int ownerUid) throws IOException {
+        return createPrivateTempApk(baseTmpDir, ownerUid, ANDROID_STAGING_OS);
+    }
+
+    static PrivateTempApk createPrivateTempApk(
+            File baseTmpDir,
+            int ownerUid,
+            StagingOs os
+    ) throws IOException {
         File dir = new File(baseTmpDir, "simp-pkg-" + ownerUid);
         String dirPath = dir.getAbsolutePath();
         StructStat initialStat = null;
         try {
-            initialStat = Os.lstat(dirPath);
+            initialStat = os.lstat(dirPath);
             if (initialStat == null) {
                 // Host JVM unit-test environment (unitTests.returnDefaultValues = true)
                 return createJvmFallbackTempApk(dir);
@@ -511,7 +664,7 @@ final class PrivilegedPackageInstaller {
         } catch (ErrnoException ee) {
             if (ee.errno == OsConstants.ENOENT) {
                 try {
-                    Os.mkdir(dirPath, 0700);
+                    os.mkdir(dirPath, 0700);
                 } catch (ErrnoException mkErr) {
                     if (mkErr.errno != OsConstants.EEXIST) {
                         throw new IOException("Unable to create private staging directory: " + dirPath, mkErr);
@@ -523,27 +676,55 @@ final class PrivilegedPackageInstaller {
         }
 
         try {
-            StructStat st = initialStat != null ? initialStat : Os.lstat(dirPath);
+            StructStat st = initialStat != null ? initialStat : os.lstat(dirPath);
             if (st == null) {
                 return createJvmFallbackTempApk(dir);
             }
-            if (OsConstants.S_ISLNK(st.st_mode) || !OsConstants.S_ISDIR(st.st_mode)) {
+            if (os.isSymlink(st) || !os.isDirectory(st)) {
                 throw new SecurityException("Refusing symlink or non-directory APK staging path: " + dirPath);
             }
-            int myUid = Process.myUid();
+            int myUid = os.myUid();
             if (st.st_uid != myUid) {
                 throw new SecurityException(
                         "APK staging directory UID mismatch (expected " + myUid + ", got " + st.st_uid + "): " + dirPath
                 );
             }
-            Os.chmod(dirPath, 0700);
+            os.chmod(dirPath, 0700);
 
-            String fileName = "stage-" + Process.myPid() + "-" + System.nanoTime() + "-"
+            sweepStaleStagingFiles(dir, os);
+
+            String fileName = "stage-" + os.myPid() + "-" + System.nanoTime() + "-"
                     + UUID.randomUUID().toString().replace("-", "") + ".apk";
             File tempFile = new File(dir, fileName);
-            int openFlags = OsConstants.O_CREAT | OsConstants.O_EXCL | OsConstants.O_RDWR | OsConstants.O_NOFOLLOW;
-            FileDescriptor fd = Os.open(tempFile.getAbsolutePath(), openFlags, 0600);
-            return new PrivateTempApk(tempFile, fd);
+            int openFlags = OsConstants.O_CREAT
+                    | OsConstants.O_EXCL
+                    | OsConstants.O_RDWR
+                    | OsConstants.O_NOFOLLOW
+                    | os.cloexecFlag();
+            FileDescriptor fd = os.open(tempFile.getAbsolutePath(), openFlags, 0600);
+            boolean unlinked = false;
+            try {
+                // Immediately unlink after open so even SIGKILL leaves zero staged APK on disk;
+                // all subsequent writes, seeks, and reads operate solely on the open fd.
+                os.remove(tempFile.getAbsolutePath());
+                unlinked = true;
+            } catch (ErrnoException ignored) {
+            }
+            try {
+                return new PrivateTempApk(tempFile, fd, unlinked);
+            } catch (Throwable t) {
+                try {
+                    os.close(fd);
+                } catch (Throwable ignored) {
+                }
+                if (!unlinked) {
+                    try {
+                        os.remove(tempFile.getAbsolutePath());
+                    } catch (Throwable ignored) {
+                    }
+                }
+                throw t;
+            }
         } catch (ErrnoException ee) {
             throw new IOException("Failed to open secure staging temp APK in " + dirPath, ee);
         }
@@ -565,6 +746,8 @@ final class PrivilegedPackageInstaller {
         dir.setWritable(true, true);
         //noinspection ResultOfMethodCallIgnored
         dir.setExecutable(true, true);
+
+        sweepStaleStagingFiles(dir, null);
 
         File tempFile = new File(
                 dir,

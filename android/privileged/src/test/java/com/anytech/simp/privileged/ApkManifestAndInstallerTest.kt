@@ -1,5 +1,6 @@
 package com.anytech.simp.privileged
 
+import android.system.StructStat
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -317,8 +318,8 @@ class ApkManifestAndInstallerTest {
                     "com.other.unrelated",
                 )
                 assertEquals("com.anytech.simp.dev", realMeta.packageName)
-                assertEquals(3L, realMeta.versionCode)
-                assertEquals("1.2.0-dev", realMeta.versionName)
+                assertTrue("Expected positive versionCode on real compiled APK", (realMeta.versionCode ?: 0L) >= 3L)
+                assertTrue("Expected dev versionName on real compiled APK", realMeta.versionName?.endsWith("-dev") == true)
                 assertEquals(realApk.length(), realMeta.totalBytes)
 
                 try {
@@ -847,6 +848,192 @@ class ApkManifestAndInstallerTest {
             ApkManifestInspector.inspectCentralDirectory(channel, "com.anytech.simp.dev")
         }
         assertEquals("com.example.benign", strippedMeta.packageName)
+    }
+
+    @Test
+    fun parseBinaryAndroidManifestRejectsAttributeOffsetOverflowCleanly() {
+        val strings = listOf("manifest", "package", "com.example.overflow")
+        val stringPoolChunk = buildStringPoolChunk(strings, utf8 = true)
+
+        fun buildOverflowAxml(attrStart: Int, attrSize: Int, attrCount: Int): ByteArray {
+            val startElemSize = 16 + 20 + 20 // space for only 1 attribute
+            val startElemChunk = ByteBuffer.allocate(startElemSize).order(ByteOrder.LITTLE_ENDIAN).apply {
+                putShort(0x0102.toShort())
+                putShort(16.toShort())
+                putInt(startElemSize)
+                putInt(1)
+                putInt(-1)
+                putInt(-1)
+                putInt(0) // "manifest"
+                putShort(attrStart.toShort())
+                putShort(attrSize.toShort())
+                putShort(attrCount.toShort())
+                putShort(0); putShort(0); putShort(0)
+                // One attribute entry
+                putInt(-1); putInt(1); putInt(2); putShort(8.toShort()); put(0); put(0x03.toByte()); putInt(2)
+            }.array()
+            val totalSize = 8 + stringPoolChunk.size + startElemChunk.size
+            return ByteBuffer.allocate(totalSize).order(ByteOrder.LITTLE_ENDIAN).apply {
+                putShort(0x0003.toShort())
+                putShort(8.toShort())
+                putInt(totalSize)
+                put(stringPoolChunk)
+                put(startElemChunk)
+            }.array()
+        }
+
+        val cases = listOf(
+            Triple(0xFFFF, 0xFFFF, 0xFFFF),
+            Triple(20, 0xFFFF, 0xFFFF),
+            Triple(20, 20, 0xFFFF),
+        )
+        for ((attrStart, attrSize, attrCount) in cases) {
+            try {
+                ApkManifestInspector.parseBinaryAndroidManifest(
+                    buildOverflowAxml(attrStart, attrSize, attrCount),
+                )
+                fail("Expected IOException for attrStart=$attrStart, attrSize=$attrSize, attrCount=$attrCount")
+            } catch (ioe: IOException) {
+                assertTrue(
+                    "Expected Truncated ResXMLTree_attribute, got: ${ioe.message}",
+                    ioe.message!!.contains("Truncated ResXMLTree_attribute"),
+                )
+            }
+        }
+    }
+
+    @Test
+    fun createPrivateTempApkSetsCloexecUnlinksImmediatelyAndSweepsStaleStagingFiles() {
+        assertEquals(0, PrivilegedPackageInstaller.cloexecFlag(26))
+
+        val tmpBase = Files.createTempDirectory("simp-stage-sweep-test-").toFile()
+        val stagingDir = File(tmpBase, "simp-pkg-10234").apply { mkdirs() }
+        val stale1 = File(stagingDir, "stage-111-orphan.apk").apply { writeText("stale-1") }
+        val stale2 = File(stagingDir, "stage-222-orphan.apk").apply { writeText("stale-2") }
+        val nestedDirNamedLikeApk = File(stagingDir, "stage-dir.apk").apply { mkdirs() }
+        val unrelatedKeep = File(stagingDir, "keep-unrelated.txt").apply { writeText("keep") }
+
+        val validApk = buildSyntheticApk(
+            leadingDexBytes = ByteArray(4096) { 0x3A },
+            manifestBytes = buildBinaryAndroidManifest("com.example.unlinked_fd", 33, 0, "3.3.0", true),
+            trailingPayload = ByteArray(2048) { 0x5C },
+            storedEntries = false,
+        )
+
+        val cloexecSentinel = 0x00080000
+        var capturedOpenFlags = 0
+        var openedPath: String? = null
+        val removedPaths = ArrayList<String>()
+        var openedRaf: RandomAccessFile? = null
+
+        val dirStat = StructStat(0L, 0L, 0, 0L, 2000, 2000, 0L, 0L, 0L, 0L, 0L, 0L, 0L)
+        val fileStat = StructStat(0L, 0L, 1, 0L, 2000, 2000, 0L, 0L, 0L, 0L, 0L, 0L, 0L)
+
+        val fakeOs = object : PrivilegedPackageInstaller.StagingOs {
+            override fun lstat(path: String): StructStat {
+                val f = File(path)
+                return if (f.isDirectory) dirStat else fileStat
+            }
+
+            override fun isSymlink(st: StructStat): Boolean = false
+            override fun isDirectory(st: StructStat): Boolean = st === dirStat
+            override fun mkdir(path: String, mode: Int) {
+                File(path).mkdirs()
+            }
+
+            override fun chmod(path: String, mode: Int) {}
+
+            override fun open(path: String, flags: Int, mode: Int): java.io.FileDescriptor {
+                capturedOpenFlags = flags
+                openedPath = path
+                val f = File(path)
+                assertTrue("open must use exclusive new file", f.createNewFile())
+                val raf = RandomAccessFile(f, "rw")
+                openedRaf = raf
+                return raf.fd
+            }
+
+            override fun remove(path: String) {
+                removedPaths.add(path)
+                File(path).delete()
+            }
+
+            override fun close(fd: java.io.FileDescriptor) {
+                openedRaf?.close()
+            }
+
+            override fun myUid(): Int = dirStat.st_uid
+            override fun myPid(): Int = 4321
+            override fun cloexecFlag(): Int = cloexecSentinel
+        }
+
+        try {
+            PrivilegedPackageInstaller.createPrivateTempApk(tmpBase, 10234, fakeOs).use { tempApk ->
+                // 1. Stale stage-*.apk files were swept BEFORE opening new file; dir & unrelated file kept!
+                assertFalse("Orphaned stage-111-orphan.apk must be swept", stale1.exists())
+                assertFalse("Orphaned stage-222-orphan.apk must be swept", stale2.exists())
+                assertTrue("Directory named stage-dir.apk must NOT be removed", nestedDirNamedLikeApk.isDirectory)
+                assertTrue("Unrelated file must NOT be removed", unrelatedKeep.isFile)
+
+                // 2. O_CLOEXEC flag passed to Os.open!
+                assertTrue(
+                    "Os.open flags must include O_CLOEXEC",
+                    (capturedOpenFlags and cloexecSentinel) == cloexecSentinel,
+                )
+
+                // 3. New staging file was unlinked IMMEDIATELY after Os.open while fd remains usable!
+                assertTrue(tempApk.isAlreadyUnlinked)
+                assertTrue(removedPaths.contains(openedPath))
+                assertFalse("Staging temp file must be unlinked immediately after open", File(openedPath!!).exists())
+
+                // 4. Write, inspect Central Directory, and rewind/read solely via open fd!
+                val written = ApkManifestInspector.copyBoundedStream(
+                    ByteArrayInputStream(validApk),
+                    tempApk.outputStream(),
+                    ApkManifestInspector.MAX_APK_STREAM_BYTES,
+                )
+                tempApk.outputStream().flush()
+                assertEquals(validApk.size.toLong(), written)
+
+                val meta = ApkManifestInspector.inspectCentralDirectory(
+                    tempApk.channel(),
+                    "com.anytech.simp.dev",
+                )
+                assertEquals("com.example.unlinked_fd", meta.packageName)
+                assertEquals(33L, meta.versionCode)
+                assertEquals("3.3.0", meta.versionName)
+
+                tempApk.channel().position(0L)
+                val readBack = ByteArrayOutputStream()
+                ApkManifestInspector.copyBoundedStream(
+                    Channels.newInputStream(tempApk.channel()),
+                    readBack,
+                    written,
+                )
+                assertArrayEquals(validApk, readBack.toByteArray())
+            }
+            openedRaf?.close()
+
+            // Also verify JVM fallback path (os == null) sweeps stale stage-*.apk files on next stageAndInspectApk!
+            val jvmStale = File(stagingDir, "stage-999-jvm-orphan.apk").apply { writeText("jvm-stale") }
+            val stagedTargetFile = File(tmpBase, "session-out.apk")
+            PrivilegedPackageInstaller.stageAndInspectApk(
+                createMemoryPipeSource(validApk, pipeError = null),
+                createFileStagingTarget(stagedTargetFile),
+                false,
+                tmpBase,
+                10234,
+                "com.anytech.simp.dev",
+            )
+            assertFalse("JVM fallback must also sweep stale stage-*.apk files", jvmStale.exists())
+            assertTrue("Unrelated file must remain after JVM fallback sweep", unrelatedKeep.isFile)
+        } finally {
+            try {
+                openedRaf?.close()
+            } catch (_: Throwable) {
+            }
+            tmpBase.deleteRecursively()
+        }
     }
 
     private data class WrittenLocalEntry(

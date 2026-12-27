@@ -51,6 +51,10 @@ const CLIPBOARD_MAX_BYTES = (1 << 18) - 5; // scrcpy DeviceMessageWriter.CLIPBOA
 const SET_CLIPBOARD_MAX_BYTES = (1 << 18) - 14; // scrcpy ControlMessageReader.CLIPBOARD_TEXT_MAX_LENGTH (262130)
 const UHID_OUTPUT_MAX_BYTES = 65_535;
 const MAX_DEVICE_MSG_BUFFER_BYTES = 524_288;
+const DEFAULT_MAX_UNREAD_VIDEO_BYTES = 4 * 1024 * 1024;
+const SCRCPY_INJECT_TEXT_MAX_BYTES = 300;
+const LONE_SURROGATE_RE =
+  /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const utf8Encoder = new TextEncoder();
 
 function serializeSetClipboardPacket(
@@ -161,6 +165,8 @@ export interface ScreenVideo extends ScreenVideoMetadata {
 export interface ScreenClientOptions {
   /** Whether control messages are enabled on this session (default true). */
   control?: boolean;
+  /** Maximum unread video bytes buffered when `video.packets` is not actively consumed (default 4 MiB). */
+  maxUnreadVideoBytes?: number;
   /** Raw callback fired for every `0x02` device -> consumer chunk (payload stripped of leading `0x02` tag). */
   onDeviceMessage?: (payload: Uint8Array) => void;
   /** Typed callback fired for each parsed `scrcpy` v3.3.3 device message (`clipboard`, `ack_clipboard`, `uhid_output`). */
@@ -277,6 +283,7 @@ function normalizeTransport(input: ScreenTransportInput): ScreenTransport {
   }
 
   if (typeof ws.addEventListener === "function") {
+    const errorHandlers = new Set<(error: unknown) => void>();
     return {
       send(frame) {
         ws.send(frame);
@@ -294,14 +301,35 @@ function normalizeTransport(input: ScreenTransportInput): ScreenTransport {
             return;
           }
           if (sync && blobChain) {
-            blobChain = blobChain.then(() => handler(sync));
+            const next: Promise<void> = blobChain
+              .then(() => {
+                handler(sync);
+              })
+              .finally(() => {
+                if (blobChain === next) blobChain = undefined;
+              });
+            blobChain = next;
             return;
           }
           if (typeof Blob !== "undefined" && data instanceof Blob) {
-            blobChain = (blobChain ?? Promise.resolve())
+            const next: Promise<void> = (blobChain ?? Promise.resolve())
               .then(() => data.arrayBuffer())
-              .then((ab) => handler(new Uint8Array(ab)))
-              .catch(() => {});
+              .then((ab) => {
+                handler(new Uint8Array(ab));
+              })
+              .catch((err) => {
+                for (const onErr of errorHandlers) {
+                  try {
+                    onErr(err);
+                  } catch {
+                    // Isolate user error callback failures.
+                  }
+                }
+              })
+              .finally(() => {
+                if (blobChain === next) blobChain = undefined;
+              });
+            blobChain = next;
           }
         };
         ws.addEventListener!("message", listener);
@@ -318,9 +346,13 @@ function normalizeTransport(input: ScreenTransportInput): ScreenTransport {
         return () => ws.removeEventListener?.("close", listener);
       },
       onError(handler) {
+        errorHandlers.add(handler);
         const listener = (event: any) => handler(event?.error ?? event);
         ws.addEventListener!("error", listener);
-        return () => ws.removeEventListener?.("error", listener);
+        return () => {
+          errorHandlers.delete(handler);
+          ws.removeEventListener?.("error", listener);
+        };
       },
     };
   }
@@ -384,9 +416,9 @@ function assertPositiveDimension(label: string, value: number): number {
   return Math.round(value);
 }
 
-function clampCoord(coord: number, limit: number): number {
+function clampCoord(coord: number, dimension: number): number {
   if (!Number.isFinite(coord)) throw new Error(`Invalid coordinate: ${coord}`);
-  return Math.max(0, Math.min(limit, Math.round(coord)));
+  return Math.max(0, Math.min(Math.max(0, dimension - 1), Math.round(coord)));
 }
 
 /**
@@ -460,68 +492,80 @@ class DeviceMessageDecoder {
   push(chunk: Uint8Array, emit: (msg: ScreenDeviceMessage) => void): void {
     if (chunk.byteLength === 0) return;
     const gen = this.generation;
+    let chunkOffset = 0;
 
-    if (this.head === this.tail) {
-      const consumed = this.parseSlice(chunk, gen, emit);
-      if (this.generation !== gen) return;
-      const residual = chunk.byteLength - consumed;
-      if (residual === 0) return;
-      if (residual > MAX_DEVICE_MSG_BUFFER_BYTES) {
+    while (chunkOffset < chunk.byteLength) {
+      if (this.head === this.tail) {
+        const slice =
+          chunkOffset === 0 ? chunk : chunk.subarray(chunkOffset);
+        const consumed = this.parseSlice(slice, gen, emit);
+        if (this.generation !== gen) return;
+        chunkOffset += consumed;
+        const residual = chunk.byteLength - chunkOffset;
+        if (residual === 0) return;
+        if (residual > MAX_DEVICE_MSG_BUFFER_BYTES) {
+          this.reset();
+          throw new Error("Device message buffer exceeded 512 KiB");
+        }
+        if (this.buf.byteLength < residual) {
+          let cap = Math.max(256, this.buf.byteLength);
+          while (cap < residual) cap *= 2;
+          this.buf = new Uint8Array(Math.min(cap, MAX_DEVICE_MSG_BUFFER_BYTES));
+        }
+        this.buf.set(chunk.subarray(chunkOffset), 0);
+        this.head = 0;
+        this.tail = residual;
+        return;
+      }
+
+      const buffered = this.tail - this.head;
+      const availableSpace = MAX_DEVICE_MSG_BUFFER_BYTES - buffered;
+      if (availableSpace <= 0) {
         this.reset();
         throw new Error("Device message buffer exceeded 512 KiB");
       }
-      if (this.buf.byteLength < residual) {
-        let cap = Math.max(256, this.buf.byteLength);
-        while (cap < residual) cap *= 2;
-        this.buf = new Uint8Array(Math.min(cap, MAX_DEVICE_MSG_BUFFER_BYTES));
+      const take = Math.min(chunk.byteLength - chunkOffset, availableSpace);
+      const incoming = chunk.subarray(chunkOffset, chunkOffset + take);
+      chunkOffset += take;
+      const needed = buffered + take;
+
+      if (this.tail + take <= this.buf.byteLength) {
+        this.buf.set(incoming, this.tail);
+        this.tail += take;
+      } else if (
+        needed <= this.buf.byteLength &&
+        (this.head >= (this.buf.byteLength >>> 1) ||
+          this.buf.byteLength === MAX_DEVICE_MSG_BUFFER_BYTES)
+      ) {
+        this.buf.copyWithin(0, this.head, this.tail);
+        this.buf.set(incoming, buffered);
+        this.head = 0;
+        this.tail = needed;
+      } else {
+        let cap = Math.max(256, this.buf.byteLength * 2);
+        while (cap < needed) cap *= 2;
+        const next = new Uint8Array(Math.min(cap, MAX_DEVICE_MSG_BUFFER_BYTES));
+        next.set(this.buf.subarray(this.head, this.tail), 0);
+        next.set(incoming, buffered);
+        this.buf = next;
+        this.head = 0;
+        this.tail = needed;
       }
-      this.buf.set(chunk.subarray(consumed), 0);
-      this.head = 0;
-      this.tail = residual;
-      return;
-    }
 
-    const buffered = this.tail - this.head;
-    const needed = buffered + chunk.byteLength;
-    if (this.tail + chunk.byteLength <= this.buf.byteLength) {
-      this.buf.set(chunk, this.tail);
-      this.tail += chunk.byteLength;
-    } else if (
-      needed <= this.buf.byteLength &&
-      this.head >= (this.buf.byteLength >>> 1)
-    ) {
-      this.buf.copyWithin(0, this.head, this.tail);
-      this.buf.set(chunk, buffered);
-      this.head = 0;
-      this.tail = needed;
-    } else {
-      let cap = Math.max(256, this.buf.byteLength * 2);
-      while (cap < needed) cap *= 2;
-      const next = new Uint8Array(cap);
-      next.set(this.buf.subarray(this.head, this.tail), 0);
-      next.set(chunk, buffered);
-      this.buf = next;
-      this.head = 0;
-      this.tail = needed;
-    }
-
-    const consumed = this.parseSlice(
-      this.buf.subarray(this.head, this.tail),
-      gen,
-      emit,
-    );
-    if (this.generation !== gen) return;
-    this.head += consumed;
-    const residual = this.tail - this.head;
-    if (residual > MAX_DEVICE_MSG_BUFFER_BYTES) {
-      this.reset();
-      throw new Error("Device message buffer exceeded 512 KiB");
-    }
-    if (residual === 0) {
-      this.head = 0;
-      this.tail = 0;
-      if (this.buf.byteLength > MAX_DEVICE_MSG_BUFFER_BYTES) {
-        this.buf = new Uint8Array(0);
+      const consumed = this.parseSlice(
+        this.buf.subarray(this.head, this.tail),
+        gen,
+        emit,
+      );
+      if (this.generation !== gen) return;
+      this.head += consumed;
+      const residual = this.tail - this.head;
+      if (residual === 0) {
+        this.head = 0;
+        this.tail = 0;
+      } else if (consumed === 0 && chunkOffset < chunk.byteLength) {
+        this.reset();
+        throw new Error("Device message buffer exceeded 512 KiB");
       }
     }
   }
@@ -544,7 +588,14 @@ export function createScreenClient(
 ): ScreenClient {
   const transport = normalizeTransport(transportInput);
   const controlEnabled = clientOptions.control ?? true;
+  const maxUnreadVideoBytes =
+    clientOptions.maxUnreadVideoBytes !== undefined &&
+    Number.isFinite(clientOptions.maxUnreadVideoBytes) &&
+    clientOptions.maxUnreadVideoBytes >= 4096
+      ? Math.trunc(clientOptions.maxUnreadVideoBytes)
+      : DEFAULT_MAX_UNREAD_VIDEO_BYTES;
   let closedState = false;
+  let localClosed = false;
 
   function assertControlWritable(): void {
     if (closedState) {
@@ -620,47 +671,97 @@ export function createScreenClient(
   >();
 
   let rawVideoEnded = false;
-  let rawVideoController: ReadableStreamDefaultController<Uint8Array> | undefined;
+  let rawVideoError: Error | undefined;
+  let packetsCancelled = false;
+  const rawVideoQueue: Uint8Array[] = [];
+  let rawVideoQueuedBytes = 0;
+  let rawVideoWake: (() => void) | undefined;
+  let inFlightDemuxBytes = 0;
   let activeSwipeTimers = new Set<ReturnType<typeof setTimeout>>();
+
+  const wakeRawVideo = () => {
+    const fn = rawVideoWake;
+    rawVideoWake = undefined;
+    fn?.();
+  };
 
   let resolveClosed!: (info: ScreenCloseInfo) => void;
   const closed = new Promise<ScreenCloseInfo>((resolve) => {
     resolveClosed = resolve;
   });
 
-  const rawVideoStream = new ReadableStream<Uint8Array>({
-    start(controller) {
-      rawVideoController = controller;
-      if (closedState && !rawVideoEnded) {
-        rawVideoEnded = true;
-        try {
-          controller.close();
-        } catch {
-          // Ignore if already closed.
+  const maxSinglePacketBytes = Math.max(
+    maxUnreadVideoBytes * 2,
+    16 * 1024 * 1024,
+  );
+  const rawVideoStream = new ReadableStream<Uint8Array>(
+    {
+      async pull(controller) {
+        while (true) {
+          if (rawVideoQueue.length > 0) {
+            const chunk = rawVideoQueue.shift()!;
+            rawVideoQueuedBytes -= chunk.byteLength;
+            inFlightDemuxBytes += chunk.byteLength;
+            if (inFlightDemuxBytes > maxSinglePacketBytes) {
+              rawVideoQueue.length = 0;
+              rawVideoQueuedBytes = 0;
+              rawVideoEnded = true;
+              const overflowErr = new Error(
+                "Scrcpy video packet exceeded maximum frame buffer size",
+              );
+              rawVideoError ??= overflowErr;
+              controller.error(overflowErr);
+              return;
+            }
+            controller.enqueue(chunk);
+            return;
+          }
+          if (rawVideoError) {
+            controller.error(rawVideoError);
+            return;
+          }
+          if (rawVideoEnded) {
+            controller.close();
+            return;
+          }
+          await new Promise<void>((resolve) => {
+            rawVideoWake = resolve;
+          });
         }
-      }
+      },
+      cancel() {
+        rawVideoEnded = true;
+        rawVideoQueue.length = 0;
+        rawVideoQueuedBytes = 0;
+        wakeRawVideo();
+      },
     },
-    cancel() {
-      rawVideoEnded = true;
-    },
-  });
-
-  function endRawVideoStream() {
-    if (rawVideoEnded) return;
-    rawVideoEnded = true;
-    try {
-      rawVideoController?.close();
-    } catch {
-      // Ignore already closed/cancelled stream controller.
-    }
-  }
+    { highWaterMark: 0 },
+  );
 
   const unsubscribes: Array<() => void> = [];
 
   function finalizeClose(info: ScreenCloseInfo = {}) {
     if (closedState) return;
     closedState = true;
-    endRawVideoStream();
+    const isAbnormalClose =
+      !localClosed &&
+      ((info.code !== undefined && info.code !== 1000) ||
+        info.reason === "Screen session failed");
+    const closeErr = new Error(
+      info.reason === "Screen session failed"
+        ? "Screen session failed"
+        : info.code !== undefined && info.code !== 1000
+          ? `Screen transport closed abnormally (code ${info.code}${
+              info.reason ? `: ${info.reason}` : ""
+            })`
+          : "Screen transport closed",
+    );
+    if (isAbnormalClose && !rawVideoError) {
+      rawVideoError = closeErr;
+    }
+    rawVideoEnded = true;
+    wakeRawVideo();
     deviceMessageDecoder.reset();
     for (const timer of activeSwipeTimers) clearTimeout(timer);
     activeSwipeTimers.clear();
@@ -671,14 +772,13 @@ export function createScreenClient(
         // Ignore listener teardown errors.
       }
     }
-    const closeErr = new Error("Screen transport closed");
     for (const waiter of clipboardAckWaiters.values()) {
       if (waiter.timer !== undefined) clearTimeout(waiter.timer);
       waiter.reject(closeErr);
     }
     clipboardAckWaiters.clear();
     for (const list of directSerializerWaiters.values()) {
-      for (const waiter of list) waiter.reject(undefined);
+      for (const waiter of list) waiter.reject(closeErr);
     }
     directSerializerWaiters.clear();
     try {
@@ -692,18 +792,27 @@ export function createScreenClient(
   const offMsg = transport.onMessage((frame) => {
     if (closedState || frame.byteLength < 2) return;
     const tag = frame[0];
-    const payload = new Uint8Array(
-      frame.buffer,
-      frame.byteOffset + 1,
-      frame.byteLength - 1,
-    );
+    // Slice a tight copy so pooled `ws` Buffer slabs are never retained in queues.
+    const payload = frame.slice(1);
     if (tag === SCREEN_FRAME_TAG_VIDEO) {
-      if (rawVideoEnded || !rawVideoController) return;
-      try {
-        rawVideoController.enqueue(payload);
-      } catch {
-        rawVideoEnded = true;
+      if (rawVideoEnded || packetsCancelled) return;
+      if (rawVideoQueuedBytes + payload.byteLength > maxUnreadVideoBytes) {
+        // Drop oldest queued pre-demux chunks once at least the 76B metadata header has arrived;
+        // if a single frame exceeds maxUnreadVideoBytes before demux, bound memory strictly.
+        if (rawVideoError === undefined) {
+          rawVideoQueue.length = 0;
+          rawVideoQueuedBytes = 0;
+          rawVideoEnded = true;
+          rawVideoError = new Error(
+            `Unread screen video bytes exceeded ${maxUnreadVideoBytes} byte limit`,
+          );
+          wakeRawVideo();
+        }
+        return;
       }
+      rawVideoQueue.push(payload);
+      rawVideoQueuedBytes += payload.byteLength;
+      wakeRawVideo();
       return;
     }
     if (tag === SCREEN_FRAME_TAG_CONTROL) {
@@ -782,32 +891,99 @@ export function createScreenClient(
     ) as unknown as ReadableStream<ScrcpyMediaStreamPacket>;
     const innerReader = transformed.getReader();
 
-    const packets = new ReadableStream<ScrcpyMediaStreamPacket>({
-      async pull(controller) {
-        try {
+    const packetQueue: ScrcpyMediaStreamPacket[] = [];
+    let packetQueuedBytes = 0;
+    let packetStreamDone = false;
+    let packetStreamError: unknown;
+    let packetPullWake: (() => void) | undefined;
+    const wakePacketPull = () => {
+      const fn = packetPullWake;
+      packetPullWake = undefined;
+      fn?.();
+    };
+
+    void (async () => {
+      try {
+        while (!packetsCancelled) {
           const { done, value } = await innerReader.read();
+          inFlightDemuxBytes = 0;
           if (done) {
-            controller.close();
-            return;
-          }
-          controller.enqueue(value);
-        } catch (err) {
-          if (closedState || rawVideoEnded) {
-            try {
-              controller.close();
-            } catch {
-              // Ignore if already closed.
+            if (rawVideoError && !localClosed && !packetsCancelled) {
+              packetStreamError = rawVideoError;
+            } else {
+              packetStreamDone = true;
             }
+            wakePacketPull();
             return;
           }
-          controller.error(err);
+          if (packetsCancelled) return;
+          const pktBytes = value.data.byteLength;
+          while (
+            packetQueue.length > 0 &&
+            packetQueuedBytes + pktBytes > maxUnreadVideoBytes
+          ) {
+            const dropIdx =
+              packetQueue[0]!.type === "configuration" &&
+              value.type !== "configuration" &&
+              packetQueue.length > 1
+                ? 1
+                : 0;
+            const [dropped] = packetQueue.splice(dropIdx, 1);
+            if (dropped) packetQueuedBytes -= dropped.data.byteLength;
+          }
+          if (pktBytes <= maxUnreadVideoBytes || packetPullWake !== undefined) {
+            packetQueue.push(value);
+            packetQueuedBytes += pktBytes;
+            wakePacketPull();
+          }
         }
+      } catch (err) {
+        if (localClosed || packetsCancelled) {
+          packetStreamDone = true;
+        } else {
+          packetStreamError = rawVideoError ?? err;
+        }
+        wakePacketPull();
+      }
+    })();
+
+    const packets = new ReadableStream<ScrcpyMediaStreamPacket>(
+      {
+        async pull(controller) {
+          while (true) {
+            if (packetQueue.length > 0) {
+              const pkt = packetQueue.shift()!;
+              packetQueuedBytes -= pkt.data.byteLength;
+              controller.enqueue(pkt);
+              return;
+            }
+            if (packetStreamError !== undefined) {
+              controller.error(packetStreamError);
+              return;
+            }
+            if (packetStreamDone) {
+              controller.close();
+              return;
+            }
+            await new Promise<void>((resolve) => {
+              packetPullWake = resolve;
+            });
+          }
+        },
+        async cancel(reason) {
+          packetsCancelled = true;
+          rawVideoEnded = true;
+          rawVideoQueue.length = 0;
+          rawVideoQueuedBytes = 0;
+          packetQueue.length = 0;
+          packetQueuedBytes = 0;
+          wakeRawVideo();
+          wakePacketPull();
+          await innerReader.cancel(reason).catch(() => {});
+        },
       },
-      async cancel(reason) {
-        rawVideoEnded = true;
-        await innerReader.cancel(reason).catch(() => {});
-      },
-    });
+      { highWaterMark: 0 },
+    );
 
     return {
       ...metadata,
@@ -826,7 +1002,24 @@ export function createScreenClient(
 
   function injectTouch(message: Omit<ScrcpyInjectTouchControlMessage, "type">): void {
     assertControlWritable();
-    sendControl(serializer.injectTouch(message));
+    const normalized =
+      Number.isFinite(message.videoWidth) &&
+      message.videoWidth >= 1 &&
+      Number.isFinite(message.videoHeight) &&
+      message.videoHeight >= 1
+        ? {
+            ...message,
+            pointerX: clampCoord(
+              message.pointerX,
+              Math.round(message.videoWidth),
+            ),
+            pointerY: clampCoord(
+              message.pointerY,
+              Math.round(message.videoHeight),
+            ),
+          }
+        : message;
+    sendControl(serializer.injectTouch(normalized));
   }
 
   function waitDelay(ms: number): Promise<boolean> {
@@ -993,7 +1186,37 @@ export function createScreenClient(
 
   function injectText(text: string): void {
     assertControlWritable();
-    sendControl(serializer.injectText(text));
+    if (typeof text !== "string") {
+      throw new TypeError("injectText requires a string");
+    }
+    if (/\0/.test(text) || LONE_SURROGATE_RE.test(text)) {
+      throw new Error(
+        "injectText string must not contain NUL bytes or lone surrogates",
+      );
+    }
+    if (text.length === 0) return;
+    const chunks: string[] = [];
+    let current = "";
+    let currentBytes = 0;
+    for (const cp of text) {
+      const code = cp.codePointAt(0)!;
+      const cpBytes =
+        code <= 0x7f ? 1 : code <= 0x7ff ? 2 : code <= 0xffff ? 3 : 4;
+      if (currentBytes + cpBytes > SCRCPY_INJECT_TEXT_MAX_BYTES) {
+        chunks.push(current);
+        current = cp;
+        currentBytes = cpBytes;
+      } else {
+        current += cp;
+        currentBytes += cpBytes;
+      }
+    }
+    if (current.length > 0) {
+      chunks.push(current);
+    }
+    for (const chunk of chunks) {
+      sendControl(serializer.injectText(chunk));
+    }
   }
 
   function injectScroll(
@@ -1122,6 +1345,7 @@ export function createScreenClient(
 
   function close(code?: number, reason?: string): void {
     if (closedState) return;
+    localClosed = true;
     try {
       transport.close(code, reason);
     } finally {

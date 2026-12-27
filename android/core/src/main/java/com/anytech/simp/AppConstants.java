@@ -28,4 +28,5 @@ public class AppConstants {
     public static final String SHARED_PREFS_LAST_VERSION_NAME_KEY = "LAST_VERSION_NAME";
     public static final String SHARED_PREFS_STICKY_NOTIFICATION_ENABLED_KEY = "STICKY_NOTIFICATION_ENABLED";
     public static final String SHARED_PREFS_API_BASE_URL_KEY = "API_BASE_URL";
+    public static final String SHARED_PREFS_PENDING_FCM_TOKEN_KEY = "PENDING_FCM_TOKEN";
 }

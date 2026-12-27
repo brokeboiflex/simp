@@ -186,7 +186,12 @@ public final class AudioBroker extends IAudioBroker.Stub {
     @Override public void destroy() {
         int caller = Binder.getCallingUid();
         if (caller != ownerUid && caller != 0 && caller != 2000) throw new SecurityException("Not the service owner");
-        Binder.clearCallingIdentity(); closeInternal();
+        long identity = Binder.clearCallingIdentity();
+        try {
+            closeInternal();
+        } finally {
+            Binder.restoreCallingIdentity(identity);
+        }
         if (standaloneExitOnDestroy) System.exit(0);
     }
 }

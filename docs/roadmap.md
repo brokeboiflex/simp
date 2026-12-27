@@ -2,12 +2,14 @@
 
 **SIMP** = **S**hizuku-**I**ntegrated **M**obile **P**roxy.
 
-Status: **Phases 0–2 implemented and accepted live on one single-SIM Android 14
-phone; Phases 3 (`ui`), 4 (`screen`), and 5 (`data`) plus bundled Wireless-ADB
-`uid 2000` privileged broker (`:privileged`) implemented across spec, SDK,
-CLI/MCP and Android** (dual-active-SIM hardware and other Android/OEM images
-remain unverified). See [setup and requirements](phone-gateway.md) and
-[validation evidence](validation.md). Phases 6 onward remain proposals.
+Status: **Phases 0–5, the bundled Wireless-ADB `uid 2000` privileged broker
+(`:privileged`), and Phase 6 multi-language SDKs (`sdk/js/`, `sdk/python/`,
+`sdk/go/`) implemented and live-accepted on one single-SIM Android 14 phone**
+(SDK `0.4.0`, CLI/MCP `0.3.0`, Android `1.3.0` / `versionCode 4`; dual-active-SIM
+hardware and other Android/OEM images remain unverified; Protobuf/gRPC remains
+deferred per [`spec/evaluations/protobuf.md`](../spec/evaluations/protobuf.md)).
+See [setup and requirements](phone-gateway.md) and
+[validation evidence](validation.md).
 
 Scope: this repo ships the phone apps (built per brand and feature set), the
 protocol in `spec/` and SDKs. It does not operate a hosted service; `server/`
@@ -107,8 +109,9 @@ simp/
     privileged/               # Shizuku UserService broker (root backend later)
     branding/                 # brand config files consumed by the build script
   sdk/
-    bun/                      # backend SDK (package renamed to @brokeboiflex/simp)
-    python/  go/              # future
+    js/                       # JavaScript/TypeScript SDK (@brokeboiflex/simp)
+    python/                   # Python SDK (simp-sdk)
+    go/                       # Go SDK (github.com/brokeboiflex/simp/sdk/go)
   server/                     # NEW — reference control plane (WS + REST + FCM), not a hosted service
   simp-mcp/                   # today's sender-mcp, generalised to all modules; MCP tools wrap cli/
   cli/                        # simp admin CLI over the HTTP API (added after Phase 1)
@@ -191,7 +194,7 @@ webhooks, live FCM wake on socketless HTTP pull, `adb reboot` survival, and live
 `simp-mcp` stdio (dual-active-SIM hardware and other Android/OEM images remain
 unverified; see [validation evidence](validation.md#phase-2-acceptance-2026-12-16)).
 
-### Phase 3 — UI automation (`ui`) · implemented 2026-12-19
+### Phase 3 — UI automation (`ui`) · implemented & live-accepted 2026-12-24
 Reboot-safe `AccessibilityService` provider (`:providers:ui`, [spec](../spec/modules/ui/README.md),
 no ADB or external Shizuku required for core tree/action/screenshot flows): uses a
 lean hybrid `AccessibilityService` hierarchy and compact schema combining
@@ -212,7 +215,7 @@ user consent. Avoids AGPL `mobilerun-portal` and two-APK `am instrument` runners
 (`appium-uiautomator2-server`) that would break single-APK branding and reboot
 survival.
 
-### Bundled Wireless-ADB Privileged Broker (`:privileged`) · implemented 2026-12-19
+### Bundled Wireless-ADB Privileged Broker (`:privileged`) · implemented & live-accepted 2026-12-24
 Embeds an Apache-2.0 Wireless-ADB (`adb_wifi`) TLS pairing, client, and
 Wi-Fi-aware boot auto-starter directly into `android/privileged/` (adapting
 [`RikkaApps/Shizuku`](https://github.com/RikkaApps/Shizuku) /
@@ -229,7 +232,7 @@ re-spawns the `uid 2000` broker on `BOOT_COMPLETED` once Wi-Fi associates (then
 turns `adb_wifi_enabled` back off). Shared across `voice`, `ui`, `screen`, and
 `data`, with external Shizuku retained as an automatic fallback.
 
-### Phase 4 — Screen capture + input (`screen`) · implemented 2026-12-19
+### Phase 4 — Screen capture + input (`screen`) · implemented & live-accepted 2026-12-24
 Replaces custom `MediaProjection` capture (`:providers:screen`, [spec](../spec/modules/screen/README.md),
 avoiding Android 14+'s interactive on-screen consent prompt on every new capture
 session) by embedding the unmodified official
@@ -253,7 +256,7 @@ denials on capture/encode/input), `ParcelFileDescriptor.createSocketPair()`
 bridging, `@yume-chan/scrcpy@2.3.0` H.264 stream parsing, and bidirectional
 `ScrcpyControlMessageSerializer` touch-swipe injection unlocking the lockscreen.
 
-### Phase 5 — Device data & app management (`data`) · implemented 2026-12-19
+### Phase 5 — Device data & app management (`data`) · implemented & live-accepted 2026-12-24
 Splits `:providers:data` ([spec](../spec/modules/data/README.md)) into a reboot-safe
 standard-permission tier and a `uid 2000` `PrivilegedBroker` tier, transferring
 arbitrary-sized files and APKs up to `512 MiB` through an ephemeral paired HTTP
@@ -281,8 +284,26 @@ blob storage:
   binary `AndroidManifest.xml` self-package protection and reliable-pipe
   truncation guards for silent `uid 2000` streaming APK install/uninstall.
 
-### Phase 6+ — SDKs & bindings
-gRPC binding, more SDK languages.
+### Phase 6 — Multi-language SDKs (`sdk/python/`, `sdk/go/`) · implemented & live-accepted 2026-12-24
+Full backend and typed client SDKs ported directly from `spec/` alongside
+`sdk/js/` (`@brokeboiflex/simp`), keeping zero database coupling in each SDK's
+core package:
+- **`sdk/python/` (`simp-sdk`, Python 3.11+)**: pure-core domain/store protocols
+  and in-memory stores, all 7 capability scopes and 42 command validators,
+  HMAC-SHA256 command signing and webhook delivery loop, framework-neutral
+  ASGI 3.0 HTTP/WebSocket/stream gateway (`/socket`, `/audio/{callId}`,
+  `/screen/{sessionId}`, `/streams/{streamId}`), `psycopg` v3 PostgreSQL adapter
+  (`simp.adapters.postgres`), pure-Python `scrcpy-server-v3.3.3` binary codec
+  and `ScreenClient` (`simp.screen`), and typed `AsyncSimpClient` / `SimpClient`
+  (`simp.client`).
+- **`sdk/go/` (`github.com/brokeboiflex/simp/sdk/go`, Go 1.24+)**: pure-stdlib
+  core package (`simp`), all 7 scopes and 42 command validators, HMAC-SHA256
+  command signing and webhook delivery loop, `net/http` + WebSocket + unbuffered
+  `io.Pipe` binary stream gateway (`sdk/go/gateway`), `pgx/v5` PostgreSQL
+  adapter (`sdk/go/adapters/postgres`), `scrcpy-server-v3.3.3` binary codec and
+  `ScreenClient` (`sdk/go/screen`), and typed `Client` (`sdk/go/client`).
+- **Protobuf / gRPC**: intentionally deferred per
+  [`spec/evaluations/protobuf.md`](../spec/evaluations/protobuf.md).
 
 ## Cross-cutting concerns
 

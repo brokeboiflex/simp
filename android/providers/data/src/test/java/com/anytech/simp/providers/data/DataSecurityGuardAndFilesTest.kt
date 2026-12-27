@@ -385,7 +385,9 @@ class DataSecurityGuardAndFilesTest {
         val engine = buildEngine()
         val stallId = "StreamToken_Stalling_12345"
         val releaseServerLatch = CountDownLatch(1)
+        val streamStartedLatch = CountDownLatch(1)
         httpServer.stallingStreams[stallId] = releaseServerLatch
+        httpServer.stalledStreamStarted[stallId] = streamStartedLatch
 
         val targetPath = publicDir.resolve("aborted_download.bin")
         val callbackError = AtomicReference<String?>(null)
@@ -406,7 +408,7 @@ class DataSecurityGuardAndFilesTest {
             },
         )
 
-        Thread.sleep(150)
+        assertTrue("Expected stalled GET to write partial chunk", streamStartedLatch.await(2, TimeUnit.SECONDS))
         // Revoke server "data" grant while stream is actively stalled mid-body!
         engine.grants(false)
 
@@ -424,10 +426,98 @@ class DataSecurityGuardAndFilesTest {
     }
 
     @Test
+    fun defeatsPostRendezvousSymlinkSwapToctouOnPushOverwritePushAppendAndPullAndDisablesRedirects() {
+        val engine = buildEngine()
+        val originalPrefBytes = Files.readAllBytes(simpPrivateCeDir.resolve("shared_prefs/PREF.xml"))
+
+        // 1. Overwrite push: swap parent directory to a symlink into SIMP private shared_prefs during HTTP rendezvous!
+        val swapOverwriteDir = Files.createDirectories(publicDir.resolve("toctou_overwrite_dir"))
+        val swapOverwriteTarget = swapOverwriteDir.resolve("PREF.xml")
+        val overwriteStreamId = "StreamToken_ToctouOw_12345"
+        httpServer.downloadableStreams[overwriteStreamId] = "clobbered".toByteArray()
+        httpServer.preGetResponseHooks[overwriteStreamId] = {
+            Files.deleteIfExists(swapOverwriteDir)
+            Files.createSymbolicLink(swapOverwriteDir, simpPrivateCeDir.resolve("shared_prefs"))
+        }
+        try {
+            engine.execute(
+                "data.files.push",
+                json("""{"path":"$swapOverwriteTarget","streamId":"$overwriteStreamId","mode":"overwrite"}"""),
+            )
+            fail("Expected post-rendezvous symlink swap to fail closed on overwrite push")
+        } catch (_: SecurityException) {
+        }
+        assertArrayEquals(originalPrefBytes, Files.readAllBytes(simpPrivateCeDir.resolve("shared_prefs/PREF.xml")))
+
+        // 2. Append push: swap destination file to a symlink pointing to SIMP's PREF.xml during HTTP rendezvous!
+        val swapAppendFile = publicDir.resolve("toctou_append_target.xml")
+        Files.write(swapAppendFile, "benign".toByteArray())
+        val appendStreamId = "StreamToken_ToctouAp_12345"
+        httpServer.downloadableStreams[appendStreamId] = "appended-evil".toByteArray()
+        httpServer.preGetResponseHooks[appendStreamId] = {
+            Files.deleteIfExists(swapAppendFile)
+            Files.createSymbolicLink(swapAppendFile, simpPrivateCeDir.resolve("shared_prefs/PREF.xml"))
+        }
+        try {
+            engine.execute(
+                "data.files.push",
+                json("""{"path":"$swapAppendFile","streamId":"$appendStreamId","mode":"append"}"""),
+            )
+            fail("Expected post-rendezvous symlink swap to fail closed on append push")
+        } catch (_: SecurityException) {
+        }
+        assertArrayEquals(originalPrefBytes, Files.readAllBytes(simpPrivateCeDir.resolve("shared_prefs/PREF.xml")))
+
+        // 3. Pull: swap regular file to a symlink pointing to SIMP's PREF.xml after pre-check / Expect: 100-continue!
+        val swapPullFile = publicDir.resolve("toctou_pull_target.xml")
+        Files.write(swapPullFile, ByteArray(originalPrefBytes.size) { 'x'.code.toByte() })
+        val pullStreamId = "StreamToken_ToctouPl_12345"
+        // Swap right after pullFile passes pre-check by wrapping fs.getFile or swapping before RequestBody.writeTo:
+        val realFs = fs
+        var getFileCalls = 0
+        fs = object : DataFileSystem by realFs {
+            override fun getFile(path: String): DataFileNode {
+                val n = realFs.getFile(path)
+                if (path == swapPullFile.toString()) {
+                    getFileCalls++
+                    if (getFileCalls == 2) {
+                        // Initial assertPathAllowed(1) + pullFile's fs.getFile(2); return wrapper that swaps right after initialSize read!
+                        return object : DataFileNode by n {
+                            override fun length(): Long {
+                                val len = n.length()
+                                Files.deleteIfExists(swapPullFile)
+                                Files.createSymbolicLink(swapPullFile, simpPrivateCeDir.resolve("shared_prefs/PREF.xml"))
+                                return len
+                            }
+                        }
+                    }
+                }
+                return n
+            }
+        }
+        try {
+            engine.execute(
+                "data.files.pull",
+                json("""{"path":"$swapPullFile","streamId":"$pullStreamId"}"""),
+            )
+            fail("Expected RequestBody.writeTo symlink swap to fail closed on pull")
+        } catch (_: Exception) {
+        } finally {
+            fs = realFs
+        }
+        assertFalse("Private PREF.xml must never be uploaded", httpServer.uploadedStreams.containsKey(pullStreamId))
+
+        val streamClient = engine.peekStreamClientForTest()!!
+        assertFalse(streamClient.streamHttp.followRedirects)
+        assertFalse(streamClient.streamHttp.followSslRedirects)
+    }
+
+    @Test
     fun appendPushRollsBackViaRealLibsuDataFileSystemAndPrivilegedBrokerWithAsyncPipeDrainBarrier() {
         // Wire the REAL LibsuDataFileSystem -> LibsuNode.truncate -> REAL PrivilegedBroker.truncateFile
         // PLUS an asynchronous background O_APPEND pipe drain matching libsu:nio FileSystemService.openWriteStream!
         val brokerTruncateCalls = AtomicInteger(0)
+        val openHandlePaths = java.util.concurrent.ConcurrentHashMap<FileChannel, String>()
         val realBroker = PrivilegedBroker.createForTest(
             10234,
             simpPkg,
@@ -443,16 +533,22 @@ class DataSecurityGuardAndFilesTest {
                     if (Files.isSymbolicLink(p)) {
                         throw SecurityException("Refusing to truncate symbolic link: $path")
                     }
-                    return FileChannel.open(p, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)
+                    val ch = FileChannel.open(p, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)
+                    openHandlePaths[ch] = p.toRealPath().toString()
+                    return ch
                 }
 
                 override fun isRegularFile(handle: FileChannel): Boolean = handle.isOpen
+
+                override fun resolveOpenHandlePath(handle: FileChannel): String? = openHandlePaths[handle]
+
                 override fun ftruncate(handle: FileChannel, size: Long) {
                     brokerTruncateCalls.incrementAndGet()
                     handle.truncate(size)
                 }
 
                 override fun close(handle: FileChannel) {
+                    openHandlePaths.remove(handle)
                     handle.close()
                 }
             },

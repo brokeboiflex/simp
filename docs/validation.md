@@ -1,6 +1,18 @@
-# Phase 0–2 validation
+# Phase 0–6 validation
 
-Updated 2026-12-16. Phase 2 (`notifications` and `signals`, SDK `0.3.0`, CLI/MCP
+Updated 2026-12-25. Phases 3 (`ui`), 4 (`screen`), and 5 (`data`), the bundled
+Wireless-ADB `uid 2000` privileged broker (`:privileged`), and Phase 6
+multi-language SDKs (`sdk/js` `0.4.0`, `sdk/python` `0.4.0`, `sdk/go`, CLI/MCP
+`0.3.0`, Android `1.3.0` / `versionCode 4`) passed live acceptance on the same
+single-SIM Android 14 phone (`Xiaomi 23129RN51X`), covering automated 4-step
+on-device Wireless-ADB pairing, hands-free `adb reboot` and `MY_PACKAGE_REPLACED`
+`SimpBrokerMain` (`uid 2000`) auto-start without external Shizuku, fail-closed
+local consent across all Phase 3–5 capabilities, full `ui`/`screen`/`data`
+command and stream-pipe execution, 66-tool `simp-mcp` stdio, and live
+TypeScript/Python/Go SDK wire and handset interoperability. See
+[Phases 3–6 & Wireless-ADB broker acceptance](#phases-36--bundled-wireless-adb-broker-acceptance-2026-12-24).
+
+Phase 2 (2026-12-16, `notifications` and `signals`, SDK `0.3.0`, CLI/MCP
 `0.2.0`, Android `1.2.0` / `versionCode 3`) passed live acceptance on the same
 single-SIM Android 14 phone, covering local consent fail-closed, live health,
 `signals` snapshots/transitions and call/SMS log sync, notification mirroring,
@@ -37,7 +49,11 @@ replacement SIM has no credit, so outgoing calls now fail at the carrier. See
 | 1 SMS | Send/receive/status provider, original SIM selection and SMS callbacks, OTP body-fetch compatibility and notifications, shared command dispatcher |
 | 1 voice | Local setup/consent, Shizuku audio broker and preflight, Telecom dialer/call lifecycle, SIP TLS + SRTP using MIT gsm2sip components, G.722/G.711, DTMF, raw PCM WSS, call cleanup |
 | 2 | Notifications & signals: local consent, `NotificationListenerService` mirroring/filtering/listing/dismissal/actions, battery/network/SIM/radio status snapshots and transitions, cursor-based call/SMS log sync, device-event webhooks, CLI/MCP commands |
-| Later phases | Phases 3 onward remain proposals |
+| `:privileged` | Bundled single-APK Wireless-ADB (`adb_wifi`) pure-JVM SPAKE2/TLS pairing, 4-step readiness checklist (`PrivilegedSetupActivity`), `SimpBrokerMain` `uid 2000` daemon, `WRITE_SECURE_SETTINGS` self-grant, and Wi-Fi-aware `BOOT_COMPLETED` / `MY_PACKAGE_REPLACED` auto-start (with external Shizuku v13+ fallback) |
+| 3 | UI automation (`ui`): reboot-safe `SimpAccessibilityService` hierarchy snapshots (`compact`/`text`/`json`), z-ordered occlusion subtraction, selectors, taps, Unicode text entry, scrolling, multi-stroke gestures, wait conditions, Android 11+ headless WebP/JPEG screenshots, plus privileged sleeping-screen wake and `ui.service` stealth toggle |
+| 4 | Live screen capture & input (`screen`): unmodified `scrcpy-server-v3.3.3` `uid 2000` bridge multiplexed over `/devices/{id}/screen/{sessionId}`, Annex-B `.h264`/`.h265` CLI recording, `screen.session` events/webhooks, and `@brokeboiflex/simp/screen` / `simp.screen` / `sdk/go/screen` codecs & clients |
+| 5 | Device data & app management (`data`): `ContactsContract` CRUD, foreground + background `uid 2000` clipboard, `libsu:nio` + `truncateFile` filesystem access with lexical/canonical self-isolation and protected-root guards, `uid 2000` streaming APK install/uninstall with ZIP Central-Directory self-package protection, and zero-persistence `/devices/{id}/streams/{streamId}` HTTP pairing |
+| 6 | Multi-language SDKs: full backend + typed client SDKs in TypeScript (`sdk/js`), Python (`sdk/python`), and Go (`sdk/go`) with PostgreSQL adapters, `scrcpy` screen codecs, and 3-language cross-SDK wire interop tests (Protobuf/gRPC deferred per `spec/evaluations/protobuf.md`) |
 
 ## Verified locally
 
@@ -100,7 +116,9 @@ replacement SIM has no credit, so outgoing calls now fail at the carrier. See
   confirm SMS-only has no CALL_PHONE or Shizuku permission and voice-only has no
   SEND_SMS, RECEIVE_SMS or READ_SMS permission.
 - OpenAPI validates. Existing operation-ID warnings and the validator's 2xx
-  expectation for the two legitimate HTTP 101 WebSocket routes remain warnings.
+  expectation for the legitimate HTTP 101 WebSocket routes (two at Phase 1–2:
+  `/socket` and `/audio/{callId}`; three from Phase 4 onward with
+  `/screen/{sessionId}`) remain warnings.
 
 ## Connected hardware
 
@@ -440,6 +458,29 @@ SDK `0.3.0`, CLI/MCP `0.2.0`, Android `1.2.0` (`versionCode 3`).
 | Live `simp-mcp` stdio | `simp-mcp/bin/simp-mcp.ts` exposed all 38 tools (37 before `notifications_action`, 38 after) and executed `signals_status`, `command_result`, and filtered `device_events` live against the phone |
 | Cleanup | Phone's original `PREF.xml` restored byte-identical (SHA-256 verified) and USB reverse tunnels removed |
 
+### Phases 3–6 & bundled Wireless-ADB broker acceptance, 2026-12-24
+
+Same Android 14 phone (`Xiaomi 23129RN51X` / Redmi A3 `blue_eea`, API 34,
+T-Mobile.pl SIM in slot 2, `com.anytech.simp.dev` `1.3.0-dev` / `versionCode 4`),
+local PostgreSQL 16 (`postgres:16-alpine`) + Drizzle reference gateway over USB
+reverse (`tcp:3460`), and live TypeScript (`sdk/js` `0.4.0`), Python
+(`sdk/python` `0.4.0`), Go (`sdk/go`), CLI (`0.3.0`), and `simp-mcp` (`0.3.0`)
+clients. All UI navigation and pairing steps were executed via automated UI
+driving with zero manual touch prompts.
+
+| Check | Result |
+| --- | --- |
+| Multi-language SDKs & cross-SDK interop | `sdk/js` (`bun run gen:types`, `bun run lint:spec` with 0 errors and only operation-ID + 3 HTTP 101 WebSocket route warnings for `/socket`, `/audio/{callId}`, and `/screen/{sessionId}`, `bun run build`, `bun run typecheck`, `SIMP_REQUIRE_ALL_SDKS=1 bun test`: 194 pass, 5 skipped without Firestore emulator, 0 fail), `sdk/python` (`uv run pyright`: 0 errors, `uv run pytest`: 90 passed including live PostgreSQL 16 adapter tests / 84 offline, zero `psycopg` imports in core), `sdk/go` (`gofmt -l .`: 0 files, `go vet ./...`: 0 warnings, `go test -race -count=1 ./...`: 59 top-level tests passed across all 5 packages including live PostgreSQL 16 adapter tests / 53 offline, pure Go stdlib in root `simp`), plus `server/tests/cross-sdk-interop.test.ts` verifying the full 3×3 JS/Python/Go matrix: enrollment, HMAC-signed WS commands, canonical JSON (HTML/Unicode/nested keys) & webhook `X-Anytech-Signature` parity, binary `/streams/{streamId}` SHA-256 transfers (plus real external-socket `SO_RCVBUF=4096` stalled-reader TCP backpressure & `502` reader-reset tests on both Bun `serveBun` and Node hosts), bidirectional `0x01` H.264 video + `0x02` `scrcpy` `setClipboard`/`TYPE_ACK_CLIPBOARD` screen control, negative/401/403/409/idempotency/burned-stream/mid-stream-truncation interop, and verified clean Python & Go gateway shutdown with zero orphaned processes |
+| Android unit tests, lint & debug UI testability | All 10 Android JVM unit-test suites (305 tests across `:app` 8, `:core` 62, `:privileged` 74, `:providers:sms` 12, `:providers:voice` 23, `:providers:notifications` 38, `:providers:signals` 27, `:providers:ui` 33, `:providers:screen` 14, `:providers:data` 14) and all 10 Gradle `lintDevDebug` / `lintDebug` tasks (`:app`, `:core`, `:privileged`, `:providers:sms`, `:providers:voice`, `:providers:notifications`, `:providers:signals`, `:providers:ui`, `:providers:screen`, `:providers:data`) passed with 0 errors. Added per-module `src/debug/AndroidManifest.xml` overlays gating all 9 internal settings/setup activities with `android:permission="android.permission.DUMP"` in debug builds while verifying `prodRelease` merged manifest retains `android:exported="false"` on all 9 and removes unused `CaptureActivity` |
+| Release build & signing (`1.3.0` / `versionCode 4`) | `tools/make-apk.sh --brand <https-test> --features sms,voice,notifications,signals,ui,screen,data --release` with a temporary 4096-bit RSA test keystore passed `:app:lintVitalProdRelease`, `:app:assembleProdRelease`, `apksigner verify` (APK Signature Scheme v2/v3), `versionCode='4'`, `versionName='1.3.0'`, `usesCleartextTraffic=false`, and `exported=false` on all internal settings activities; temporary keystore and brand deleted afterward |
+| Local consent fail-closed (Phases 3–5) | Before enabling local toggles, `ui.tree`, `ui.global (wake)`, `ui.service`, `screen.start`, `data.contacts.list`, `data.clipboard.get`, `data.files.list`, and `data.apps.list` all failed closed; `health.{ui,screen,data}.status` reported `"disabled"` and `devices events` remained at 0 |
+| Automated 4-step Wireless-ADB pairing & UX | Redesigned `PrivilegedSetupActivity` with an authoritative top status-dot verdict card (`Ready · Auto-start after reboot armed` vs `Paused` / `Action needed` / `Session fallback only`), `X of 4 steps complete` progress header, and self-confirming `"Verified: …"` captions on all 4 steps. Fixed two hardware findings: (1) Redmi A-series Android Go / AOSP builds set `ro.miui.ui.version.name` without `com.miui.securitycenter` or a `"USB debugging (Security settings)"` toggle — `SettingsNavigator.requiresXiaomiSecuritySettings` and `PrivilegedBroker` now check `com.miui.securitycenter` (`<queries>`) with a one-tap `"I enabled it · Continue"` escape hatch; (2) `SettingsNavigator.openWirelessDebugging` now opens Android's Wireless debugging fragment directly on Xiaomi Android 11+ via `DevelopmentTiles$WirelessDebugging`. Automated UI script tapped `"Pair in Settings"`, opened `"Pair device with pairing code"`, read the live 6-digit code & port, submitted via SIMP's inline notification `RemoteInput`, spawned `SimpBrokerMain` (`uid 2000`), self-granted `WRITE_SECURE_SETTINGS`, and verified `4 of 4 steps complete · You're all set` on screen |
+| Hands-free `adb reboot` & `MY_PACKAGE_REPLACED` auto-start | With `adb_wifi_enabled` pre-set to `0` and external `shizuku_server` stopped, `adb reboot` booted cleanly; without touching the phone, `PrivilegedAutoStarter` flipped `adb_wifi_enabled` `0 -> 1`, spawned `com.anytech.simp.dev:simp_broker` (`uid 2000`), restored `adb_wifi_enabled` to `0`, and reconnected all 7 capabilities `"ready"` (`online: true`, `privilegedReady: true`, `writeSecureSettings: true`). Subsequent `adb install -r` upgrades uncovered and fixed an Android 14 `NsdManager` stale cached SRV port issue (`AdbMdns` now bounces `discoverServices` when a cached local port is closed), auto-respawning the new APK fingerprint's `simp_broker` in ~3.3 s |
+| Phase 3 (`ui`) live handset acceptance | Verified `ui.global --action wake` waking a sleeping display (`mWakefulness=Asleep -> Awake`), `ui.tree` (`compact`, `text`, `json`), `ui.find`, `ui.tap`, `ui.type` (`"SIMP Żółć 🚀"` Unicode/Polish/emoji verified via `ui.wait` in 598 ms), `ui.scroll` (`down`/`up`), `ui.gesture`, `ui.screenshot` (valid 10.5–12.5 KiB RIFF/WEBP), and `ui.service --no-enabled` -> `--enabled` stealth detach & re-attach in `Settings.Secure` |
+| Phase 4 (`screen`) live handset acceptance | `simp screen record` captured valid Annex-B H.264 bitstreams (~34.7 KiB/3 s, NAL types `7` SPS, `8` PPS, `5` IDR, `1` slice). `@brokeboiflex/simp/screen` (`createScreenClient` with `control: true`) streamed live `312x720` H.264 packets, injected touch taps, completed `setClipboard` sequence `77` acknowledgement, emitted `screen.session` device events, and delivered HMAC-SHA256 verified `screen.session` webhooks |
+| Phase 5 (`data`) live handset acceptance | Verified `contacts.upsert` (create + update) -> `contacts.list` -> `contacts.delete`; background `clipboard.set`/`get` Unicode round-trip while SIMP was backgrounded behind Android Settings; `files.mkdir`/`push`/`stat`/`list`/`pull` (196,643 bytes, exact SHA-256 match) plus hard rejections on `/data/data/com.anytech.simp.dev`, `/data/user/0/com.anytech.simp.dev/shared_prefs/PREF.xml`, and recursive `/sdcard` delete; and `apps.list`, self-uninstall & self-APK-install rejections, plus live streaming install, launch (`SIMP_TEST_HELPER_READY` verified via `ui.wait`), and uninstall of a signed helper APK (`com.anytech.simp.testhelper`). Caught and fixed an Android 14 SELinux `shell.te` `{ read }` denial on `apk_tmp_file` (`session.openRead("base.apk")`) in `PrivilegedPackageInstaller` by staging `uid 2000` installs through private `0700` `O_NOFOLLOW` `/data/local/tmp/simp-pkg-<ownerUid>` (`shell_data_file`) |
+| Live `simp-mcp`, Python SDK & Go SDK on hardware | `simp-mcp` stdio exposed all 66 MCP tools and executed `device_capabilities` live; `sdk/python` (`AsyncSimpClient`) and `sdk/go` (`client.Client`) executed live `clipboard` and `/streams/{streamId}` `FilesPush`/`FilesPull` SHA-256 round-trips against the physical handset |
+
 ## Flexisip deployment and interoperability
 
 - The selected SIP service is Flexisip 2.6.2, installed as the isolated
@@ -471,21 +512,25 @@ SDK `0.3.0`, CLI/MCP `0.2.0`, Android `1.2.0` (`versionCode 3`).
 
 ## Not yet verified
 
-No Phase 1 acceptance item remains open on this phone. Remaining gaps after
-Phase 2 live acceptance:
+No Phase 0–6 acceptance item remains open on this phone. Remaining boundaries
+outside this single-SIM handset:
 
 - Dual-active-SIM hardware (only SIM 2 is inserted in this phone).
-- Other Android versions and OEM images (API 24–33; only this Android 14 /
-  HyperOS handset has passed live acceptance).
+- Other Android versions and OEM images (API 24–33, plus full MIUI/HyperOS
+  builds shipping `com.miui.securitycenter` — the `"USB debugging (Security
+  settings)"` checklist and `"I enabled it · Continue"` escape hatch are
+  verified by JVM unit tests, while live hardware acceptance ran on Redmi A3's
+  stock Android 14 build).
 - Live `notifications.action` button/`RemoteInput` execution against a real
-  third-party messaging app notification (blocked on a fresh helper APK by
-  Android 14 `POST_NOTIFICATIONS` without silent grant; Android 14 action
-  metadata extraction and the rejection path were verified live, and execution
-  is covered by JVM unit tests).
-- Production-keystore release signing (the `1.2.0` / `versionCode 3` release
-  build and APK Signature Scheme v2 verification passed with a temporary test
+  third-party messaging app notification (Android 14 action metadata extraction
+  and rejection paths were verified live, and execution is covered by JVM unit
+  tests; SIMP's own `WirelessAdbPairingService` notification `RemoteInput` was
+  exercised live end-to-end on Android 14).
+- Production-keystore release signing (`1.3.0` / `versionCode 4` release build
+  and APK Signature Scheme v2/v3 verification passed with a temporary test
   keystore; signing with the production `SIMP_KEYSTORE` remains external).
-- Unlocked-screen UI screenshots of the Phase 2 settings screens.
+- Optional Protobuf/gRPC transport (intentionally deferred per
+  [`spec/evaluations/protobuf.md`](../spec/evaluations/protobuf.md)).
 
 Use [phone-gateway.md](phone-gateway.md) to supply these prerequisites and run
 the acceptance checks on each phone/vendor image. Do not label a device fully

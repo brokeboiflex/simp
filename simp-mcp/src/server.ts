@@ -53,7 +53,7 @@ function formatToolResult(value: unknown) {
 export function buildServer(context: Context): McpServer {
   const server = new McpServer({
     name: "simp-mcp",
-    version: "0.2.0",
+    version: "0.3.0",
   });
 
   for (const command of commands) {

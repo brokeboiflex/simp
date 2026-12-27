@@ -116,7 +116,8 @@ internal class DataContactsRepository(
         )
 
         val contactsJson = JsonArray()
-        var truncated = false
+        var listTruncated = false
+        var anyItemTruncated = false
         val startIndex = cmd.offset.coerceAtMost(sorted.size)
         val endExclusive = (startIndex.toLong() + cmd.limit.toLong()).coerceAtMost(sorted.size.toLong()).toInt()
         val byteBudget = DataValidation.MAX_INNER_RESULT_BYTES - 512
@@ -126,18 +127,19 @@ internal class DataContactsRepository(
             val (itemJson, itemTruncated) = toBoundedJson(sorted[idx])
             val itemBytes = DataValidation.utf8ByteLength(itemJson) + (if (contactsJson.size() > 0) 1 else 0)
             if (runningBytes + itemBytes > byteBudget) {
-                truncated = true
+                listTruncated = true
                 break
             }
             if (itemTruncated) {
-                truncated = true
+                anyItemTruncated = true
             }
             contactsJson.add(itemJson)
             runningBytes += itemBytes
         }
 
         val count = contactsJson.size()
-        val hasMore = truncated || (startIndex + count < sorted.size)
+        val hasMore = startIndex + count < sorted.size
+        val truncated = listTruncated || anyItemTruncated
 
         return JsonObject().apply {
             add("contacts", contactsJson)
@@ -234,29 +236,8 @@ internal class DataContactsRepository(
         return obj to wasTruncated
     }
 
-    private fun truncateOnCodePointBoundary(input: String, maxEscapedUtf8Bytes: Int): Pair<String, Boolean> {
-        var usedBytes = 0
-        var i = 0
-        while (i < input.length) {
-            val cp = input.codePointAt(i)
-            val charCount = Character.charCount(cp)
-            val cpJsonBytes = when {
-                cp == '"'.code || cp == '\\'.code || cp == '\b'.code ||
-                    cp == '\u000C'.code || cp == '\n'.code || cp == '\r'.code || cp == '\t'.code -> 2
-                cp < 0x20 -> 6
-                cp <= 0x7F -> 1
-                cp <= 0x7FF -> 2
-                cp <= 0xFFFF -> 3
-                else -> 4
-            }
-            if (usedBytes + cpJsonBytes > maxEscapedUtf8Bytes) {
-                return input.substring(0, i) to true
-            }
-            usedBytes += cpJsonBytes
-            i += charCount
-        }
-        return input to false
-    }
+    private fun truncateOnCodePointBoundary(input: String, maxEscapedUtf8Bytes: Int): Pair<String, Boolean> =
+        DataValidation.truncateJsonStringOnCodePointBoundary(input, maxEscapedUtf8Bytes)
 }
 
 /** Direct Android `ContactsContract` implementation using batched queries and atomic `applyBatch`. */

@@ -3,34 +3,24 @@
     <string name="simp_priv_title">Privileged access</string>
     <string name="simp_priv_autostart_label">Auto-start after reboot</string>
     <string name="simp_priv_autostart_caption">Starts SIMP\'s uid 2000 broker automatically when Wi-Fi reconnects</string>
+    <string name="simp_priv_checklist_heading">Auto-start checklist</string>
     <string name="simp_priv_unavailable_below_r">On-device Wireless debugging requires Android 11 or newer. On Android 7–10, use external Shizuku over USB ADB.</string>
 
-    <string name="simp_priv_step1_title">Enable Wireless debugging</string>
-    <string name="simp_priv_step1_unlock_dev">Open About phone and tap Build number 7 times to unlock Developer options, then connect to Wi-Fi and turn on Wireless debugging.</string>
-    <string name="simp_priv_step1_enable_wadb">Connect to Wi-Fi and turn on Wireless debugging in Developer options.</string>
-    <string name="simp_priv_step1_xiaomi_addon"> On Xiaomi / Redmi / POCO (MIUI / HyperOS), also enable \"USB debugging (Security settings)\" so SIMP can auto-start after reboot.</string>
-    <string name="simp_priv_action_about_phone">Open About phone</string>
     <string name="simp_priv_action_wireless_debugging">Open Wireless debugging</string>
-    <string name="simp_priv_action_dev_options">Developer options</string>
+    <string name="simp_priv_action_dev_options">Open Developer options</string>
+    <string name="simp_priv_action_xiaomi_ack">I enabled it · Continue</string>
 
-    <string name="simp_priv_step2_title">Pair Wireless debugging</string>
-    <string name="simp_priv_step2_caption">Tap \"Pair in Settings\", open \"Pair device with pairing code\", and type the 6-digit code into SIMP\'s notification (or enter port &amp; code manually).</string>
-    <string name="simp_priv_action_pair_settings">Pair in Settings</string>
     <string name="simp_priv_action_manual_pair_toggle">Enter port &amp; code manually</string>
     <string name="simp_priv_action_hide_manual">Hide manual entry</string>
     <string name="simp_priv_manual_port_hint">Pairing port (e.g. 37123)</string>
     <string name="simp_priv_manual_code_hint">6-digit pairing code</string>
     <string name="simp_priv_action_pair_now">Pair now</string>
 
-    <string name="simp_priv_step3_title">Start privileged broker</string>
-    <string name="simp_priv_step3_caption">Spawns SIMP\'s uid 2000 broker over local Wireless debugging and grants WRITE_SECURE_SETTINGS for reboot survival.</string>
-    <string name="simp_priv_step3_xiaomi_caption">Enable \"USB debugging (Security settings)\" in Developer options, then start the broker to arm reboot auto-start.</string>
-    <string name="simp_priv_action_start_broker">Start broker</string>
     <string name="simp_priv_action_manual_connect_toggle">Enter connect port manually</string>
     <string name="simp_priv_connect_port_hint">Wireless debugging port (e.g. 41523)</string>
     <string name="simp_priv_action_connect_port">Start on port</string>
     <string name="simp_priv_action_repair">Re-pair Wireless debugging</string>
-    <string name="simp_priv_action_retry_grants">Retry permissions</string>
+    <string name="simp_priv_action_allow_battery">Allow unrestricted battery</string>
     <string name="simp_priv_action_allow_shizuku">Allow external Shizuku</string>
 
     <string name="simp_priv_status_port_detected">Pairing dialog detected on port %1$d — enter the 6-digit code</string>

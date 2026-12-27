@@ -10,6 +10,7 @@ import android.net.Uri
 import android.os.*
 import android.telecom.*
 import android.telephony.*
+import androidx.core.content.ContextCompat
 import com.google.gson.*
 import com.anytech.simp.core.GatewayRuntime
 import com.anytech.simp.privileged.BrokerConnection
@@ -59,6 +60,7 @@ class VoiceEngine private constructor(private val context: Context) {
     } }
     private var service: GatewayInCallService? = null
     @Volatile private var session: Session? = null
+    private val pendingCancelTracker = PreAttachOutgoingCancelTracker()
     private var mediaStarting = false
     private var networkCallbackRegistered = false
     private val healthLoop = object : Runnable { override fun run() { if (running) { refresh(); main.postDelayed(this, 15000) } } }
@@ -256,31 +258,84 @@ class VoiceEngine private constructor(private val context: Context) {
     private fun requireSession(params: JsonObject): Session {
         val current = session ?: error("No active call"); require(current.id == params.get("callId").asString) { "Stale call id" }; return current
     }
+    private fun isEmergencyDialNumber(tm: TelephonyManager?, number: String): Boolean =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            tm?.isEmergencyNumber(number) == true
+        } else {
+            @Suppress("DEPRECATION")
+            PhoneNumberUtils.isEmergencyNumber(number)
+        }
+
     private fun newOutgoing(number: String, mode: String, sim: Int?): Session {
-        check(session == null && !telecom.isInCall) { "Phone already has a call" }
+        check(
+            ContextCompat.checkSelfPermission(context, Manifest.permission.READ_PHONE_STATE) == PackageManager.PERMISSION_GRANTED &&
+                ContextCompat.checkSelfPermission(context, Manifest.permission.CALL_PHONE) == PackageManager.PERMISSION_GRANTED
+        ) { "Grant phone permissions" }
+        val alreadyInCall = try {
+            telecom.isInCall
+        } catch (se: SecurityException) {
+            throw IllegalStateException("Grant phone permissions", se)
+        }
+        check(session == null && !alreadyInCall) { "Phone already has a call" }
         require(number.matches(Regex("\\+[1-9][0-9]{6,14}"))) { "Use an international phone number" }
         val tm = context.getSystemService(TelephonyManager::class.java)
-        require(!tm.isEmergencyNumber(number)) { "Emergency calls cannot be routed remotely" }
+        require(!isEmergencyDialNumber(tm, number)) { "Emergency calls cannot be routed remotely" }
         val selected = sim ?: if (prefs.contains("sip")) JsonParser.parseString(prefs.getString("sip", "{}")).asJsonObject.get("simNumber")?.asInt else null
-        val accounts = telecom.callCapablePhoneAccounts
-        val handle = if (selected == null) telecom.getDefaultOutgoingPhoneAccount(PhoneAccount.SCHEME_TEL) ?: accounts.singleOrNull()
-        else accounts.firstOrNull { account ->
-            val subscription = tm.createForPhoneAccountHandle(account)?.subscriptionId
+        val accounts = try {
+            telecom.callCapablePhoneAccounts
+        } catch (se: SecurityException) {
+            throw IllegalStateException("Grant phone permissions", se)
+        }
+        val handle = if (selected == null) {
+            try {
+                telecom.getDefaultOutgoingPhoneAccount(PhoneAccount.SCHEME_TEL) ?: accounts.singleOrNull()
+            } catch (se: SecurityException) {
+                throw IllegalStateException("Grant phone permissions", se)
+            }
+        } else {
             val manager = context.getSystemService(SubscriptionManager::class.java)
-            manager.activeSubscriptionInfoList?.any { it.subscriptionId == subscription && it.simSlotIndex == selected - 1 } == true
+            val activeSubs = try {
+                manager?.activeSubscriptionInfoList
+            } catch (se: SecurityException) {
+                throw IllegalStateException("Grant phone permissions", se)
+            }
+            accounts.firstOrNull { account ->
+                val subscription = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    val scopedTm = tm?.createForPhoneAccountHandle(account)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                        scopedTm?.subscriptionId
+                    } else {
+                        account.id?.toIntOrNull()
+                    }
+                } else {
+                    account.id?.toIntOrNull()
+                }
+                subscription != null &&
+                    activeSubs?.any { it.subscriptionId == subscription && it.simSlotIndex == selected - 1 } == true
+            }
         }
         check(handle != null) { "Select an available SIM; the default phone account is ambiguous" }
         val current = Session(direction = "outgoing", number = number, mode = mode); session = current
         try {
             telecom.placeCall(Uri.fromParts("tel", number, null), Bundle().apply { putParcelable(TelecomManager.EXTRA_PHONE_ACCOUNT_HANDLE, handle) })
             emit(current, "dialing"); timeout(current); return current
-        } catch (e: Exception) { session = null; throw e }
+        } catch (e: SecurityException) {
+            session = null; throw IllegalStateException("Grant phone permissions", e)
+        } catch (e: Exception) {
+            session = null; throw e
+        }
     }
     fun attached(service: GatewayInCallService, call: Call) = onMain {
         this.service = service
         val incoming = if (Build.VERSION.SDK_INT >= 29) call.details.callDirection == Call.Details.DIRECTION_INCOMING else call.state == Call.STATE_RINGING
         var current = session
         if (current?.cell != null && current.cell !== call) { if (enabled() && granted) call.reject(false, null); return@onMain }
+        if (pendingCancelTracker.interceptOnAttach(hasActiveSession = current != null, incoming = incoming) {
+                try { call.disconnect() } catch (_: Exception) {}
+            }
+        ) {
+            return@onMain
+        }
         if (current == null) {
             current = Session(direction = if (incoming) "incoming" else "outgoing", number = call.details.handle?.schemeSpecificPart ?: "unknown", mode = "raw", cell = call, owned = incoming && enabled() && granted)
             session = current
@@ -375,7 +430,13 @@ class VoiceEngine private constructor(private val context: Context) {
                 try {
                     if (current.mode == "raw") media.startRaw(requireNotNull(host), current.id)
                     else media.startSip(requireNotNull(current.sipCall), requireNotNull(current.rtp)) { digit, duration -> main.post { if (session === current) digit(current, digit, duration) } }
-                    main.post { if (session === current) { mediaStarting = false; current.mediaActive = true; emit(current, "active") } }
+                    main.post {
+                        if (session === current) {
+                            mediaStarting = false
+                            current.mediaActive = true
+                            if (current.mode != "raw") emit(current, "active")
+                        }
+                    }
                 } catch (e: Exception) {
                     media.close(); main.post {
                         if (session === current) { mediaStarting = false; current.media = null; end(e.message ?: "Audio failed") }
@@ -401,6 +462,11 @@ class VoiceEngine private constructor(private val context: Context) {
     private fun end(reason: String?) {
         val current = session ?: return
         if (!current.owned && reason != null) return
+        pendingCancelTracker.recordIfUnattachedOwnedOutgoing(
+            owned = current.owned,
+            direction = current.direction,
+            hasAttachedCall = current.cell != null,
+        )
         session = null; mediaStarting = false
         current.sipCall?.listener = null
         if (current.sipCall?.direction == SipCall.Direction.INBOUND && current.sipCall?.state != SipCall.State.ANSWERED) current.sipCall?.reject(480, "Cellular call ended") else current.sipCall?.hangup()
@@ -421,5 +487,61 @@ class VoiceEngine private constructor(private val context: Context) {
         }
         PrivilegedRuntime.get(context).removeListener(privilegedChanged)
         Shizuku.removeBinderReceivedListener(bindReceived); Shizuku.removeBinderDeadListener(bindDied); Shizuku.removeRequestPermissionResultListener(permission)
+    }
+}
+
+/**
+ * Tracks gateway-initiated outgoing calls canceled via `end(...)` before Android Telecom
+ * asynchronously binds `GatewayInCallService.onCallAdded` -> `VoiceEngine.attached(...)`, so the
+ * late-attaching Telecom `Call` is immediately disconnected while genuine manual outgoing calls
+ * placed in the phone UI remain untouched.
+ */
+internal class PreAttachOutgoingCancelTracker(
+    private val ttlMs: Long = 15_000L,
+    private val clockMs: () -> Long = defaultMonotonicClockMs(),
+) {
+    private val pendingCanceledOutgoingDeadlines = ArrayDeque<Long>()
+
+    fun recordIfUnattachedOwnedOutgoing(owned: Boolean, direction: String, hasAttachedCall: Boolean) {
+        val nowMs = clockMs()
+        pruneExpired(nowMs)
+        if (owned && direction == "outgoing" && !hasAttachedCall) {
+            pendingCanceledOutgoingDeadlines.addLast(nowMs + ttlMs)
+        }
+    }
+
+    fun interceptOnAttach(
+        hasActiveSession: Boolean,
+        incoming: Boolean,
+        disconnectCall: () -> Unit,
+    ): Boolean {
+        val nowMs = clockMs()
+        pruneExpired(nowMs)
+        if (!hasActiveSession && !incoming && pendingCanceledOutgoingDeadlines.isNotEmpty()) {
+            pendingCanceledOutgoingDeadlines.removeFirst()
+            disconnectCall()
+            return true
+        }
+        return false
+    }
+
+    fun pendingCount(): Int {
+        pruneExpired(clockMs())
+        return pendingCanceledOutgoingDeadlines.size
+    }
+
+    private fun pruneExpired(nowMs: Long) {
+        while (pendingCanceledOutgoingDeadlines.isNotEmpty() &&
+            nowMs >= pendingCanceledOutgoingDeadlines.first()
+        ) {
+            pendingCanceledOutgoingDeadlines.removeFirst()
+        }
+    }
+
+    companion object {
+        fun defaultMonotonicClockMs(): () -> Long {
+            val originNs = System.nanoTime()
+            return { (System.nanoTime() - originNs) / 1_000_000L }
+        }
     }
 }

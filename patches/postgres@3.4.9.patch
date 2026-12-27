@@ -1,0 +1,262 @@
+diff --git a/node_modules/postgres/.bun-tag-2bfe9763cfd7467f b/.bun-tag-2bfe9763cfd7467f
+new file mode 100644
+index 0000000000000000000000000000000000000000..e69de29bb2d1d6434b8b29ae775ad8c2e48c5391
+diff --git a/src/connection.js b/src/connection.js
+index 1b1cccde43b4570d5d071d6ffaab2669b3c2065a..50bfd988012e0cbaa5be1ff6ecb6f44a93b1dba2 100644
+--- a/src/connection.js
++++ b/src/connection.js
+@@ -155,13 +155,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+ 
+   function execute(q) {
+     if (terminated)
+-      return queryError(q, Errors.connection('CONNECTION_DESTROYED', options))
++      return (queryError(q, Errors.connection('CONNECTION_DESTROYED', options)), true)
++
++    if (!socket || socket.destroyed || connection.queue === queues.closed || connection.queue === queues.ended)
++      return (queryError(q, Errors.connection('CONNECTION_CLOSED', options, socket)), true)
+ 
+     if (stream)
+-      return queryError(q, Errors.generic('COPY_IN_PROGRESS', 'You cannot execute queries during copy'))
++      return (queryError(q, Errors.generic('COPY_IN_PROGRESS', 'You cannot execute queries during copy')), true)
+ 
+     if (q.cancelled)
+-      return
++      return true
+ 
+     try {
+       q.state = backend
+@@ -176,7 +179,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+         && sent.length < max_pipeline
+         && (!q.options.onexecute || q.options.onexecute(connection))
+     } catch (error) {
+-      sent.length === 0 && write(Sync)
++      sent.length === 0 && socket && !socket.destroyed && write(Sync)
+       errored(error)
+       return true
+     }
+@@ -244,6 +247,12 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+   }
+ 
+   function write(x, fn) {
++    if (!socket || socket.destroyed) {
++      const err = Errors.connection('CONNECTION_CLOSED', options, socket)
++      typeof fn === 'function' && fn(err)
++      error(err)
++      return false
++    }
+     chunk = chunk ? Buffer.concat([chunk, x]) : Buffer.from(x)
+     if (fn || chunk.length >= 1024)
+       return nextWrite(fn)
+@@ -252,10 +261,16 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+   }
+ 
+   function nextWrite(fn) {
+-    const x = socket.write(chunk, fn)
+     nextWriteTimer !== null && clearImmediate(nextWriteTimer)
++    const toSend = chunk
+     chunk = nextWriteTimer = null
+-    return x
++    if (!socket || socket.destroyed) {
++      const err = Errors.connection('CONNECTION_CLOSED', options, socket)
++      typeof fn === 'function' && fn(err)
++      error(err)
++      return false
++    }
++    return socket.write(toSend, fn)
+   }
+ 
+   function connectTimedOut() {
+@@ -323,7 +338,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+       try {
+         handle(incoming.subarray(0, length + 1))
+       } catch (e) {
+-        query && (query.cursorFn || query.describeFirst) && write(Sync)
++        query && (query.cursorFn || query.describeFirst) && socket && !socket.destroyed && write(Sync)
+         errored(e)
+       }
+       incoming = incoming.subarray(length + 1)
+@@ -437,29 +452,48 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+     incoming = Buffer.alloc(0)
+     remaining = 0
+     incomings = null
+-    clearImmediate(nextWriteTimer)
+-    socket.removeListener('data', data)
+-    socket.removeListener('connect', connected)
++    chunk = null
++    if (nextWriteTimer !== null) {
++      clearImmediate(nextWriteTimer)
++      nextWriteTimer = null
++    }
++    const closedSocket = socket
++    if (closedSocket) {
++      closedSocket.removeListener('data', data)
++      closedSocket.removeListener('connect', connected)
++      closedSocket.removeAllListeners()
++    }
+     idleTimer.cancel()
+     lifeTimer.cancel()
+     connectTimer.cancel()
+-
+-    socket.removeAllListeners()
+     socket = null
+ 
+-    if (initial)
++    const closeErr = errorResponse || Errors.connection('CONNECTION_CLOSED', options, closedSocket)
++    if (initial) {
++      if (stream || query || sent.length) {
++        const savedInitial = initial
++        initial = null
++        error(closeErr)
++        initial = savedInitial
++      }
++      query = results = errorResponse = final = null
++      result = new Result()
+       return reconnect()
++    }
+ 
+-    !hadError && (query || sent.length) && error(Errors.connection('CONNECTION_CLOSED', options, socket))
++    if (stream || query || sent.length)
++      error(closeErr)
++    query = results = errorResponse = final = null
++    result = new Result()
+     closedTime = performance.now()
+     hadError && options.shared.retries++
+     delay = (typeof backoff === 'function' ? backoff(options.shared.retries) : backoff) * 1000
+-    onclose(connection, Errors.connection('CONNECTION_CLOSED', options, socket))
++    onclose(connection, Errors.connection('CONNECTION_CLOSED', options, closedSocket))
+   }
+ 
+   /* Handlers */
+   function handle(xs, x = xs[0]) {
+-    (
++    const res = (
+       x === 68 ? DataRow :                   // D
+       x === 100 ? CopyData :                 // d
+       x === 65 ? NotificationResponse :      // A
+@@ -487,6 +521,7 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+       /* c8 ignore next */
+       UnknownMessage
+     )(xs)
++    res && typeof res.catch === 'function' && res.catch(errored)
+   }
+ 
+   function DataRow(x) {
+@@ -767,15 +802,21 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+ 
+   async function fetchArrayTypes() {
+     needsTypes = false
+-    const types = await new Query([`
+-      select b.oid, b.typarray
+-      from pg_catalog.pg_type a
+-      left join pg_catalog.pg_type b on b.oid = a.typelem
+-      where a.typcategory = 'A'
+-      group by b.oid, b.typarray
+-      order by b.oid
+-    `], [], execute)
+-    types.forEach(({ oid, typarray }) => addArrayType(oid, typarray))
++    try {
++      const types = await new Query([`
++        select b.oid, b.typarray
++        from pg_catalog.pg_type a
++        left join pg_catalog.pg_type b on b.oid = a.typelem
++        where a.typcategory = 'A'
++        group by b.oid, b.typarray
++        order by b.oid
++      `], [], execute)
++      types.forEach(({ oid, typarray }) => addArrayType(oid, typarray))
++    } catch (err) {
++      needsTypes = options.fetch_types
++      if (!initial && socket && !socket.destroyed)
++        errored(err)
++    }
+   }
+ 
+   function addArrayType(oid, typarray) {
+@@ -802,6 +843,10 @@ function Connection(options, queues = {}, { onopen = noop, onend = noop, onclose
+       show transaction_read_only;
+       select pg_catalog.pg_is_in_recovery()
+     `], [], execute, null, { simple: true })
++    query.catch((err) => {
++      if (!initial && socket && !socket.destroyed)
++        errored(err)
++    })
+     query.resolve = ([[a], [b]]) => {
+       backendParameters.default_transaction_read_only = a.transaction_read_only
+       backendParameters.in_hot_standby = b.pg_is_in_recovery ? 'on' : 'off'
+diff --git a/src/index.js b/src/index.js
+index c7fba3dace20173f4cb13f3f138bb6d213b43683..9b867cc8213ccd4d33cd79a5f0cb6e731f75f90e 100644
+--- a/src/index.js
++++ b/src/index.js
+@@ -225,9 +225,11 @@ function Postgres(a, b) {
+     return sql
+ 
+     function handler(q) {
++      if (!c || !c.reserved || c.queue === closed || c.queue === ended)
++        return q.reject(Errors.connection('CONNECTION_CLOSED', options, options))
+       c.queue === full
+         ? queue.push(q)
+-        : c.execute(q) || move(c, full)
++        : c.execute(q) || (c.queue !== closed && c.queue !== ended && move(c, full))
+     }
+   }
+ 
+@@ -240,9 +242,15 @@ function Postgres(a, b) {
+ 
+     try {
+       await sql.unsafe('begin ' + options.replace(/[^a-z ]/ig, ''), [], { onexecute }).execute()
++      const scopePromise = scope(connection, fn)
++      scopePromise.catch(() => {})
+       return await Promise.race([
+-        scope(connection, fn),
+-        new Promise((_, reject) => connection.onclose = reject)
++        scopePromise,
++        new Promise((_, reject) => connection.onclose = (err) => {
++          while (queries.length)
++            queries.shift().reject(err)
++          reject(err)
++        })
+       ])
+     } catch (error) {
+       throw error
+@@ -265,10 +273,12 @@ function Postgres(a, b) {
+         if (uncaughtError)
+           throw uncaughtError
+       } catch (e) {
+-        await (name
+-          ? sql`rollback to ${ sql(name) }`
+-          : sql`rollback`
+-        )
++        if (c && c.reserved && c.queue !== closed && c.queue !== ended) {
++          await (name
++            ? sql`rollback to ${ sql(name) }`
++            : sql`rollback`
++          ).catch(() => {})
++        }
+         throw e instanceof PostgresError && e.code === '25P02' && uncaughtError || e
+       }
+ 
+@@ -290,9 +300,11 @@ function Postgres(a, b) {
+ 
+       function handler(q) {
+         q.catch(e => uncaughtError || (uncaughtError = e))
++        if (!c || !c.reserved || c.queue === closed || c.queue === ended)
++          return q.reject(Errors.connection('CONNECTION_CLOSED', options, options))
+         c.queue === full
+           ? queries.push(q)
+-          : c.execute(q) || move(c, full)
++          : c.execute(q) || (c.queue !== closed && c.queue !== ended && move(c, full))
+       }
+     }
+ 
+@@ -342,7 +354,10 @@ function Postgres(a, b) {
+   }
+ 
+   function go(c, query) {
+-    return c.execute(query)
++    const ok = c.execute(query)
++    if (c.queue === closed || c.queue === ended)
++      return c
++    return ok
+       ? move(c, busy)
+       : move(c, full)
+   }

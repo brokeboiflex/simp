@@ -35,6 +35,13 @@ public class GatewayWatchdogWorker extends Worker {
                 && !online;
     }
 
+    static boolean hasPendingFcmTokenToSync(boolean userUnlocked, String deviceId, String apiKey, String pendingFcmToken) {
+        return userUnlocked
+                && deviceId != null && !deviceId.isEmpty()
+                && apiKey != null && !apiKey.isEmpty()
+                && pendingFcmToken != null && !pendingFcmToken.isEmpty();
+    }
+
     @NonNull
     @Override
     public Result doWork() {
@@ -43,11 +50,6 @@ public class GatewayWatchdogWorker extends Worker {
             Log.w(TAG, "Skipping watchdog check while device is locked");
             return Result.success();
         }
-        boolean gatewayEnabled = SharedPreferenceHelper.getSharedPreferenceBoolean(
-                ctx,
-                AppConstants.SHARED_PREFS_GATEWAY_ENABLED_KEY,
-                false
-        );
         String deviceId = SharedPreferenceHelper.getSharedPreferenceString(
                 ctx,
                 AppConstants.SHARED_PREFS_DEVICE_ID_KEY,
@@ -57,6 +59,19 @@ public class GatewayWatchdogWorker extends Worker {
                 ctx,
                 AppConstants.SHARED_PREFS_API_KEY_KEY,
                 ""
+        );
+        String pendingToken = SharedPreferenceHelper.getSharedPreferenceString(
+                ctx,
+                AppConstants.SHARED_PREFS_PENDING_FCM_TOKEN_KEY,
+                ""
+        );
+        if (hasPendingFcmTokenToSync(true, deviceId, apiKey, pendingToken)) {
+            DeviceBootSyncWorker.enqueuePendingTokenIfNeeded(ctx);
+        }
+        boolean gatewayEnabled = SharedPreferenceHelper.getSharedPreferenceBoolean(
+                ctx,
+                AppConstants.SHARED_PREFS_GATEWAY_ENABLED_KEY,
+                false
         );
         if (!gatewayEnabled || deviceId == null || deviceId.isEmpty() || apiKey == null || apiKey.isEmpty()) {
             return Result.success();

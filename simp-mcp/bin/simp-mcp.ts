@@ -12,10 +12,11 @@
  * Run with: `bun bin/simp-mcp.ts` or `bun start`.
  */
 
+import { readFileSync } from "node:fs";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { createClient, type Context } from "@anytech/simp-cli";
-import { MAX_STREAM_BYTES } from "@anytech/simp-server";
-import { loadConfig, loadRemoteConfig } from "../src/config";
+import { MAX_STREAM_BYTES, serveBun } from "@anytech/simp-server";
+import { loadConfig, loadRemoteConfig, parseListenPort } from "../src/config";
 import { initFirebase } from "../src/firebase";
 import { buildGateway } from "../src/sender";
 import { buildServer } from "../src/server";
@@ -25,7 +26,7 @@ async function main(): Promise<void> {
   const remote = loadRemoteConfig();
   let context: Context;
   let label: string;
-  let stop = () => {};
+  let stop: () => Promise<void> | void = () => {};
   if (remote) {
     context = {
       client: createClient({ url: remote.url, secret: remote.serverSecret }),
@@ -34,13 +35,28 @@ async function main(): Promise<void> {
     label = `gateway=${remote.url}`;
   } else {
     const config = loadConfig();
+    const port = parseListenPort(process.env.PORT);
+    const certPath = process.env.TLS_CERT_PATH?.trim() || undefined;
+    const keyPath = process.env.TLS_KEY_PATH?.trim() || undefined;
+    if (!!certPath !== !!keyPath) {
+      throw new Error("TLS_CERT_PATH and TLS_KEY_PATH must be set together");
+    }
+    const tls =
+      certPath && keyPath
+        ? { cert: readFileSync(certPath), key: readFileSync(keyPath) }
+        : undefined;
 
     // Initialize Firebase. One service account covers both Firestore and FCM.
     const firebase = initFirebase(config.firebase);
 
     // Build the gateway from the Firestore-backed stores and serve the phone API.
     const gateway = buildGateway(firebase, config.serverSecret);
-    const http = Bun.serve({ hostname: process.env.HOST ?? "127.0.0.1", port: Number(process.env.PORT ?? 3000), maxRequestBodySize: MAX_STREAM_BYTES, fetch: gateway.fetch, websocket: gateway.websocket });
+    const http = await serveBun(gateway, {
+      hostname: process.env.HOST ?? "127.0.0.1",
+      port,
+      maxBodyBytes: MAX_STREAM_BYTES,
+      ...(tls ? { tls } : {}),
+    });
 
     // The SDK's delivery loop polls Firestore for due webhook notifications
     // and POSTs them. It runs forever; stop it on shutdown.
@@ -59,10 +75,23 @@ async function main(): Promise<void> {
       defaultSimNumber: config.defaultSimNumber,
     };
     label = `project=${config.firebase.projectId}`;
-    stop = () => {
+    let stopping = false;
+    stop = async () => {
+      if (stopping) return;
+      stopping = true;
       stopWebhookDelivery();
+      let gracefulTimer: ReturnType<typeof setTimeout> | undefined;
+      await Promise.race([
+        http.stop(false),
+        new Promise<void>((resolve) => {
+          gracefulTimer = setTimeout(resolve, 10_000);
+          gracefulTimer.unref?.();
+        }),
+      ]);
+      if (gracefulTimer !== undefined) clearTimeout(gracefulTimer);
+      await gateway.drain?.(5_000);
       gateway.stop();
-      http.stop(true);
+      await http.stop(true);
     };
   }
 
@@ -76,8 +105,9 @@ async function main(): Promise<void> {
   // Graceful shutdown on SIGTERM/SIGINT.
   const shutdown = (signal: string) => {
     console.error(`simp-mcp: ${signal} received, shutting down`);
-    stop();
-    process.exit(0);
+    Promise.resolve(stop()).finally(() => {
+      process.exit(0);
+    });
   };
   process.on("SIGTERM", () => shutdown("SIGTERM"));
   process.on("SIGINT", () => shutdown("SIGINT"));

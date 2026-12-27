@@ -1,17 +1,20 @@
-# Use Android phones for SMS and VoIP
+# Phone Gateway Setup & Operations Guide
 
-The implementation covers roadmap Phases 0–5 (plus bundled on-device
+> **Quick links:** [Main README](../README.md) · [Admin CLI (`simp`)](../cli/README.md) · [MCP & Firestore Host (`simp-mcp`)](../simp-mcp/README.md) · [JS SDK](../sdk/js/README.md) · [Python SDK](../sdk/python/README.md) · [Go SDK](../sdk/go/README.md) · [Protocol Spec](../spec/README.md) · [Validation Matrix](validation.md) · [Security Policy](../SECURITY.md)
+
+The implementation covers roadmap Phases 0–6 (plus bundled on-device
 Wireless-ADB `uid 2000` privileged setup): SMS/MMS, SIP and raw SIM voice,
 `notifications` mirroring and actions, `signals` status and call/SMS log sync,
 `ui` accessibility automation (with privileged screen wake and stealth toggle),
 `screen` live `scrcpy-server-v3.3.3` video streaming and input control, `data`
 contacts/clipboard/files/apps management over paired HTTP streams, device-event
-webhooks, and `adb reboot` survival. Phases 0–2 completed full live acceptance
-on one single-SIM Android 14 phone (HyperOS), and Phases 3–5 plus the `uid 2000`
-`scrcpy-server` capture/input spike and 7-capability WebSocket/UI surfaces are
-verified on that handset; dual-active-SIM hardware and other Android/OEM images
-remain unverified. Compilation, preflight, and simulated protocol tests are not
-carrier or hardware certification. The current evidence is in
+webhooks, multi-language backend/client SDKs (`sdk/js`, `sdk/python`, `sdk/go`),
+and hands-free `adb reboot` + app-upgrade survival. Phases 0–6 and the bundled
+Wireless-ADB `uid 2000` broker passed full live acceptance on one single-SIM
+Android 14 phone (`Xiaomi 23129RN51X`, SDK `0.4.0`, CLI/MCP `0.3.0`, Android
+`1.3.0` / `versionCode 4`); dual-active-SIM hardware and other Android/OEM
+images remain unverified. Compilation, preflight, and simulated protocol tests
+are not carrier or hardware certification. The current evidence is in
 [validation.md](validation.md).
 
 ## Device requirements
@@ -26,12 +29,12 @@ carrier or hardware certification. The current evidence is in
 | Live screen streaming | Android 7+ (API 24; Android 11+ / API 30 for built-in Wireless-ADB privileged broker), local screen streaming toggle, active `uid 2000` privileged broker (or authorized external Shizuku v13+ fallback), server `screen` grant | Local toggle off, privileged broker unavailable, missing `screen` grant, `FLAG_SECURE` surfaces, or unsupported HEVC (`h265`) encoder |
 | Data & app management | Android 7+ (API 24; Android 11+ / API 30 for `MANAGE_EXTERNAL_STORAGE` and built-in Wireless-ADB broker), local Data & app access toggle, server `data` grant, plus `READ_CONTACTS`/`WRITE_CONTACTS` (contacts), storage access or `uid 2000` broker (files), and `uid 2000` broker (background clipboard and silent APK install/uninstall) | Local toggle off, missing `data` grant, denied Contacts/storage permissions, missing `uid 2000` broker for privileged operations, or self-protection guards (SIMP private dirs, protected roots, and SIMP's own package) |
 | SIP or raw SIM audio | Android 11+ (API 30), all local voice consent steps below, usable telephony RX/TX or Android 13+ call-redirection implementation | Some vendor audio HALs expose routes but return silence or reject injection |
-| Shizuku privilege | Shizuku v13+ with working UserService startup, running as shell or root, SIMP explicitly authorized | Debugging disabled, Shizuku killed, incompatible vendor framework, or phone reboot; see [Reboot & unattended operation](#reboot--unattended-operation) |
+| Privileged broker (`uid 2000`) | SIMP's built-in Wireless-ADB privileged broker (Android 11+, one-time on-device 6-digit Wireless Debugging pairing + Wi-Fi reboot auto-start), or external Shizuku v13+ fallback running as shell/root with SIMP explicitly authorized | Wireless debugging disabled or untrusted Wi-Fi after reboot, broker/Shizuku killed, or incompatible vendor framework; see [Reboot & unattended operation](#reboot--unattended-operation) |
 | Always-on operation | Gateway and background service enabled, network access to backend/PBX, vendor battery optimization exemption, continuous power | Force stop prevents broadcasts and wake delivery; PIN/BFU lock or Doze/OEM restrictions can block boot or sockets |
 | SIM selection | An active, enabled subscription; explicit one-based physical SIM slot or an unambiguous Android default | eSIM/carrier restrictions or ambiguous dual-SIM defaults |
 
 No model whitelist is used. SMS, notifications, signals, and UI automation do not need Shizuku, root, or the default phone
-role. Voice uses a shell-attributed Shizuku UserService, tries Android 13+
+role. Voice uses SIMP's built-in `uid 2000` `PrivilegedBroker` (with optional external Shizuku `UserService` fallback), tries Android 13+
 call-redirection audio, then direct telephony RX/TX routing. Later calls try the
 route that last started first, saving the failed attempt's startup time. It fails with a
 readiness/error message if the OS refuses. Ordinary microphone capture is not
@@ -194,16 +197,27 @@ MMS already on the phone when forwarding starts are not sent.
 
 ## 4. Enable SIP voice
 
-1. Install and start [Shizuku](https://shizuku.rikka.app/guide/setup/) using wireless
-   debugging or the ADB command shown by the installed Shizuku app. Version 13.6
-   uses its native `libshizuku.so` starter; older versions use `start.sh`, so copy
-   the command from your installed version. Restart it after each reboot: when
-   voice has waited a minute for Shizuku, SIMP shows the step on its main screen
-   and as a notification whose button opens Shizuku. On Android 13+, Shizuku 13.6
-   can start itself on trusted Wi-Fi, but see the MediaTek issue below.
+1. Enable SIMP's built-in **Privileged access** (`uid 2000` Wireless-ADB broker)
+   from SIMP's main screen — no separate Shizuku app, PC, or USB cable required:
+   - Complete the 4-step **Auto-start** checklist in **Privileged access**
+     (`PrivilegedSetupActivity`): turn on Developer options + Wireless debugging,
+     pair via the 6-digit notification prompt (or manual port + code fallback),
+     and let SIMP start `SimpBrokerMain` (`uid 2000`) and self-grant
+     `WRITE_SECURE_SETTINGS`, `ACCESS_RESTRICTED_SETTINGS`, and
+     `adb_allowed_connection_time=0`.
+   - Once all 4 steps are green (`Ready · Auto-start after reboot armed`), SIMP
+     auto-starts its `uid 2000` broker on Wi-Fi after reboots and updates. Once
+     bound, SIMP restores `adb_wifi_enabled = 0` while keeping `adb_enabled = 1`
+     and `adb_allowed_connection_time = 0` so Android `init` keeps `adbd`'s
+     cgroup alive without leaving Wireless debugging open on Wi-Fi.
+   - **Optional fallback**: external [Shizuku](https://shizuku.rikka.app/guide/setup/)
+     v13+ remains supported automatically if you prefer it over the built-in
+     broker (note the MediaTek Shizuku 13.6.0 issue below; official 13.5.4 works
+     on the tested Android 14 phone).
 2. On SIMP's main screen, tap **Set up** next to Voice calls and turn on
    **Use voice calls**. Follow the three steps: allow phone access, set SIMP as
-   the default phone app, and start and allow Shizuku. Done steps show a check.
+   the default phone app, and verify privileged access (built-in Wireless-ADB
+   broker or Shizuku). Done steps show a check.
 3. Grant `voice` on the server with `PATCH /devices/{id}/capabilities` and body
    `{"scopes":["sms","voice"]}` using server credentials, unless enrollment
    already included it (`simp devices scopes "$DEVICE_ID" --scopes sms --scopes voice`).
@@ -215,16 +229,19 @@ MMS already on the phone when forwarding starts are not sent.
 5. Complete the two-way acceptance checks below. A static audio preflight leaves
    `audioVerified:false` intentionally; actual audio is not proven by route names.
 
-Shizuku authorization alone does not prove that its audio service can start.
-Shizuku 13.6.0 has an [upstream MediaTek startup issue](https://github.com/RikkaApps/Shizuku/issues/1198):
+Privileged broker authorization alone does not prove that voice audio routing
+works on a vendor image. If you use the external Shizuku fallback rather than
+SIMP's built-in Wireless-ADB broker, note that Shizuku 13.6.0 has an
+[upstream MediaTek startup issue](https://github.com/RikkaApps/Shizuku/issues/1198):
 `ShizukuServiceStarter` logs a `LoadedApk.makeApplicationInner` null-pointer
 exception before the app's broker runs. This was reproduced on the connected
-Android 14 phone. Official 13.5.4 successfully starts SIMP's broker and passes
-audio preflight on that phone; this is not two-way call verification or a guarantee
-for other vendor images. A version
-replacement may require reinstalling Shizuku, restarting its server and granting
-SIMP access again. SIMP reports a startup error after 35 seconds and retries;
-do not interpret a running Shizuku binder as a passed audio preflight.
+Android 14 phone; SIMP's built-in Wireless-ADB `uid 2000` broker avoids this
+issue completely, and official Shizuku 13.5.4 also starts SIMP's broker on that
+phone (neither replaces two-way call verification or guarantees other vendor
+images). A Shizuku version replacement may require reinstalling Shizuku,
+restarting its server and granting SIMP access again. SIMP reports a startup
+error after 35 seconds and retries; do not interpret a running privileged
+binder as a passed audio preflight.
 
 The SIP service must use a hostname-matching certificate trusted by Android, SIP over
 TLS, and SDES SRTP (`AES_CM_128_HMAC_SHA1_80`). Do not disable certificate
@@ -273,9 +290,10 @@ device path for the dispatch result and `GET /events?after=0` for call state.
 ## Raw audio integration
 
 Use `mode:"raw"` with `voice.dial`, or `voice.answer` with an incoming `callId`.
-SIP configuration is unnecessary. Local voice consent, Shizuku and an active
-control WebSocket are still required. Once a `voice.call` event reports `active`
-in raw mode, a trusted backend consumer opens:
+SIP configuration is unnecessary. Local voice consent, an active `uid 2000`
+privileged broker (built-in Wireless-ADB broker or optional Shizuku fallback),
+and an active control WebSocket are still required. Once a `voice.call` event
+reports `active` in raw mode, a trusted backend consumer opens:
 
 ```text
 wss://your-host/devices/DEVICE_ID/audio/CALL_ID
@@ -384,26 +402,36 @@ simp webhooks create \
   not force-stop it. A force-stopped app receives zero broadcasts
   (`BOOT_COMPLETED`, SMS) and zero FCM wakes until manually opened.
 
-### Voice + Shizuku across reboots (hard OS boundary)
+### Privileged `uid 2000` broker across reboots (`voice`, `ui`, `screen`, `data`)
 
-SMS, notifications, and signals recover automatically across reboots without
-Shizuku. On stock non-rooted Android 14, however, AOSP kills `shizuku_server`
-and resets `adb_wifi_enabled = 0` on reboot. Shizuku 13.6's Wi-Fi auto-start
-(`WRITE_SECURE_SETTINGS`) is best-effort (Wi-Fi-only and timing-sensitive) and
-is blocked on MediaTek devices by
-[upstream issue #1198](https://github.com/RikkaApps/Shizuku/issues/1198).
+SMS, notifications, signals, and standard Accessibility `ui` / Contacts `data`
+recover automatically across reboots without `uid 2000`. On Android 11+ (API
+30+), SIMP's built-in **Privileged access** screen (`PrivilegedSetupActivity`)
+provides a self-verifying **4-step Auto-start checklist** (status-dot readiness
+card + `X of 4 steps complete`):
 
-The two 100% reliable ways to auto-start Voice after reboot are:
+1. **Enable Wireless debugging** (plus `"USB debugging (Security settings)"` on
+   MIUI/HyperOS devices with `com.miui.securitycenter`).
+2. **Pair Wireless debugging** once on-device via SIMP's inline notification
+   `RemoteInput` (or manual port & 6-digit code).
+3. **Start built-in privileged broker** (`SimpBrokerMain`, avoiding Shizuku
+   13.6.0's MediaTek `UserService` crash and requiring no second APK).
+4. **Verify auto-start after reboot** (`WRITE_SECURE_SETTINGS` self-grant +
+   `Auto-start after reboot` switch). Once all 4 checks show green `✓`
+   (`Ready · Auto-start after reboot armed`), SIMP automatically toggles
+   `adb_wifi_enabled` `0 -> 1 -> 0` on `BOOT_COMPLETED` and
+   `MY_PACKAGE_REPLACED` when trusted Wi-Fi reconnects (with None/Swipe screen
+   lock for unattended boots, or right after first unlock on PIN/password
+   devices).
 
-1. **Rooted dedicated gateway phone** (Magisk / KernelSU): Shizuku starts
-   automatically offline on boot.
-2. **USB-tethered host watcher** (for non-rooted phones): run a host
-   `udev`/`systemd`/`launchd` watcher that runs `adb wait-for-device` after USB
-   reconnect and invokes the installed Shizuku version's documented start
-   command (`start.sh` on 13.5.4, `libshizuku.so` on 13.6+). SIMP's
-   `VoiceEngine` automatically detects Shizuku and restores `AudioBroker` + SIP
-   registration within ~25 seconds without restarting SIMP or re-granting
-   consent.
+Fallback alternatives when on-device Wireless debugging is unavailable (e.g.
+Android 7–10 or Wi-Fi-less cellular-only deployments):
+
+1. **Rooted dedicated gateway phone** (Magisk / KernelSU) with external Shizuku
+   starting automatically offline on boot.
+2. **USB-tethered host watcher** running `adb wait-for-device` after USB
+   reconnect to start external Shizuku (`start.sh` on 13.5.4, `libshizuku.so`
+   on 13.6+).
 
 ## Acceptance on each phone/vendor image
 
@@ -417,7 +445,7 @@ The two 100% reliable ways to auto-start Voice after reboot are:
 | Notifications | `notifications.list` mirrors active third-party notifications (excluding SIMP itself); `notifications.posted`/`removed` arrive via `/events` and webhooks; `dismiss`, `configure`, and non-BAL `action` behave as specified |
 | Signals & logs | `signals.status` returns real battery/network/SIM/device telemetry, live transitions emit `signals.status` events/webhooks, and `call_log`/`sms_log` paginate cleanly with `(since, afterId)` |
 | Webhooks & socketless wake | HMAC-signed webhook deliveries verify against `X-Anytech-Signature` with zero duplicate redeliveries; against an HTTP-only host, FCM `{simpWake:"1"}` wakes the idle phone and completes queued commands |
-| Reboot & recovery | `adb reboot` (with Screen Lock None/Swipe and OEM autostart) and `adb install -r` auto-reconnect `online: true` without opening SIMP; repeat calls do not stick mute/audio; network cut, Shizuku stop, and gateway disable clean up owned calls; restarting Shizuku restores Voice automatically |
+| Reboot & recovery | `adb reboot` (with Screen Lock None/Swipe and OEM autostart) and `adb install -r` auto-reconnect `online: true` without opening SIMP; repeat calls do not stick mute/audio; network cut, privileged-broker/Shizuku stop, and gateway disable clean up owned calls; restarting the privileged broker (or Shizuku fallback) restores Voice automatically |
 
 Also verify raw duplex audio if using that mode, screen-off behavior, and
 dual-SIM routing if applicable. Record model, Android/build version, carrier,
@@ -432,11 +460,11 @@ reboot, and hardware checks and remaining acceptance work.
 | Registration/FCM fails | Matching Firebase project/package, real google-services.json, reachable server URL, unused enrollment token |
 | SMS queued but silent | Gateway enabled, compiled SMS provider, scope, Android permission, foreground service, command result and SIM availability |
 | SMS reports generic failure | Confirm SIM activation, outgoing SMS service and credit; inspect any reported radio error. A submitted command is not delivery, and the generic code alone does not identify the carrier cause |
-| Voice waiting for setup | Local enabled switch, default phone role, phone permissions, Shizuku running/authorized, server voice grant |
+| Voice waiting for setup | Local enabled switch, default phone role, phone permissions, built-in Privileged access broker (or optional Shizuku fallback) running/authorized, server voice grant |
 | SIP registration fails | PBX hostname/certificate trust, TLS port, credentials, network and PBX contact/auth configuration |
 | Silent or one-way call | Actual vendor call routing, negotiated codec, SRTP, PBX RTP/NAT/firewall settings; route presence alone is insufficient |
 | Notifications missing or listener disconnected | Local Notification mirroring switch, Android Notification Access in system settings, server `notifications` grant, `allowPackages`/`denyPackages` filter, and SIMP's own-package exclusion |
 | `notifications.action` ignored in background | Android 14+ BAL can block `PendingIntent`s that launch a foreground `Activity`; prefer `RemoteInput` replies or broadcast/service actions |
 | Signals log queries fail or events missing | Local Signals & logs switch, server `signals` grant, and `READ_CALL_LOG`/`READ_SMS`/`READ_PHONE_STATE` permissions; if `/events` misses items on a noisy phone, subscribe via `/webhooks` (500-event ring buffer) and add `denyPackages` |
 | Webhooks never fire | Host calls `sender.startWebhookDelivery()` on boot, subscription `isActive: true`, exact event names match; inspect `GET /webhooks/notifications` (`simp webhooks notifications`) |
-| Offline after reboot | Screen Lock set to None/Swipe (not PIN/BFU), OEM Background Autostart ON, Battery Saver "No restrictions", and app not force-stopped; for Voice, restart Shizuku (or use root / USB host watcher) |
+| Offline after reboot | Screen Lock set to None/Swipe (not PIN/BFU), OEM Background Autostart ON, Battery Saver "No restrictions", and app not force-stopped; for privileged features (`voice`, `screen`, `ui` wake/stealth, `data` background clipboard/files/apps), verify all 4 steps in SIMP's built-in **Privileged access** Wireless-ADB checklist are green (so `SimpBrokerMain` auto-starts on trusted Wi-Fi after reboot), or restart external Shizuku if using the Shizuku fallback |

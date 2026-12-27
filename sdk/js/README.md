@@ -13,8 +13,9 @@ Node 20+ and Bun and embeds in any HTTP framework.
 - `src/` — the SDK core: pure business logic over the storage
   interfaces. No Drizzle, no HTTP framework, no Firebase Admin SDK.
 - `src/gateway/` — the complete phone gateway (enrollment, registration,
-  control and audio sockets, SMS routes) over Fetch `Request`/`Response` and a
-  minimal `SocketPeer`, so it depends on no server framework.
+  control/audio/screen sockets, paired binary HTTP streams, SMS routes) over
+  Fetch `Request`/`Response` and a minimal `SocketPeer`, so it depends on no
+  server framework.
 - `src/hosts/` — thin `Bun.serve` and Node (`http`, Express, Connect + `ws`)
   hosts for the gateway.
 - `adapters/drizzle/` — a Drizzle + Postgres implementation of the
@@ -59,11 +60,13 @@ your bundler will tree-shake the rest.
 | Subpath | What you get | Required peer deps |
 |---|---|---|
 | `@brokeboiflex/simp` | Core: `createSender`, `createGateway`, `setupLink`, types, auth, FCM, error helpers. Zero storage. | none |
-| `@brokeboiflex/simp/bun` | `bunHandlers(gateway)` for `Bun.serve`. | none |
+| `@brokeboiflex/simp/gateway` | Framework-neutral Fetch/WebSocket gateway (`createGateway`, `MAX_REQUEST_BODY_BYTES`, `MAX_WS_PAYLOAD_BYTES`, `MAX_STREAM_BYTES`). | none |
+| `@brokeboiflex/simp/bun` | `serveBun(gateway, options)` for live TCP/TLS servers on Bun (real TCP backpressure), plus `bunHandlers(gateway)` for Fetch-only routers / in-process `.fetch`. | none |
 | `@brokeboiflex/simp/node` | `nodeListener(gateway)` and `nodeUpgrade(gateway, wss)` for Node `http`/Express with `ws`. | `ws` (yours) |
 | `@brokeboiflex/simp/abstractions` | The `Stores` interfaces. Useful if you're writing a custom adapter. | none |
 | `@brokeboiflex/simp/domain` | Pure data types (`Device`, `Sms`, …). | none |
-| `@brokeboiflex/simp/adapters/drizzle` | `createStores(db)` for Drizzle + Postgres. | `drizzle-orm`, `postgres` |
+| `@brokeboiflex/simp/adapters/drizzle` | `createPostgresClient(url, options)`, `openPostgresAdapter(url, options)`, `createStores(db)`, and `createStateStore(db)` for Drizzle + Postgres. | `drizzle-orm` (`postgres` optional) |
+| `@brokeboiflex/simp/screen` | `createScreenClient` and `scrcpy-server-v3.3.3` video/control codecs for `/devices/:id/screen/:sessionId`. | `@yume-chan/scrcpy` |
 
 Core consumer (no storage):
 
@@ -82,11 +85,10 @@ With the Drizzle adapter:
 
 ```ts
 import { createSender } from '@brokeboiflex/simp'
-import { createStores } from '@brokeboiflex/simp/adapters/drizzle'
+import { createPostgresClient, createStores } from '@brokeboiflex/simp/adapters/drizzle'
 import { drizzle } from 'drizzle-orm/postgres-js'  // or node-postgres, neon, pglite
-import postgres from 'postgres'
 
-const client = postgres(process.env.DATABASE_URL!)
+const client = createPostgresClient(process.env.DATABASE_URL!)
 const db = drizzle(client)
 const stores = createStores(db)   // any Drizzle Postgres client works
 
@@ -102,8 +104,11 @@ const sender = createSender({
 ```
 
 The adapter is driver-agnostic: it accepts any Drizzle Postgres client
-(`postgres-js`, `node-postgres`, `neon-http`, `pglite`). Pick whichever
-you already use.
+(`postgres-js`, `node-postgres`, `neon-http`, `pglite`). `createPostgresClient`
+(and `await openPostgresAdapter(url, options)`) uses the SDK's vendored
+crash-safe `postgres-js` driver; passing `drizzle(postgres(url))` from stock
+`postgres` to `createStores(db)` or `createStateStore(db)` also automatically
+upgrades the underlying pool in place.
 
 FCM authentication uses `google-auth-library`. The explicit email/private-key
 pair above takes precedence; omit both to use Google's Application Default
@@ -115,38 +120,44 @@ discovery and token refresh; a partial email/private-key pair fails immediately.
 ### Hosting the gateway
 
 `createGateway({ stores, state, serverSecret, fcm })` returns the whole phone
-gateway. Its HTTP side is `handle(request: Request): Promise<Response>`, so
-any Fetch-based framework (Bun, Deno, Hono, Elysia, Next route handlers) calls
-it directly. Its socket side is `accept(request)`, which returns a session for
-`/devices/:id/socket` and `/devices/:id/audio/:callId` upgrades; the host
-connects that session to its WebSocket library through `open(peer)`,
+gateway. Its HTTP side is `handle(request: Request): Promise<Response>` (wired
+as `fetch(request)` by `bunHandlers(gateway)`), so any Fetch-based framework
+(Bun, Deno, Hono, Elysia, Next route handlers) calls it directly — including
+the paired binary HTTP streams at `/devices/:id/streams/:streamId`. Its socket
+side is `accept(request)`, which returns a session for `/devices/:id/socket`,
+`/devices/:id/audio/:callId`, and `/devices/:id/screen/:sessionId` upgrades;
+the host connects that session to its WebSocket library through `open(peer)`,
 `message(data)` and `close()`. A host may `await session.authorize()` and
 reject with the returned HTTP response before upgrading, or upgrade at once and
 let `open()` authorize, closing the socket with 1008 on rejection. Routes and
 shapes come from [`../../spec/openapi.yaml`](../../spec/openapi.yaml); mount
 the gateway at the base URL the phone uses, such as `/api/v1/sender/`.
 
-`Bun.serve`:
+Bun (`serveBun` uses Bun's `node:http`/`node:https` + built-in `ws` so `/devices/:id/streams/:streamId` honors real TCP backpressure; keep `bunHandlers(gateway)` for Fetch-only routers or in-process `.fetch`, as `Bun.serve`'s Fetch `Response` sink buffers streams in RAM without TCP backpressure):
 
 ```ts
-import { createGateway, MAX_REQUEST_BODY_BYTES } from '@brokeboiflex/simp'
-import { bunHandlers } from '@brokeboiflex/simp/bun'
+import { createGateway, MAX_STREAM_BYTES } from '@brokeboiflex/simp'
+import { serveBun } from '@brokeboiflex/simp/bun'
 import { createStateStore, createStores } from '@brokeboiflex/simp/adapters/drizzle'
 
 const gateway = createGateway({ stores: createStores(db), state: createStateStore(db), serverSecret, fcm })
-Bun.serve({ ...bunHandlers(gateway), maxRequestBodySize: MAX_REQUEST_BODY_BYTES })
+const server = await serveBun(gateway, { hostname: '127.0.0.1', port: 3000, maxBodyBytes: MAX_STREAM_BYTES })
 ```
 
 Express (or any Node `http` server) with `ws`. Mount the listener before body
-parsers so it reads the raw body:
+parsers so it reads the raw body, and set `server.requestTimeout = 0` so large
+`/devices/:id/streams/:streamId` transfers over slow cellular links are not
+cut off by Node's 5-minute default `requestTimeout` (buffered JSON routes still
+enforce a 60-second body read timeout):
 
 ```ts
 import { WebSocketServer } from 'ws'
-import { MAX_WS_PAYLOAD_BYTES } from '@brokeboiflex/simp'
+import { MAX_SCREEN_WS_PAYLOAD_BYTES } from '@brokeboiflex/simp'
 import { nodeListener, nodeUpgrade } from '@brokeboiflex/simp/node'
 
 app.use('/api/v1/sender', nodeListener(gateway))
-const upgrade = nodeUpgrade(gateway, new WebSocketServer({ noServer: true, maxPayload: MAX_WS_PAYLOAD_BYTES }))
+server.requestTimeout = 0
+const upgrade = nodeUpgrade(gateway, new WebSocketServer({ noServer: true, maxPayload: MAX_SCREEN_WS_PAYLOAD_BYTES }))
 server.on('upgrade', (req, socket, head) => { if (!upgrade(req, socket, head)) socket.destroy() })
 ```
 
@@ -161,8 +172,9 @@ update. It runs before the phone gets its response, so a throw makes the phone
 retry. Express apps whose JSON parser keeps a raw copy pass
 `nodeListener(gateway, { rawBody: req => req.rawBody })`.
 
-The Node upgrade completes synchronously and authorizes after opening, which
-also suits runtimes that cannot delay an upgrade. `setupLink({ url, token })`
+The Node upgrade authorizes the session before completing the HTTP `101`
+handshake, answering with the gateway's HTTP `4xx`/`5xx` error response when
+unauthorized or disabled. `setupLink({ url, token })`
 builds the `simp://setup` QR payload for an enrollment token from
 `gateway.control.enrollment(scopes)`. One gateway process per database: live
 sockets and audio pairing are process-local.
@@ -299,7 +311,7 @@ enrollment. `control.enrollment(scopes, metadata, token?)` and the optional
 answers a retried request without storing the token or key.
 
 The runnable reference host in `../../server/` is the gateway served with
-`bunHandlers` on PostgreSQL; `example/server.ts` forwards there inside this
+`serveBun` on PostgreSQL; `example/server.ts` forwards there inside this
 monorepo. `createSender` remains an embeddable SMS
 API and defaults to legacy FCM delivery. The reference host injects its durable
 SMS transport through `smsTransport`; voice uses `ControlPlane`. Only a

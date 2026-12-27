@@ -10,7 +10,7 @@ Read [core/transport.md](core/transport.md), [core/auth.md](core/auth.md),
 Existing SMS contracts below remain in force.
 
 This directory is the **authoritative source of truth** for the Anytech Sender
-protocol. Every backend SDK (`sdk/js/`, future `sdk/python/`, `sdk/go/`, …)
+protocol. Every backend SDK (`sdk/js/`, `sdk/python/`, `sdk/go/`, …)
 implements what is written here. The Android app in `../android/` is the
 reference client and is also driven by this spec.
 

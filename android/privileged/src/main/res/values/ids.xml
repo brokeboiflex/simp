@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <item name="simpPrivStep1SecondaryBtn" type="id" />
+    <item name="simpPrivStep2ManualToggleBtn" type="id" />
+    <item name="simpPrivStep2ManualBox" type="id" />
+    <item name="simpPrivManualPairPortInput" type="id" />
+    <item name="simpPrivManualPairCodeInput" type="id" />
+    <item name="simpPrivManualPairSubmitBtn" type="id" />
+    <item name="simpPrivStep3ManualToggleBtn" type="id" />
+    <item name="simpPrivStep3ManualBox" type="id" />
+    <item name="simpPrivManualConnectPortInput" type="id" />
+    <item name="simpPrivManualConnectSubmitBtn" type="id" />
+    <item name="simpPrivStep4DevOptionsBtn" type="id" />
+</resources>

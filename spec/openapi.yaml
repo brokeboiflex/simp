@@ -2,10 +2,10 @@ openapi: 3.1.0
 
 info:
   title: SIMP HTTP API
-  version: 0.3.0
+  version: 0.4.0
   summary: SMS, voice, notifications, signals, UI automation, live screen capture/input, and device data/app management control between the SIMP Android app and backend hosts.
   description: |
-    This document is the source of truth for the HTTP surface of the SIMP protocol. Every backend SDK (`sdk/js/`, future `sdk/python/`,
+    This document is the source of truth for the HTTP surface of the SIMP protocol. Every backend SDK (`sdk/js/`, `sdk/python/`,
     `sdk/go/`, ...) MUST serve these routes with these shapes.
 
     The path prefix shown here is the **logical** prefix. The Android app
@@ -298,7 +298,7 @@ paths:
             schema:
               $ref: "./schemas/receive-sms-input.json"
       responses:
-        "201":
+        "200":
           description: Stored.
           content:
             application/json:

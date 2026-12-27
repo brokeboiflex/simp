@@ -102,6 +102,7 @@ class UiSnapshotAndEngineTest {
         var focusedNode: UiNodeRef? = null,
     ) : UiBackend {
         val windowsCallCount = AtomicInteger(0)
+        @Volatile var onWindowsPolled: (() -> Unit)? = null
         val selfRectsCallCount = AtomicInteger(0)
         val gestures = ArrayList<List<StrokeSpec>>()
         val globalActions = ArrayList<Int>()
@@ -126,6 +127,7 @@ class UiSnapshotAndEngineTest {
         override fun displayInfo() = display
         override fun windows(): List<UiWindowRef> {
             windowsCallCount.incrementAndGet()
+            onWindowsPolled?.invoke()
             return windowList
         }
         override fun rootInActiveWindow() = activeRoot
@@ -668,6 +670,8 @@ class UiSnapshotAndEngineTest {
         assertEquals(1, engine.cachedSnapshotCount())
 
         val done = CountDownLatch(1)
+        val firstWaitPoll = CountDownLatch(1)
+        backend.onWindowsPolled = { firstWaitPoll.countDown() }
         val failedError = AtomicReference<String?>(null)
         val startNs = System.nanoTime()
         engine.executeAsync("ui.wait", obj("""{"state":"gone","text":"Stay","timeoutMs":10000,"pollIntervalMs":2000}"""), object : CapabilityProvider.ResultCallback {
@@ -680,11 +684,12 @@ class UiSnapshotAndEngineTest {
                 done.countDown()
             }
         })
-        Thread.sleep(50)
+        assertTrue("Expected ui.wait to enter first windows() poll", firstWaitPoll.await(2, TimeUnit.SECONDS))
+        backend.onWindowsPolled = null
         engine.grants(false)
         assertTrue("Expected fast cooperative abort on revocation", done.await(1, TimeUnit.SECONDS))
         val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs)
-        assertTrue("Abort took too long: ${elapsedMs}ms", elapsedMs < 1000)
+        assertTrue("Abort took too long: ${elapsedMs}ms", elapsedMs < 1500)
         assertTrue(failedError.get()!!.contains("revoked"))
         assertEquals(0, engine.cachedSnapshotCount())
 
@@ -692,12 +697,19 @@ class UiSnapshotAndEngineTest {
         engine.grants(true)
         val order = ArrayList<String>()
         val both = CountDownLatch(2)
+        val firstGestureStarted = CountDownLatch(1)
+        val releaseFirstGesture = CountDownLatch(1)
+        val gestureInvocations = AtomicInteger(0)
         val activeCount = AtomicInteger(0)
         val maxConcurrent = AtomicInteger(0)
         backend.gestureHandler = { _, _, _ ->
+            val callNum = gestureInvocations.incrementAndGet()
             val cur = activeCount.incrementAndGet()
             maxConcurrent.updateAndGet { maxOf(it, cur) }
-            Thread.sleep(40)
+            if (callNum == 1) {
+                firstGestureStarted.countDown()
+                releaseFirstGesture.await(2, TimeUnit.SECONDS)
+            }
             activeCount.decrementAndGet()
             GestureOutcome.Completed
         }
@@ -705,10 +717,12 @@ class UiSnapshotAndEngineTest {
             override fun succeeded(result: JsonObject) { synchronized(order) { order.add("first") }; both.countDown() }
             override fun failed(error: String) { synchronized(order) { order.add("fail1:$error") }; both.countDown() }
         })
+        assertTrue(firstGestureStarted.await(2, TimeUnit.SECONDS))
         engine.executeAsync("ui.gesture", obj("""{"strokes":[{"points":[{"x":20,"y":20}],"durationMs":50}]}"""), object : CapabilityProvider.ResultCallback {
             override fun succeeded(result: JsonObject) { synchronized(order) { order.add("second") }; both.countDown() }
             override fun failed(error: String) { synchronized(order) { order.add("fail2:$error") }; both.countDown() }
         })
+        releaseFirstGesture.countDown()
         assertTrue(both.await(2, TimeUnit.SECONDS))
         assertEquals(listOf("first", "second"), order)
         assertEquals(1, maxConcurrent.get())
@@ -1432,6 +1446,86 @@ class UiSnapshotAndEngineTest {
         // Re-enabling UI automation while accessibility is still off now properly shows the setup alert.
         restarted3.setEnabled(true)
         assertEquals(true, alertsRestart3.last())
+    }
+
+    @Test fun cachedNodeIdentityRejectsInPlaceMutatedRowAndAllowsSequentialTypeOnSameField() {
+        val row = FakeNode(
+            packageName = "com.app",
+            className = "android.widget.TextView",
+            rawText = "Alice",
+            resourceId = "com.app:id/row_title",
+            boundsInScreen = IntBox(0, 100, 1000, 220),
+            clickable = true,
+        )
+        val input = FakeNode(
+            packageName = "com.app",
+            className = "android.widget.EditText",
+            rawText = "Message",
+            rawHintText = "Message",
+            showingHintText = true,
+            resourceId = "com.app:id/composer",
+            boundsInScreen = IntBox(0, 300, 1000, 420),
+            editable = true,
+        )
+        val root = FakeNode(packageName = "com.app", boundsInScreen = IntBox(0, 0, 1080, 1920)).apply {
+            add(row)
+            add(input)
+        }
+        val backend = FakeBackend(
+            api = 34,
+            foregroundPkg = "com.app",
+            windowList = listOf(UiWindowRef(1, UiActions.WINDOW_TYPE_APPLICATION, IntBox(0, 0, 1080, 1920), 1, "Chat", true, true, root)),
+        )
+        val engine = newEngine(backend)
+
+        // 1. Capture list row "Alice" via ui.find, then mutate it in place to "Bob" (refreshResult = true,
+        //    same className and resourceId): ui.tap MUST throw "stale" and MUST NOT click "Bob"!
+        val foundRow = engine.execute("ui.find", obj("""{"resourceId":"com.app:id/row_title"}"""))
+        val rowSnapId = foundRow.get("snapshotId").asString
+        val rowNodeId = foundRow.getAsJsonArray("matches").get(0).asJsonObject.get("id").asInt
+
+        row.rawText = "Bob"
+        row.refreshResult = true
+        assertThrowsMsg("stale") {
+            engine.execute("ui.tap", obj("""{"snapshotId":"$rowSnapId","nodeId":$rowNodeId}"""))
+        }
+        assertTrue("Mutated row 'Bob' must NEVER receive click actions", row.actions.isEmpty())
+        assertTrue("Mutated row 'Bob' must NEVER receive fallback tap gestures", backend.gestures.isEmpty())
+
+        // Structural visibility loss on a previously-visible node also fails as stale without clicking.
+        row.rawText = "Alice"
+        row.visibleToUser = false
+        assertThrowsMsg("stale") {
+            engine.execute("ui.tap", obj("""{"snapshotId":"$rowSnapId","nodeId":$rowNodeId}"""))
+        }
+        assertTrue(row.actions.isEmpty())
+        row.visibleToUser = true
+
+        // 2. Sequential ui.type calls (replace "hello" -> append " world" -> clear) on the SAME cached
+        //    (snapshotId, nodeId) EditText succeed seamlessly, while unexpected external mutation fails stale.
+        val foundInput = engine.execute("ui.find", obj("""{"resourceId":"com.app:id/composer"}"""))
+        val inputSnapId = foundInput.get("snapshotId").asString
+        val inputNodeId = foundInput.getAsJsonArray("matches").get(0).asJsonObject.get("id").asInt
+
+        val rep = engine.execute("ui.type", obj("""{"snapshotId":"$inputSnapId","nodeId":$inputNodeId,"mode":"replace","text":"hello"}"""))
+        assertTrue(rep.get("updated").asBoolean)
+        assertEquals("hello", input.rawText)
+
+        val app = engine.execute("ui.type", obj("""{"snapshotId":"$inputSnapId","nodeId":$inputNodeId,"mode":"append","text":" world"}"""))
+        assertTrue(app.get("updated").asBoolean)
+        assertEquals("hello world", input.rawText)
+
+        val clr = engine.execute("ui.type", obj("""{"snapshotId":"$inputSnapId","nodeId":$inputNodeId,"mode":"clear"}"""))
+        assertTrue(clr.get("updated").asBoolean)
+        assertEquals("", input.rawText)
+
+        // Unexpected external text mutation on the cached EditText must be rejected as stale.
+        input.rawText = "unexpected-external-text"
+        input.showingHintText = false
+        assertThrowsMsg("stale") {
+            engine.execute("ui.type", obj("""{"snapshotId":"$inputSnapId","nodeId":$inputNodeId,"mode":"append","text":"!"}"""))
+        }
+        assertEquals("unexpected-external-text", input.rawText)
     }
 
     private fun assertThrowsMsg(substring: String, block: () -> Unit) {

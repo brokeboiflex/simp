@@ -39,6 +39,7 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 
 internal interface ScreenStorage {
     fun isEnabled(): Boolean
@@ -145,7 +146,7 @@ class ScreenEngine internal constructor(
         }
 
         override fun launch(params: ScreenStartParams): ScrcpyProcessHandle {
-            val broker = PrivilegedRuntime.get(context).awaitOrGetBroker(3_500L)
+            val broker = PrivilegedRuntime.get(context).awaitOrGetBroker(4_500L)
                 ?: throw IllegalStateException("Privileged broker (uid 2000) is not connected")
 
             val jarFile = ensureVerifiedLocalJar()
@@ -676,44 +677,54 @@ class ScreenEngine internal constructor(
                 .url(currentHost.endpoint("devices/$deviceId/screen/$sessionId"))
                 .header("x-api-key", apiKey)
                 .build()
-            lateinit var wrapper: ScreenWebSocket
+            val wsRef = AtomicReference<WebSocket>()
+            val wrapper = object : ScreenWebSocket {
+                override fun queueSize(): Long = wsRef.get()?.queueSize() ?: 0L
+                override fun sendBinary(bytes: ByteArray, offset: Int, length: Int): Boolean =
+                    wsRef.get()?.send(bytes.toByteString(offset, length)) ?: false
+                override fun close(code: Int, reason: String): Boolean =
+                    wsRef.get()?.close(code, reason) ?: false
+                override fun cancel() {
+                    wsRef.get()?.cancel()
+                }
+            }
             val okWs = currentHost.http().newWebSocket(
                 request,
                 object : WebSocketListener() {
                     override fun onOpen(webSocket: WebSocket, response: Response) {
+                        wsRef.set(webSocket)
                         listener.onOpen(wrapper)
                     }
 
                     override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+                        wsRef.compareAndSet(null, webSocket)
                         listener.onBinaryMessage(wrapper, bytes.toByteArray())
                     }
 
                     override fun onMessage(webSocket: WebSocket, text: String) {
+                        wsRef.compareAndSet(null, webSocket)
                         listener.onTextMessage(wrapper, text)
                     }
 
                     override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                        wsRef.set(webSocket)
                         listener.onClosing(wrapper, code, reason)
                     }
 
                     override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
+                        wsRef.compareAndSet(null, webSocket)
                         listener.onClosed(wrapper, code, reason)
                     }
 
                     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
+                        wsRef.set(webSocket)
                         val statusSuffix = response?.let { " (HTTP ${it.code})" }.orEmpty()
                         val msg = (t.message ?: t.javaClass.simpleName) + statusSuffix
                         listener.onFailure(wrapper, msg)
                     }
                 },
             )
-            wrapper = object : ScreenWebSocket {
-                override fun queueSize(): Long = okWs.queueSize()
-                override fun sendBinary(bytes: ByteArray, offset: Int, length: Int): Boolean =
-                    okWs.send(bytes.toByteString(offset, length))
-                override fun close(code: Int, reason: String): Boolean = okWs.close(code, reason)
-                override fun cancel() = okWs.cancel()
-            }
+            wsRef.compareAndSet(null, okWs)
             wrapper
         }
     }
@@ -1321,12 +1332,6 @@ class ScreenEngine internal constructor(
                     }
                 }
 
-                synchronized(lock) {
-                    if (sessions[params.sessionId] === this) {
-                        sessions.remove(params.sessionId)
-                    }
-                }
-
                 val effectiveState = if (!wasActive && unactivatedStateOverride != null) {
                     unactivatedStateOverride
                 } else {
@@ -1357,6 +1362,11 @@ class ScreenEngine internal constructor(
                     }
                 }
             } finally {
+                synchronized(lock) {
+                    if (sessions[params.sessionId] === this) {
+                        sessions.remove(params.sessionId)
+                    }
+                }
                 teardownComplete.countDown()
             }
         }

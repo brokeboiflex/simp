@@ -275,6 +275,10 @@ export interface SendSmsResult {
  * Body of `POST /devices/:id/receive-sms`. Called by the phone when it receives an SMS or MMS. `message` is required and non-empty unless `attachments` has at least one item.
  */
 export interface ReceiveSmsInput {
+  /**
+   * Optional client-assigned message UUID for idempotent delivery retries.
+   */
+  smsId?: string;
   sender: string;
   /**
    * Text. For an MMS, its text parts joined with newlines; may be empty.

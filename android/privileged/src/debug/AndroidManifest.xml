@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+
+    <!-- Debug-only UI test automation entrypoint gated to uid 2000 / signature (DUMP).
+         Never merged into release builds. -->
+    <application>
+        <activity
+            android:name="com.anytech.simp.privileged.PrivilegedSetupActivity"
+            android:exported="true"
+            android:permission="android.permission.DUMP"
+            tools:replace="android:exported" />
+    </application>
+</manifest>

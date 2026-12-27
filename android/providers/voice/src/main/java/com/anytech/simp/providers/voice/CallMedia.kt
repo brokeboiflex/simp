@@ -17,6 +17,62 @@ import okio.ByteString.Companion.toByteString
 
 /** Bounded real-time media. No microphone recording, files or unbounded audio queues. */
 internal class CallMedia(private val broker: IAudioBroker, private val failed: (String) -> Unit) {
+    companion object {
+        internal const val INITIAL_CONSUMER_ATTACH_TIMEOUT_NS = 10_000_000_000L
+        internal const val REMOTE_AUDIO_IDLE_TIMEOUT_NS = 30_000_000_000L
+        private const val WS_CLOSE_FLUSH_TIMEOUT_MS = 500L
+
+        internal fun checkRawOrRemoteTimeout(
+            attached: Boolean,
+            rawMode: Boolean,
+            receivedFrames: Int,
+            attachedAtNs: Long,
+            lastAudioNs: Long,
+            nowNs: Long,
+        ): String? {
+            if (!attached) return null
+            if (rawMode && receivedFrames == 0 && nowNs - attachedAtNs > INITIAL_CONSUMER_ATTACH_TIMEOUT_NS) {
+                return "No audio consumer attached within 10 seconds"
+            }
+            if (nowNs - lastAudioNs > REMOTE_AUDIO_IDLE_TIMEOUT_NS) {
+                return "No remote audio for 30 seconds"
+            }
+            return null
+        }
+
+        internal fun closeWebSocketGracefully(
+            socket: WebSocket?,
+            cancelDelayMs: Long = WS_CLOSE_FLUSH_TIMEOUT_MS,
+        ) {
+            if (socket == null) return
+            val closing = try {
+                socket.close(1000, "Call ended")
+            } catch (_: Exception) {
+                false
+            }
+            if (!closing || cancelDelayMs <= 0L) {
+                try {
+                    socket.cancel()
+                } catch (_: Exception) {
+                }
+                return
+            }
+            Thread({
+                try {
+                    Thread.sleep(cancelDelayMs)
+                } catch (_: InterruptedException) {
+                }
+                try {
+                    socket.cancel()
+                } catch (_: Exception) {
+                }
+            }, "SIMP-audio-ws-close").apply {
+                isDaemon = true
+                start()
+            }
+        }
+    }
+
     private val running = AtomicBoolean(false)
     private var pipe: ParcelFileDescriptor? = null
     private var network: DatagramSocket? = null
@@ -30,12 +86,16 @@ internal class CallMedia(private val broker: IAudioBroker, private val failed: (
     private val workers = mutableListOf<Thread>()
     private val attached = AtomicBoolean(false)
     private var audioRate = 0
+    @Volatile private var rawMode = false
+    @Volatile private var attachedAt = 0L
     @Volatile private var captureConsumer: ((ByteArray) -> Unit)? = null
     @Volatile private var lastAudio = System.nanoTime()
     @Volatile private var playoutReadyAt = Long.MAX_VALUE
     private fun beginMedia() {
-        lastAudio = System.nanoTime()
-        playoutReadyAt = lastAudio + 60_000_000L
+        val now = System.nanoTime()
+        attachedAt = now
+        lastAudio = now
+        playoutReadyAt = now + 60_000_000L
         attached.set(true)
     }
     private fun openAudio(rate: Int): ParcelFileDescriptor {
@@ -82,8 +142,16 @@ internal class CallMedia(private val broker: IAudioBroker, private val failed: (
                 val pcm = if (System.nanoTime() < playoutReadyAt) silence
                     else playback.poll() ?: silence.also { silenceFrames.incrementAndGet() }
                 output!!.write(pcm)
-                clock.advance(pcm.size, System.nanoTime())
-                if (attached.get() && System.nanoTime() - lastAudio > 30_000_000_000L) error("No remote audio for 30 seconds")
+                val now = System.nanoTime()
+                clock.advance(pcm.size, now)
+                checkRawOrRemoteTimeout(
+                    attached = attached.get(),
+                    rawMode = rawMode,
+                    receivedFrames = receivedFrames.get(),
+                    attachedAtNs = attachedAt,
+                    lastAudioNs = lastAudio,
+                    nowNs = now,
+                )?.let { error(it) }
             }
         }
         worker("capture") {
@@ -112,6 +180,7 @@ internal class CallMedia(private val broker: IAudioBroker, private val failed: (
         // Open the phone audio the way SIP does and convert the 8 kHz wire
         // frames: a vendor TX route accepted 8 kHz playback on an incoming call
         // without injecting it, while the same route at 16 kHz carried SIP audio.
+        rawMode = true
         prepareSipAudio()
         val toHardware = PcmRateConverter(8000, audioRate)
         val toWire = PcmRateConverter(audioRate, 8000)
@@ -122,6 +191,7 @@ internal class CallMedia(private val broker: IAudioBroker, private val failed: (
                 enqueue(toHardware.convert(bytes.toByteArray()))
             }
             override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, reason); if (running.get()) failed("Audio peer disconnected") }
+            override fun onClosed(webSocket: WebSocket, code: Int, reason: String) { if (running.get()) failed("Audio peer disconnected") }
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) { if (running.get()) failed("Audio connection failed") }
         })
         captureConsumer = { frame -> ws?.let { if (it.queueSize() < 64000) it.send(toWire.convert(frame).toByteString()) }; Unit }
@@ -176,7 +246,10 @@ internal class CallMedia(private val broker: IAudioBroker, private val failed: (
         android.util.Log.i("SIMP-Media", "SIP media attached: codec=$rate Hz, phone=$audioRate Hz")
     }
     fun close() {
-        running.set(false); captureConsumer = null; attached.set(false); ws?.cancel(); network?.close()
+        running.set(false); captureConsumer = null; attached.set(false)
+        val socket = ws; ws = null
+        closeWebSocketGracefully(socket)
+        network?.close()
         try { pipe?.let { android.system.Os.shutdown(it.fileDescriptor, android.system.OsConstants.SHUT_RDWR) } } catch (_: Exception) {}
         try { input?.close() } catch (_: Exception) {}
         try { output?.close() } catch (_: Exception) {}

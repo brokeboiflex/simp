@@ -9,6 +9,7 @@ import com.anytech.simp.privileged.PrivilegedRuntime
 import com.google.gson.JsonArray
 import com.google.gson.JsonNull
 import com.google.gson.JsonObject
+import com.google.gson.JsonPrimitive
 
 internal data class RawClipboardSnapshot(
     val text: String?,
@@ -31,13 +32,22 @@ internal class DataClipboardRepository(
     companion object {
         // Leaves ample room inside the 100 KiB inner result budget for envelope fields & mimeTypes.
         internal const val MAX_JSON_ESCAPED_TEXT_BYTES = 96 * 1024
+        internal const val MAX_MIME_TYPES_JSON_BYTES = 2 * 1024
     }
 
     fun get(): JsonObject {
         val snap = backend.read()
         val mimeArr = JsonArray()
+        var mimeJsonBytes = 2 // "[]"
         for (mime in snap.mimeTypes) {
-            if (mime.isNotEmpty()) mimeArr.add(mime)
+            if (mime.isEmpty()) continue
+            val entryBytes = DataValidation.utf8ByteLength(JsonPrimitive(mime))
+            val sepBytes = if (mimeArr.size() > 0) 1 else 0
+            if (mimeJsonBytes + sepBytes + entryBytes > MAX_MIME_TYPES_JSON_BYTES) {
+                break
+            }
+            mimeArr.add(mime)
+            mimeJsonBytes += sepBytes + entryBytes
         }
 
         val rawText = snap.text
@@ -69,35 +79,12 @@ internal class DataClipboardRepository(
     }
 
     /**
-     * Truncates [input] strictly on a Unicode scalar (code-point) boundary so its worst-case
+     * Truncates [input] strictly on a Unicode scalar (code-point) boundary so its Gson
      * JSON-escaped UTF-8 representation never exceeds [maxEscapedUtf8Bytes] and never splits a
      * UTF-16 surrogate pair.
      */
-    internal fun truncateOnCodePointBoundary(input: String, maxEscapedUtf8Bytes: Int): Pair<String, Boolean> {
-        var usedBytes = 0
-        var i = 0
-        while (i < input.length) {
-            val cp = input.codePointAt(i)
-            val charCount = Character.charCount(cp)
-            val cpJsonBytes = jsonEscapedUtf8Bytes(cp)
-            if (usedBytes + cpJsonBytes > maxEscapedUtf8Bytes) {
-                return input.substring(0, i) to true
-            }
-            usedBytes += cpJsonBytes
-            i += charCount
-        }
-        return input to false
-    }
-
-    private fun jsonEscapedUtf8Bytes(cp: Int): Int = when {
-        cp == '"'.code || cp == '\\'.code || cp == '\b'.code ||
-            cp == '\u000C'.code || cp == '\n'.code || cp == '\r'.code || cp == '\t'.code -> 2
-        cp < 0x20 -> 6 // \u00XX
-        cp <= 0x7F -> 1
-        cp <= 0x7FF -> 2
-        cp <= 0xFFFF -> 3
-        else -> 4
-    }
+    internal fun truncateOnCodePointBoundary(input: String, maxEscapedUtf8Bytes: Int): Pair<String, Boolean> =
+        DataValidation.truncateJsonStringOnCodePointBoundary(input, maxEscapedUtf8Bytes)
 }
 
 internal class AndroidClipboardBackend(

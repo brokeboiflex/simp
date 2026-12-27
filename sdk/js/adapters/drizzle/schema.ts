@@ -17,7 +17,7 @@ const bytea = customType<{ data: Uint8Array; driverData: Uint8Array }>({
 
 export const devices = pgTable('devices', {
   id: uuid('id').defaultRandom().primaryKey(),
-  enabled: boolean('enabled').notNull().default(false),
+  enabled: boolean('enabled').notNull().default(true),
   fcmToken: text('fcm_token'),
   apiKeyHash: text('api_key_hash'),
   brand: text('brand'),
@@ -34,7 +34,9 @@ export const devices = pgTable('devices', {
   receivedSmsCount: integer('received_sms_count').notNull().default(0),
   createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
-})
+}, (t) => ({
+  apiKeyHashIdx: index('devices_api_key_hash_idx').on(t.apiKeyHash),
+}))
 
 export const smsBatches = pgTable('sms_batches', {
   id: uuid('id').defaultRandom().primaryKey(),
@@ -76,6 +78,9 @@ export const sms = pgTable('sms', {
   updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
 }, (t) => ({
   deviceTypeCreatedIdx: index('sms_device_type_created_idx').on(t.deviceId, t.type, t.createdAt),
+  deviceCreatedIdIdx: index('sms_device_created_id_idx').on(t.deviceId, t.createdAt, t.id),
+  deviceTypeCreatedIdIdx: index('sms_device_type_created_id_idx').on(t.deviceId, t.type, t.createdAt, t.id),
+  smsBatchIdx: index('sms_sms_batch_id_idx').on(t.smsBatchId),
 }))
 
 export const smsMedia = pgTable('sms_media', {

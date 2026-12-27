@@ -7,7 +7,13 @@
  * service" promise.
  */
 
-import { applicationDefault, cert, initializeApp, type App } from "firebase-admin/app";
+import {
+  applicationDefault,
+  cert,
+  getApps,
+  initializeApp,
+  type App,
+} from "firebase-admin/app";
 import { getFirestore, type Firestore } from "firebase-admin/firestore";
 import type { AppConfig } from "./config";
 
@@ -22,21 +28,42 @@ export interface FirebaseHandle {
   };
 }
 
-let cached: FirebaseHandle | undefined;
+const cached = new Map<string, FirebaseHandle>();
 
-export function initFirebase({ serviceAccount, projectId, databaseId }: AppConfig["firebase"]): FirebaseHandle {
-  if (cached) return cached;
+export function initFirebase({
+  serviceAccount,
+  projectId,
+  databaseId,
+}: AppConfig["firebase"]): FirebaseHandle {
+  const dbKey = databaseId ?? "(default)";
+  const cacheKey = `${projectId}:${dbKey}`;
+  const existing = cached.get(cacheKey);
+  if (existing) return existing;
 
-  const app = initializeApp({
-    credential: serviceAccount ? cert(serviceAccount as Parameters<typeof cert>[0]) : applicationDefault(),
-    projectId,
-  });
+  const appName = `simp:${projectId}`;
+  const existingApp = getApps().find((a) => a.name === appName);
+  const app =
+    existingApp ??
+    initializeApp(
+      {
+        credential: serviceAccount
+          ? cert(serviceAccount as Parameters<typeof cert>[0])
+          : applicationDefault(),
+        projectId,
+      },
+      appName,
+    );
 
   const firestore = databaseId
     ? getFirestore(app, databaseId)
     : getFirestore(app);
+  try {
+    firestore.settings({ ignoreUndefinedProperties: true });
+  } catch {
+    // Firestore settings are locked if this database instance was already started.
+  }
 
-  cached = {
+  const handle: FirebaseHandle = {
     app,
     firestore,
     fcm: {
@@ -45,5 +72,6 @@ export function initFirebase({ serviceAccount, projectId, databaseId }: AppConfi
       privateKey: serviceAccount?.private_key,
     },
   };
-  return cached;
+  cached.set(cacheKey, handle);
+  return handle;
 }

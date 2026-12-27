@@ -61,7 +61,13 @@ public class SettingsActivity extends AppCompatActivity {
         findViewById(R.id.saveApiBaseUrlBtn).setOnClickListener(view -> {
             String input = apiBaseUrlEditText.getText() == null
                     ? "" : apiBaseUrlEditText.getText().toString().trim();
-            if (!(input.startsWith("http://") || input.startsWith("https://"))) {
+            boolean debuggable = (getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+            if (!debuggable) {
+                if (!input.toLowerCase(java.util.Locale.ROOT).startsWith("https://")) {
+                    Snackbar.make(view, "The server address must start with https://", Snackbar.LENGTH_LONG).show();
+                    return;
+                }
+            } else if (!(input.startsWith("http://") || input.startsWith("https://"))) {
                 Snackbar.make(view, "The server address must start with http:// or https://", Snackbar.LENGTH_LONG).show();
                 return;
             }

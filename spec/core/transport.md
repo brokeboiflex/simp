@@ -14,7 +14,7 @@ An envelope has `version: 1`, UUID `id`, `deviceId`, `type`, `scope` (`sms` for
 `idempotencyKey` (1–128 characters), and integer Unix millisecond `createdAt`
 and `expiresAt`. Commands expire after 120 seconds (`120000` ms) by default
 (minimum `1000` ms / 1 second; maximum `300000` ms for `voice`, `notifications`,
-`signals`, `ui`, `screen`, and `data`; `86400000` ms / 24 hours for `sms` and `mms`). Reusing a key with
+`signals`, `ui`, `screen`, and `data`; `86400000` ms / 24 hours for `sms` and `mms`). When a queued `sms.send` or `mms.send` command reaches `expiresAt` while still unexecuted (`pending`), the gateway transitions the corresponding `pending` `Sms` record to `failed` (`errorCode: "COMMAND_EXPIRED"`), rolls up its `SmsBatch`, and enqueues `message.failed`. Likewise, when the device completes `sms.send` or `mms.send` with `status: "failed"`, the gateway immediately transitions a still-`pending` `Sms` record to `failed` (`errorCode: "COMMAND_FAILED"`, using the command `error` when present), rolls up its `SmsBatch`, and enqueues `message.failed`; when completed with `status: "indeterminate"`, carrier `sms-status` updates remain accepted until `expiresAt`, after which any still-`pending` `Sms` record transitions to `failed` (`errorCode: "COMMAND_INDETERMINATE"`). If an interrupted send (such as a server crash, restart, or transient database failure after `Sms` persistence) leaves an outbound (`type = "SENT"`) `Sms` record in `status = "pending"` with no corresponding `sms.send` or `mms.send` command committed in device control state once outside any active dispatch grace window (verified under the `device:<uuid>` `StateStore.transact` lock and respecting any cross-process `SmsStore.acquireDispatchGuard` / `hasActiveDispatch` session guard so overlapping processes during rolling restarts or database stalls never falsely fail a live in-flight send), the gateway transitions that orphaned `pending` `Sms` record to `failed` (`errorCode: "DISPATCH_INTERRUPTED"`), rolls up its `SmsBatch`, and enqueues `message.failed`. When command queueing encounters an indeterminate storage error (for example, a lost `COMMIT` reply or dropped database connection), the gateway MUST verify device control state under lock before failing or retrying any `Sms` record: committed commands remain valid (and wake/deliver normally); before retrying command queueing for uncommitted rows, the gateway MUST re-establish its live dispatch guard and confirm each `Sms` row is still `pending` so no command is ever queued for a row already transitioned to `DISPATCH_INTERRUPTED`; if storage remains unreachable or command queueing ultimately fails due to a storage fault rather than a domain/input rejection, the request MUST fail (`5xx`, never `400`) after marking any definitively unqueued reachable `pending` rows `failed` (`DISPATCH_INTERRUPTED`) or leaving unreachable rows `pending` for later reconciliation. If the phone app is force-stopped or restarted after handing an SMS/MMS to Android telephony and the OS destroys its pending status callback before radio status is reported, the phone reports `failed` (`errorCode: "STATUS_CALLBACK_LOST"`). Reusing a key with
 different type/params is a 409. Each device executes a command at most once. The
 phone journals an execution claim before performing a side effect; if it crashes
 in that interval, it reports `indeterminate` instead of repeating a call or SMS.
@@ -47,7 +47,9 @@ or carrier delivery. SMS status remains on the existing status endpoint.
 ## Socket and events
 
 `GET /devices/{id}/socket` upgrades to WebSocket using `x-api-key`. Server sends
-pending signed commands on connect and after each heartbeat. Phone sends
+pending signed commands after answering `hello` or `heartbeat` with `ready`, and
+pushes newly queued commands over WebSocket only after `hello`/`ready` has
+completed on that session. Phone sends
 `{kind:"hello",capabilities:["sms","voice","notifications","signals","ui","screen","data"],health:{...}}`
 (advertising the device's compiled/available subset of scopes),
 `{kind:"heartbeat",capabilities:[...],health:{...}}` every 25 seconds,
@@ -85,10 +87,12 @@ types (`voice.call`, `voice.health`, `notifications.posted`,
 the highest returned `sequence` and leave it unchanged when empty). Retain the
 last 500 events per device across all event types and 100 completed commands.
 When a device event is newly stored (over WebSocket `{kind:"event"}` or HTTP
-`POST /devices/{id}/events`, never on duplicate replay), it also fans out to
-active webhook subscriptions matching its `type` for durable push delivery
-independent of the 500-event ring buffer; webhook fan-out failures never fail or
-roll back the stored event (see [`webhooks.md`](../webhooks.md)).
+`POST /devices/{id}/events`), it also fans out to active webhook subscriptions
+matching its `type` for durable push delivery independent of the 500-event ring
+buffer (committed atomically with device state in transactional adapters, or
+backfilled idempotently on duplicate event replay if an earlier fan-out write
+failed); webhook fan-out failures never fail or roll back the stored event (see
+[`webhooks.md`](../webhooks.md)).
 Clients needing history archive these records themselves.
 
 `GET /devices/{id}/capabilities` returns grants, advertised capabilities, health,
@@ -157,16 +161,23 @@ command record or events uses `read`: a pending command past its expiry or outsi
 the device's grants is reported and treated as expired without writing that back.
 PostgreSQL uses a row lock in `simp_state`; Firestore uses a document transaction
 in `simp_state`. Device keys are `device:<uuid>` with the lowercase device ID
-(see data-model.md, `id`); enrollment keys are
+(see data-model.md, `id`), plus append-only spillover pages
+`sms_dispatched:<uuid>:<page>` retaining committed outbound `Sms` IDs across
+high-volume traffic (72-hour retention window, beyond the phone's 25-hour status
+retry horizon) without bloating `device:<uuid>`; enrollment keys are
 `enrollment:<token-sha256>`. Idempotency keys use
-`idempotency:<deviceId>:<key-sha256>` and preserve the original envelope/expiry
+`idempotency:<deviceId>:<key-sha256>` and preserve the original envelope, expiry,
+and recorded terminal outcome (`succeeded`, `failed`, or `indeterminate`, with
+`finishedAt`/`error`; or `expired` if `expiresAt` passed without completing)
 even after the command history is compacted. A retry never extends its expiry.
 Device state retains at most 500 events and 100 completed commands (capped
 independently at 262144 UTF-8 bytes of completed commands while always keeping
 the just-completed / newest completed command). Older history may be compacted
-sooner to keep the state below Firestore's document-size limit; older completed
-commands are pruned **before** any retained event is evicted so large command
-results (such as `ui.screenshot` or `ui.tree`) never starve `events`.
+sooner to keep the state below Firestore's document-size limit; internal
+idempotency/dispatch metadata MUST be bounded and trimmed first, and older
+completed commands are pruned **before** any retained event is evicted so high
+command throughput or large command results (such as `ui.screenshot` or
+`ui.tree`) never collapse the 100-command ring or starve `events`.
 A full pending queue returns 429 instead of discarding an unexecuted command.
 No database imports belong in SDK core.
 

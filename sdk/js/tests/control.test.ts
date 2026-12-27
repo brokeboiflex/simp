@@ -1,20 +1,28 @@
-import { describe, expect, test } from "bun:test";
+import { describe, expect, spyOn, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import {
   ALL_SCOPES,
   CAPABILITY_SCOPES,
   ControlPlane,
   createCommandTransport,
+  createGateway,
   enqueueDeviceEventWebhook,
+  FcmClient,
   hashApiKey,
+  MAX_CONTROL_BUFFERED_BYTES,
   scopeOf,
   scopes,
+  signCommandRecord,
   validateCommand,
   wakeMessage,
   WebhookEvent,
   type DeviceEvent,
   type DeviceStore,
   type NewWebhookNotification,
+  type Sms,
+  type SmsBatch,
+  type SmsStore,
+  type SocketPeer,
   type StateStore,
   type WebhookStore,
   type WebhookSubscription,
@@ -117,8 +125,10 @@ describe("spec/core control contract", () => {
   });
   test("another device cannot complete a command and duplicates cannot rewrite its outcome", async () => {
     const f = devicesFixture(); const cp = new ControlPlane(f.devices, memoryState()); await cp.grant(f.id, ["voice"]);
+    const other = await cp.register({ fcmToken: "other-tok" }, ["voice"]);
     const c = await cp.submit(f.id, { type: "voice.preflight", params: {}, idempotencyKey: "result" });
-    expect(cp.complete(crypto.randomUUID(), { commandId: c.id, status: "succeeded" })).rejects.toThrow("not found");
+    expect(cp.complete(other.device.id, { commandId: c.id, status: "succeeded" })).rejects.toThrow("not found");
+    expect(cp.complete(crypto.randomUUID(), { commandId: c.id, status: "succeeded" })).rejects.toThrow("missing or disabled");
     await cp.complete(f.id, { commandId: c.id, status: "failed", error: "Shizuku unavailable" });
     expect((await cp.complete(f.id, { commandId: c.id, status: "succeeded" })).status).toBe("failed");
     expect(await cp.pending(f.id)).toHaveLength(0);
@@ -1826,6 +1836,305 @@ describe("spec/core control contract", () => {
     }
     for (const good of ["Ada Lovelace", "  Ada  ", "\nAda\nLovelace"]) {
       expect(displayNameRe.test(good)).toBe(true);
+    }
+  });
+
+  test("bulk 200-recipient sendSMS delivers 200 signed command frames over live WebSocket (O(N), zero pending() scan) and skips replay wakes", async () => {
+    const f = devicesFixture();
+    f.rows.get(f.id)!.fcmToken = "live-ws-fcm-tok";
+    const smsRows = new Map<string, Sms>();
+    const batches = new Map<string, SmsBatch>();
+    const smsStore = {
+      createBatch: async (b: Partial<SmsBatch>) => {
+        const row = {
+          id: crypto.randomUUID(),
+          status: "pending",
+          successCount: 0,
+          failureCount: 0,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          ...b,
+        } as SmsBatch;
+        batches.set(row.id, row);
+        return structuredClone(row);
+      },
+      getBatchById: async (id: string) => structuredClone(batches.get(id) ?? null),
+      updateBatch: async (id: string, patch: Partial<SmsBatch>) => {
+        const cur = batches.get(id);
+        if (!cur) return null;
+        Object.assign(cur, patch);
+        return structuredClone(cur);
+      },
+      create: async (s: Partial<Sms>) => {
+        const row = {
+          id: crypto.randomUUID(),
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          ...s,
+        } as Sms;
+        smsRows.set(row.id, row);
+        return structuredClone(row);
+      },
+      getById: async (id: string) => structuredClone(smsRows.get(id) ?? null),
+      update: async (id: string, patch: Partial<Sms>) => {
+        const cur = smsRows.get(id);
+        if (!cur) return null;
+        Object.assign(cur, patch);
+        return structuredClone(cur);
+      },
+      listForBatch: async (batchId: string) =>
+        [...smsRows.values()]
+          .filter((r) => r.smsBatchId === batchId)
+          .map((r) => structuredClone(r)),
+      saveMedia: async () => {
+        throw new Error("unexpected saveMedia");
+      },
+    } as unknown as SmsStore;
+    const webhookStore = {
+      listActiveSubscriptionsForEvent: async () => [],
+    } as unknown as WebhookStore;
+
+    const fcmSpy = spyOn(FcmClient.prototype, "sendEach").mockImplementation(async (msgs) => ({
+      successCount: msgs.length,
+      failureCount: 0,
+      responses: msgs.map(() => ({ success: true, messageId: "mock-fcm" })),
+    }));
+
+    const gateway = createGateway({
+      stores: { devices: f.devices, sms: smsStore, webhooks: webhookStore },
+      state: memoryState(),
+      serverSecret: "bulk-ws-secret",
+      fcm: { projectId: "test-proj" },
+    });
+
+    try {
+      await gateway.control.grant(f.id, ["sms", "signals"]);
+
+      const sentFrames: Array<Record<string, any>> = [];
+      let readyWaiter: (() => void) | undefined;
+      const readyPromise = new Promise<void>((resolve) => {
+        readyWaiter = resolve;
+      });
+      let buffered = 0;
+      const peer: SocketPeer = {
+        send(data) {
+          const parsed = JSON.parse(typeof data === "string" ? data : Buffer.from(data).toString("utf8"));
+          sentFrames.push(parsed);
+          if (parsed.kind === "ready") readyWaiter?.();
+        },
+        close() {},
+        bufferedAmount: () => buffered,
+      };
+
+      const sock = gateway.accept(
+        new Request(`http://localhost/devices/${f.id}/socket`, {
+          method: "GET",
+          headers: { upgrade: "websocket", "x-api-key": f.key },
+        }),
+      )!;
+      expect(await sock.authorize()).toBeUndefined();
+      sock.open(peer);
+      sock.message(JSON.stringify({ kind: "hello", capabilities: ["sms", "signals"], health: {} }));
+      await readyPromise;
+
+      sentFrames.length = 0;
+      const origPending = gateway.control.pending.bind(gateway.control);
+      let pendingCalls = 0;
+      gateway.control.pending = async (devId) => {
+        pendingCalls++;
+        return origPending(devId);
+      };
+
+      const recipients = Array.from(
+        { length: 200 },
+        (_, i) => `+1555${String(i).padStart(7, "0")}`,
+      );
+      const res = await gateway.sender.sendSMS({
+        deviceId: f.id,
+        message: "bulk 200 test",
+        recipients,
+      });
+
+      expect(res.smsIds).toHaveLength(200);
+      const commandFrames = sentFrames.filter((fr) => fr.kind === "command");
+      expect(commandFrames).toHaveLength(200);
+      expect(pendingCalls).toBe(0);
+      expect(fcmSpy).toHaveBeenCalledTimes(0);
+
+      const apiKeyHash = hashApiKey(f.key);
+      const seenSmsIds = new Set<string>();
+      for (const fr of commandFrames) {
+        expect(fr.signature).toBe(
+          createHmac("sha256", apiKeyHash).update(fr.payload).digest("hex"),
+        );
+        const decoded = JSON.parse(Buffer.from(fr.payload, "base64url").toString("utf8"));
+        expect(decoded.type).toBe("sms.send");
+        seenSmsIds.add(decoded.params.smsId);
+      }
+      expect(seenSmsIds.size).toBe(200);
+
+      // Submitting 1 additional command while 200 commands are still pending sends ONLY 1 frame (not 201)!
+      sentFrames.length = 0;
+      const single = await gateway.control.submit(f.id, {
+        type: "signals.status",
+        params: {},
+        idempotencyKey: "single-after-200",
+      });
+      expect(sentFrames).toHaveLength(1);
+      expect(sentFrames[0]).toEqual(signCommandRecord(single, apiKeyHash));
+      expect(pendingCalls).toBe(0);
+
+      // Completing `single` and re-submitting with the same idempotencyKey does NOT re-send or wake.
+      await gateway.control.complete(f.id, {
+        commandId: single.id,
+        status: "succeeded",
+        result: { ok: true },
+      });
+      sentFrames.length = 0;
+      const replayed = await gateway.control.submit(f.id, {
+        type: "signals.status",
+        params: {},
+        idempotencyKey: "single-after-200",
+      });
+      expect(replayed.status).toBe("succeeded");
+      expect(sentFrames).toHaveLength(0);
+      expect(fcmSpy).toHaveBeenCalledTimes(0);
+
+      // Backpressure guard (> MAX_CONTROL_BUFFERED_BYTES) refuses WS flood without losing durable pending state.
+      buffered = MAX_CONTROL_BUFFERED_BYTES;
+      sentFrames.length = 0;
+      const pressured = await gateway.control.submit(f.id, {
+        type: "signals.status",
+        params: {},
+        idempotencyKey: "under-backpressure",
+      });
+      expect(sentFrames).toHaveLength(0);
+      expect((await origPending(f.id)).some((d) => {
+        const cmd = JSON.parse(Buffer.from(d.payload, "base64url").toString("utf8"));
+        return cmd.id === pressured.id;
+      })).toBe(true);
+    } finally {
+      gateway.stop();
+      fcmSpy.mockRestore();
+    }
+  });
+
+  test("offline bulk 100-recipient sendSMS sends 1 FCM wake (not 100) and concurrent offline control.submit calls coalesce wakes", async () => {
+    const f = devicesFixture();
+    f.rows.get(f.id)!.fcmToken = "offline-phone-tok";
+    const smsRows = new Map<string, Sms>();
+    const batches = new Map<string, SmsBatch>();
+    const smsStore = {
+      createBatch: async (b: Partial<SmsBatch>) => {
+        const row = {
+          id: crypto.randomUUID(),
+          status: "pending",
+          successCount: 0,
+          failureCount: 0,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          ...b,
+        } as SmsBatch;
+        batches.set(row.id, row);
+        return structuredClone(row);
+      },
+      getBatchById: async (id: string) => structuredClone(batches.get(id) ?? null),
+      updateBatch: async (id: string, patch: Partial<SmsBatch>) => {
+        const cur = batches.get(id);
+        if (!cur) return null;
+        Object.assign(cur, patch);
+        return structuredClone(cur);
+      },
+      create: async (s: Partial<Sms>) => {
+        const row = {
+          id: crypto.randomUUID(),
+          createdAt: new Date(),
+          updatedAt: new Date(),
+          ...s,
+        } as Sms;
+        smsRows.set(row.id, row);
+        return structuredClone(row);
+      },
+      getById: async (id: string) => structuredClone(smsRows.get(id) ?? null),
+      update: async (id: string, patch: Partial<Sms>) => {
+        const cur = smsRows.get(id);
+        if (!cur) return null;
+        Object.assign(cur, patch);
+        return structuredClone(cur);
+      },
+      listForBatch: async (batchId: string) =>
+        [...smsRows.values()]
+          .filter((r) => r.smsBatchId === batchId)
+          .map((r) => structuredClone(r)),
+      saveMedia: async () => {
+        throw new Error("unexpected saveMedia");
+      },
+    } as unknown as SmsStore;
+    const webhookStore = {
+      listActiveSubscriptionsForEvent: async () => [],
+    } as unknown as WebhookStore;
+
+    const fcmBatches: Array<unknown[]> = [];
+    const fcmSpy = spyOn(FcmClient.prototype, "sendEach").mockImplementation(async (msgs) => {
+      fcmBatches.push(msgs);
+      await new Promise((r) => setTimeout(r, 30));
+      return {
+        successCount: msgs.length,
+        failureCount: 0,
+        responses: msgs.map(() => ({ success: true, messageId: "wake-ok" })),
+      };
+    });
+
+    const gateway = createGateway({
+      stores: { devices: f.devices, sms: smsStore, webhooks: webhookStore },
+      state: memoryState(),
+      serverSecret: "offline-wake-secret",
+      fcm: { projectId: "test-proj" },
+    });
+
+    try {
+      await gateway.control.grant(f.id, ["sms", "signals"]);
+
+      // 1. 100-recipient offline sendSMS -> exactly 1 FCM wake call!
+      const recipients = Array.from(
+        { length: 100 },
+        (_, i) => `+1555${String(i).padStart(7, "0")}`,
+      );
+      const sent = await gateway.sender.sendSMS({
+        deviceId: f.id,
+        message: "offline 100",
+        recipients,
+      });
+      expect(sent.smsIds).toHaveLength(100);
+      expect(fcmBatches).toHaveLength(1);
+      expect(fcmBatches[0]).toEqual([
+        {
+          token: "offline-phone-tok",
+          data: { simpWake: "1" },
+          android: { priority: "high" },
+        },
+      ]);
+
+      // 2. 25 concurrent offline control.submit calls during a 30ms FCM round-trip coalesce to at most 2 wakes (1 active + 1 trailing)!
+      fcmBatches.length = 0;
+      await Promise.all(
+        Array.from({ length: 25 }, (_, i) =>
+          gateway.control.submit(f.id, {
+            type: "signals.status",
+            params: {},
+            idempotencyKey: `offline-conc-${i}`,
+          }),
+        ),
+      );
+      expect(fcmBatches.length).toBeGreaterThanOrEqual(1);
+      expect(fcmBatches.length).toBeLessThanOrEqual(2);
+      for (const batch of fcmBatches) {
+        expect(batch).toEqual([wakeMessage("offline-phone-tok")]);
+      }
+      expect(await gateway.control.pending(f.id)).toHaveLength(125);
+    } finally {
+      gateway.stop();
+      fcmSpy.mockRestore();
     }
   });
 });

@@ -4,7 +4,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { loadConfig, loadRemoteConfig } from "../src/config";
+import { loadConfig, loadRemoteConfig, parseListenPort } from "../src/config";
 
 const saved = { ...process.env };
 afterEach(() => {
@@ -65,4 +65,36 @@ test("SIMP_MCP_GATEWAY_URL wraps that gateway without Firebase credentials", () 
 test("the CLI's SIMP_URL alone keeps simp-mcp hosting its own gateway", () => {
   env({ SIMP_URL: "https://gw.example/" });
   expect(loadRemoteConfig()).toBeUndefined();
+});
+
+test("validates WEBHOOK_DELIVERY_INTERVAL_MS (>= 100), PORT (1..65535), and DEFAULT_SIM_NUMBER (1..8)", () => {
+  for (const badInterval of ["0", "-10", "99", "abc", "NaN", "100.5", "   "]) {
+    env({
+      FIREBASE_PROJECT_ID: "adc-project",
+      WEBHOOK_DELIVERY_INTERVAL_MS: badInterval,
+    });
+    expect(() => loadConfig()).toThrow(/WEBHOOK_DELIVERY_INTERVAL_MS/);
+  }
+  env({
+    FIREBASE_PROJECT_ID: "adc-project",
+    WEBHOOK_DELIVERY_INTERVAL_MS: "100",
+    DEFAULT_SIM_NUMBER: "8",
+  });
+  expect(loadConfig().webhookDeliveryIntervalMs).toBe(100);
+  expect(loadConfig().defaultSimNumber).toBe(8);
+
+  for (const badSim of ["0", "9", "99", "-1"]) {
+    env({
+      FIREBASE_PROJECT_ID: "adc-project",
+      DEFAULT_SIM_NUMBER: badSim,
+    });
+    expect(() => loadConfig()).toThrow(/DEFAULT_SIM_NUMBER/);
+  }
+
+  expect(parseListenPort(undefined)).toBe(3000);
+  expect(parseListenPort("1")).toBe(1);
+  expect(parseListenPort("65535")).toBe(65535);
+  for (const badPort of ["", "   ", "0", "65536", "-1", "NaN", "3000.5", "abc"]) {
+    expect(() => parseListenPort(badPort)).toThrow(/PORT/);
+  }
 });

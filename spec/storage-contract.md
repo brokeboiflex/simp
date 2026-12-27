@@ -117,12 +117,27 @@ updateBatch(id, patch: SmsBatchUpdate) -> SmsBatch | null
 // ── messages ──────────────────────────────────────────────────────
 
 create(input: NewSms) -> Sms
-  Insert an Sms. Storage assigns `id`, `createdAt`, `updatedAt`.
+  Insert an Sms. Storage assigns `id` (unless `input.id` is supplied),
+  `createdAt`, `updatedAt`.
+
+receiveInbound?(input: ReceiveInboundSmsInput) -> { sms: Sms, created: boolean, webhooksEnqueued?: boolean }
+  Optional atomic inbound SMS/MMS persistence in a single storage transaction:
+  verifies and locks the owning `Device`, deduplicates phone retries (by
+  explicit `smsId` or client-supplied `(deviceId, sender, message, subject,
+  receivedAt, attachments)`), inserts the `RECEIVED` `Sms` row, increments
+  `device.receivedSmsCount` by 1, and (when paired with the same transactional
+  `WebhookStore`) enqueues matching `message.received` `WebhookNotification`
+  rows atomically.
 
 getById(id) -> Sms | null
 
 update(id, patch: SmsUpdate) -> Sms | null
   Partial update. `updatedAt` is bumped.
+
+transitionStatus?(input: TransitionSmsStatusInput) -> { sms: Sms, transitioned: boolean, webhooksEnqueued?: boolean }
+  Optional atomic forward-only status transition + `SmsBatch` rollup (and,
+  when paired with the same transactional `WebhookStore`, atomic
+  `WebhookNotification` enqueueing inside the same transaction).
 
 listByDevice(deviceId, opts?) -> Paginated<Sms>
   Page of messages for the device, newest first.
@@ -132,6 +147,40 @@ listByDevice(deviceId, opts?) -> Paginated<Sms>
 
 listForBatch(batchId) -> [Sms]
   All messages in a batch. Order is storage-defined.
+
+createBatchWithMessages?(batch: NewSmsBatch, messages: [NewSms]) -> { batch: SmsBatch, messages: [Sms] }
+  Optional atomic batch + message insert in a single storage transaction so a
+  transient storage failure during persistence rolls back cleanly without
+  leaving partially inserted `pending` rows. Falls back to `createBatch` +
+  `create` when omitted.
+
+listStalePendingSent?(deviceId, olderThan: Date, limit?: number, cursor?: { createdAt: Date, id: string }) -> [Sms]
+  Optional indexed lookup of outbound (`type = "SENT"`) `Sms` rows for
+  `deviceId` still in `status = "pending"` whose `COALESCE(requestedAt,
+  createdAt) <= olderThan`, ordered by `(createdAt ASC, id ASC)` (default limit
+  200). When `cursor` is provided, returns rows strictly after
+  `(cursor.createdAt, cursor.id)` so the gateway's `DISPATCH_INTERRUPTED` sweep
+  can paginate past 500+ older command-backed `pending` rows without starving
+  newer orphaned sends.
+
+acquireDispatchGuard?(deviceId) -> () => Promise<void>
+  Optional cross-process live-dispatch guard (for example, PostgreSQL
+  session-level `pg_advisory_lock_shared(hashtext('simp_sms_dispatch'),
+  hashtext(deviceId))` multiplexed over at most one connection per store, with
+  automatic background reconnection while dispatches remain in flight, paired
+  with transaction-level `pg_advisory_xact_lock_shared` inside `device:<uuid>`
+  `StateStore.transact` calls) held from before `SmsBatch`/`Sms` rows are
+  inserted until command queueing finishes. Automatically released by the
+  database when the session/transaction ends or the process crashes (`SIGKILL`).
+
+hasActiveDispatch?(deviceId) -> boolean
+  Optional non-blocking check returning `true` when any live process holds a
+  shared dispatch lock for `deviceId` (for example, `pg_try_advisory_lock` +
+  immediate `pg_advisory_unlock` in a single SQL statement, also enforced inside
+  `DISPATCH_INTERRUPTED` `transitionStatus` predicates). Prevents overlapping
+  gateway processes (such as during a rolling restart, connection reset, or
+  database/network stall) from falsely marking another live process's in-flight
+  `pending` `Sms` rows `DISPATCH_INTERRUPTED`.
 
 // ── media ─────────────────────────────────────────────────────────
 
@@ -175,6 +224,7 @@ Media can reach 5 MiB. A document store with a smaller document limit
 
 ```text
 {
+  id?:           string                  // optional pre-assigned UUID
   deviceId:      string
   smsBatchId?:   string | null
   message:       string | null
@@ -261,6 +311,14 @@ listDueNotifications(limit) -> [WebhookNotification]
   The SDK calls this in a polling loop. The implementation SHOULD
   be efficient (the Bun adapter uses an index on
   `nextDeliveryAttemptAt`).
+
+claimDueNotifications?(limit, leaseMs?, opts?) -> [WebhookNotification]
+  Optional atomic claim-with-lease variant of `listDueNotifications`
+  for multi-worker and multi-subscriber fairness. Caps per-subscription
+  claims (`opts.maxPerSubscription`) and skips currently saturated
+  subscriptions (`opts.excludeSubscriptionIds`), ordering claims
+  round-robin across due subscriptions so one hanging subscriber
+  cannot monopolize the in-flight window.
 
 updateNotification(id, patch) -> void
   Partial update. Used by the delivery loop to record each attempt.

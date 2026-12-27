@@ -643,11 +643,13 @@ final class ApkManifestInspector {
                 int versionMajor = 0;
                 String versionName = null;
 
+                long chunkEndLong = (long) pos + (long) chunkSize;
                 for (int i = 0; i < attrCount; i++) {
-                    int aPos = extPos + attrStart + (i * attrSize);
-                    if (aPos + 20 > pos + chunkSize) {
-                        throw new IOException("Truncated binary XML attribute table");
+                    long aPosLong = (long) extPos + (long) attrStart + ((long) i * (long) attrSize);
+                    if (aPosLong < 0L || aPosLong + 20L > chunkEndLong) {
+                        throw new IOException("Truncated ResXMLTree_attribute");
                     }
+                    int aPos = (int) aPosLong;
                     int nsIdx = readI32(axml, aPos);
                     int nameIdx = readI32(axml, aPos + 4);
                     int rawValueIdx = readI32(axml, aPos + 8);

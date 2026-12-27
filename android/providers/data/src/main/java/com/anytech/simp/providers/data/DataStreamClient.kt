@@ -106,125 +106,141 @@ internal class DataStreamClient(
             registerAbortHook: (((() -> Unit)?) -> Unit)? = null,
         ): InstalledApkOutcome {
             val pumpFinished = AtomicBoolean(false)
-            registerAbortHook?.invoke {
-                pipe.failWriter("APK installation aborted due to scope/consent revocation")
-            }
-
-            val brokerFuture = pool.submit(
-                Callable<String> {
-                    try {
-                        pipe.invokeBroker(allowDowngrade, grantRuntimePermissions)
-                    } finally {
-                        pipe.closeReaderQuietly()
-                        // If the broker exited early while the HTTP pump is still writing, cancel
-                        // HTTP and signal an error on the writer FD rather than closing cleanly.
-                        if (!pumpFinished.get()) {
-                            onAbortHttp()
-                            pipe.failWriter("PrivilegedBroker closed APK stream early")
-                        }
-                    }
-                }
-            )
-
-            var streamedBytes = 0L
-            var pumpException: Throwable? = null
             try {
-                val buf = ByteArray(CHUNK_BYTES)
-                while (true) {
-                    if (isAborted()) {
-                        throw IOException("APK installation aborted due to scope/consent revocation")
-                    }
-                    val n = httpInput.read(buf)
-                    if (n < 0) break
-                    if (n == 0) continue
-                    if (isAborted()) {
-                        throw IOException("APK installation aborted due to scope/consent revocation")
-                    }
-                    streamedBytes += n
-                    if (streamedBytes > DataValidation.MAX_STREAM_BYTES) {
-                        throw IOException("APK stream exceeds 512 MiB limit")
-                    }
-                    pipe.writeChunk(buf, 0, n)
+                registerAbortHook?.invoke {
+                    pipe.failWriter("APK installation aborted due to scope/consent revocation")
                 }
-                if (isAborted()) {
-                    throw IOException("APK installation aborted due to scope/consent revocation")
-                }
-                if (streamedBytes == 0L) {
-                    throw IOException("APK stream was empty")
-                }
-                if (declaredLength >= 0L && streamedBytes != declaredLength) {
-                    throw IOException(
-                        "Truncated APK stream: expected $declaredLength bytes, received $streamedBytes bytes"
+
+                val brokerFuture = try {
+                    pool.submit(
+                        Callable<String> {
+                            try {
+                                pipe.invokeBroker(allowDowngrade, grantRuntimePermissions)
+                            } finally {
+                                pipe.closeReaderQuietly()
+                                // If the broker exited early while the HTTP pump is still writing, cancel
+                                // HTTP and signal an error on the writer FD rather than closing cleanly.
+                                if (!pumpFinished.get()) {
+                                    onAbortHttp()
+                                    pipe.failWriter("PrivilegedBroker closed APK stream early")
+                                }
+                            }
+                        }
                     )
+                } catch (submitErr: Throwable) {
+                    onAbortHttp()
+                    pipe.failWriter(submitErr.message ?: submitErr.javaClass.simpleName)
+                    pipe.closeReaderQuietly()
+                    throw submitErr
                 }
-                // Flush and close cleanly (Status.OK) ONLY when the entire HTTP stream completed
-                // without exception, truncation, or revocation.
-                pipe.finishWriterCleanly()
-            } catch (t: Throwable) {
-                pumpException = t
-                pipe.failWriter(t.message ?: t.javaClass.simpleName)
+
+                var streamedBytes = 0L
+                var pumpException: Throwable? = null
+                try {
+                    val buf = ByteArray(CHUNK_BYTES)
+                    while (true) {
+                        if (isAborted()) {
+                            throw IOException("APK installation aborted due to scope/consent revocation")
+                        }
+                        val n = httpInput.read(buf)
+                        if (n < 0) break
+                        if (n == 0) continue
+                        if (isAborted()) {
+                            throw IOException("APK installation aborted due to scope/consent revocation")
+                        }
+                        streamedBytes += n
+                        if (streamedBytes > DataValidation.MAX_STREAM_BYTES) {
+                            throw IOException("APK stream exceeds 512 MiB limit")
+                        }
+                        pipe.writeChunk(buf, 0, n)
+                    }
+                    if (isAborted()) {
+                        throw IOException("APK installation aborted due to scope/consent revocation")
+                    }
+                    if (streamedBytes == 0L) {
+                        throw IOException("APK stream was empty")
+                    }
+                    if (declaredLength >= 0L && streamedBytes != declaredLength) {
+                        throw IOException(
+                            "Truncated APK stream: expected $declaredLength bytes, received $streamedBytes bytes"
+                        )
+                    }
+                    // Flush and close cleanly (Status.OK) ONLY when the entire HTTP stream completed
+                    // without exception, truncation, or revocation.
+                    pipe.finishWriterCleanly()
+                } catch (t: Throwable) {
+                    pumpException = t
+                    pipe.failWriter(t.message ?: t.javaClass.simpleName)
+                } finally {
+                    pumpFinished.set(true)
+                    registerAbortHook?.invoke(null)
+                }
+
+                val rawReply: String = try {
+                    brokerFuture.get(105, TimeUnit.SECONDS)
+                } catch (te: TimeoutException) {
+                    brokerFuture.cancel(true)
+                    onAbortHttp()
+                    pipe.failWriter("Timed out waiting for PrivilegedBroker APK installation")
+                    throw IOException("Timed out waiting for PrivilegedBroker APK installation")
+                } catch (ee: java.util.concurrent.ExecutionException) {
+                    val cause = ee.cause ?: ee
+                    if (cause is SecurityException) throw cause
+                    if (cause is RuntimeException) throw cause
+                    throw IOException(cause.message ?: "PrivilegedBroker APK installation failed", cause)
+                }
+
+                val parsed = try {
+                    JsonParser.parseString(rawReply).asJsonObject
+                } catch (t: Throwable) {
+                    throw IOException("Malformed response from PrivilegedBroker.installPackageStream")
+                }
+                val status = parsed.get("status")?.takeIf { it.isJsonPrimitive }?.asString
+                if (status != "installed") {
+                    val brokerErr = parsed.get("error")?.takeIf { it.isJsonPrimitive }?.asString
+                        ?: "Package installation failed"
+                    if (pumpException != null && brokerErr.contains("Truncated", ignoreCase = true)) {
+                        throw IOException(pumpException.message ?: brokerErr, pumpException)
+                    }
+                    throw IllegalStateException(brokerErr)
+                }
+                if (pumpException != null) {
+                    throw IOException(pumpException.message ?: "APK stream failed", pumpException)
+                }
+
+                val pkg = parsed.get("packageName")?.takeIf { it.isJsonPrimitive }?.asString
+                    ?: throw IOException("PrivilegedBroker returned no installed packageName")
+                val verName = parsed.get("versionName")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+                val verCode = parsed.get("versionCode")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asLong
+                val bytes = parsed.get("bytes")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asLong
+                    ?: streamedBytes
+
+                return InstalledApkOutcome(
+                    packageName = pkg,
+                    versionName = verName,
+                    versionCode = verCode,
+                    bytes = bytes,
+                )
             } finally {
                 pumpFinished.set(true)
-                registerAbortHook?.invoke(null)
-            }
-
-            val rawReply: String = try {
-                brokerFuture.get(105, TimeUnit.SECONDS)
-            } catch (te: TimeoutException) {
-                brokerFuture.cancel(true)
-                onAbortHttp()
-                pipe.failWriter("Timed out waiting for PrivilegedBroker APK installation")
-                throw IOException("Timed out waiting for PrivilegedBroker APK installation")
-            } catch (ee: java.util.concurrent.ExecutionException) {
-                val cause = ee.cause ?: ee
-                if (cause is SecurityException) throw cause
-                if (cause is RuntimeException) throw cause
-                throw IOException(cause.message ?: "PrivilegedBroker APK installation failed", cause)
-            } finally {
+                try {
+                    registerAbortHook?.invoke(null)
+                } catch (_: Throwable) {
+                }
                 pipe.closeReaderQuietly()
                 pipe.failWriter("APK stream finalized")
             }
-
-            val parsed = try {
-                JsonParser.parseString(rawReply).asJsonObject
-            } catch (t: Throwable) {
-                throw IOException("Malformed response from PrivilegedBroker.installPackageStream")
-            }
-            val status = parsed.get("status")?.takeIf { it.isJsonPrimitive }?.asString
-            if (status != "installed") {
-                val brokerErr = parsed.get("error")?.takeIf { it.isJsonPrimitive }?.asString
-                    ?: "Package installation failed"
-                if (pumpException != null && brokerErr.contains("Truncated", ignoreCase = true)) {
-                    throw IOException(pumpException.message ?: brokerErr, pumpException)
-                }
-                throw IllegalStateException(brokerErr)
-            }
-            if (pumpException != null) {
-                throw IOException(pumpException.message ?: "APK stream failed", pumpException)
-            }
-
-            val pkg = parsed.get("packageName")?.takeIf { it.isJsonPrimitive }?.asString
-                ?: throw IOException("PrivilegedBroker returned no installed packageName")
-            val verName = parsed.get("versionName")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
-            val verCode = parsed.get("versionCode")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asLong
-            val bytes = parsed.get("bytes")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isNumber }?.asLong
-                ?: streamedBytes
-
-            return InstalledApkOutcome(
-                packageName = pkg,
-                versionName = verName,
-                versionCode = verCode,
-                bytes = bytes,
-            )
         }
     }
 
-    private val streamHttp: OkHttpClient = baseHttpClient.newBuilder()
+    internal val streamHttp: OkHttpClient = baseHttpClient.newBuilder()
         .connectTimeout(15, TimeUnit.SECONDS)
         // Must exceed the gateway's 30 s peer rendezvous window.
         .readTimeout(45, TimeUnit.SECONDS)
         .writeTimeout(45, TimeUnit.SECONDS)
         .callTimeout(0, TimeUnit.MILLISECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
         // streamId is single-use and burned on attach; never auto-retry a broken stream socket.
         .retryOnConnectionFailure(false)
         .build()
@@ -362,6 +378,21 @@ internal class DataStreamClient(
             override fun isOneShot(): Boolean = true
 
             override fun writeTo(sink: BufferedSink) {
+                ensurePermitted(transferRef)
+                // Re-verify target path and reject final-component symlink swaps right before opening stream.
+                securityGuard.assertPathAllowed(normalized, fs)
+                if (node.isSymlink() || !node.isFile()) {
+                    throw SecurityException("Refusing to pull symbolic link or non-regular file: ${cmd.path}")
+                }
+                val latestCanon = try {
+                    DataValidation.normalizePosixPath(node.canonicalPath())
+                } catch (ioe: IOException) {
+                    throw SecurityException("Unable to verify canonical path before pull: ${cmd.path}", ioe)
+                }
+                if (securityGuard.isSimpPrivatePath(latestCanon)) {
+                    throw SecurityException("Access to SIMP private app data directory is forbidden")
+                }
+
                 digest.reset()
                 sentBytes = 0L
                 val buf = ByteArray(CHUNK_BYTES)
@@ -486,6 +517,25 @@ internal class DataStreamClient(
                     throw IOException("Stream payload ($declaredLength bytes) exceeds 512 MiB limit")
                 }
 
+                // Post-rendezvous TOCTOU re-check: during the up-to-30s stream attach window,
+                // parentPath or destination could have been swapped for a symlink into SIMP private data.
+                securityGuard.assertPathAllowed(parentPath, fs)
+                securityGuard.assertPathAllowed(normalized, fs)
+                if (!parentNode.isDirectory()) {
+                    throw IOException("Parent path is no longer a directory: $parentPath")
+                }
+                if (destNode.existsOrSymlink()) {
+                    if (!destNode.isSymlink() && destNode.isDirectory()) {
+                        throw IllegalArgumentException("Destination path is a directory: ${cmd.path}")
+                    }
+                    if (destNode.isSymlink() && cmd.mode == "append" && destNode.isDirectory()) {
+                        throw IllegalArgumentException("Destination symlink resolves to a directory: ${cmd.path}")
+                    }
+                    if (cmd.mode == "create_new") {
+                        throw IllegalStateException("Destination file already exists: ${cmd.path}")
+                    }
+                }
+
                 val digest = MessageDigest.getInstance("SHA-256")
                 var receivedBytes = 0L
                 val buf = ByteArray(CHUNK_BYTES)
@@ -495,6 +545,8 @@ internal class DataStreamClient(
                     val stagingNode = fs.getFile(parentPath, ".simp-push-$token.part")
                     var committed = false
                     try {
+                        securityGuard.assertPathAllowed(parentPath, fs)
+                        securityGuard.assertPathAllowed(normalized, fs)
                         body.byteStream().use { input ->
                             stagingNode.newOutputStream(append = false).use { out ->
                                 while (true) {
@@ -524,8 +576,12 @@ internal class DataStreamClient(
                             )
                         }
 
-                        // Re-verify destination path against TOCTOU symlink swaps prior to commit.
+                        // Re-verify parent & destination path against TOCTOU symlink swaps prior to commit.
+                        securityGuard.assertPathAllowed(parentPath, fs)
                         securityGuard.assertPathAllowed(normalized, fs)
+                        if (destNode.existsOrSymlink() && !destNode.isSymlink() && destNode.isDirectory()) {
+                            throw IllegalArgumentException("Destination path is a directory: ${cmd.path}")
+                        }
 
                         if (cmd.mode == "create_new") {
                             if (!stagingNode.atomicCommitCreateNew(destNode)) {
@@ -547,6 +603,8 @@ internal class DataStreamClient(
                     }
                 } else {
                     // mode == "append"
+                    securityGuard.assertPathAllowed(parentPath, fs)
+                    securityGuard.assertPathAllowed(normalized, fs)
                     val existedBefore = destNode.existsOrSymlink()
                     val initialSize = if (existedBefore) destNode.length() else 0L
                     var confirmedWrittenBytes = 0L

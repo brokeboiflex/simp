@@ -4,6 +4,8 @@ import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.system.ErrnoException
 import android.system.OsConstants
 import android.util.Log
@@ -16,7 +18,8 @@ import java.net.NetworkInterface
 import java.net.ServerSocket
 import java.util.ArrayDeque
 import java.util.Locale
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 /**
  * Thread-safe serial queue for `NsdManager.resolveService(...)`, which on Android 11–13
@@ -26,6 +29,8 @@ internal class SerialResolveQueue<T>(
     private val isRunning: () -> Boolean,
     private val onResolvedItem: (T) -> Unit,
     private val startResolve: (item: T, callback: ResolveCallback<T>) -> Unit,
+    private val timeoutScheduler: (delayMs: Long, action: Runnable) -> Runnable = { _, _ -> Runnable {} },
+    private val resolveTimeoutMs: Long = DEFAULT_RESOLVE_TIMEOUT_MS,
 ) {
     internal interface ResolveCallback<T> {
         fun onResolved(resolved: T)
@@ -41,6 +46,8 @@ internal class SerialResolveQueue<T>(
     private val queue = ArrayDeque<QueuedItem<T>>()
     private var resolving = false
     private var generation = 0
+    private var activeResolveToken = 0L
+    private var pendingTimeoutCancel: Runnable? = null
 
     fun enqueue(item: T) {
         val dispatchGen: Int
@@ -60,20 +67,71 @@ internal class SerialResolveQueue<T>(
     }
 
     fun clear() {
+        val cancelTimeout: Runnable?
         synchronized(queueLock) {
             generation++
+            activeResolveToken++
             queue.clear()
             resolving = false
+            cancelTimeout = pendingTimeoutCancel
+            pendingTimeoutCancel = null
         }
+        cancelTimeout?.run()
     }
 
     internal fun pendingCountForTest(): Int = synchronized(queueLock) { queue.size }
 
+    private fun claimCompletion(gen: Int, token: Long): Pair<Boolean, Runnable?> {
+        synchronized(queueLock) {
+            if (gen != generation || activeResolveToken != token) {
+                return false to null
+            }
+            activeResolveToken++
+            val cancel = pendingTimeoutCancel
+            pendingTimeoutCancel = null
+            return true to cancel
+        }
+    }
+
+    private fun onResolveTimedOut(gen: Int, token: Long) {
+        val (won, _) = claimCompletion(gen, token)
+        if (!won) return
+        advance(gen)
+    }
+
     private fun dispatch(work: QueuedItem<T>, gen: Int) {
-        val completed = AtomicBoolean(false)
+        val token: Long
+        synchronized(queueLock) {
+            if (gen != generation || !isRunning()) return
+            token = ++activeResolveToken
+        }
+
+        val timeoutHandle: Runnable? = if (resolveTimeoutMs > 0L) {
+            timeoutScheduler(resolveTimeoutMs, Runnable {
+                onResolveTimedOut(gen, token)
+            })
+        } else {
+            null
+        }
+
+        var cancelImmediately = false
+        synchronized(queueLock) {
+            if (gen != generation || activeResolveToken != token || !isRunning()) {
+                cancelImmediately = true
+            } else {
+                pendingTimeoutCancel = timeoutHandle
+            }
+        }
+        if (cancelImmediately) {
+            timeoutHandle?.run()
+            return
+        }
+
         val callback = object : ResolveCallback<T> {
             override fun onResolved(resolved: T) {
-                if (!completed.compareAndSet(false, true)) return
+                val (won, cancelTimeout) = claimCompletion(gen, token)
+                if (!won) return
+                cancelTimeout?.run()
                 val active = synchronized(queueLock) { gen == generation && isRunning() }
                 try {
                     if (active) {
@@ -85,7 +143,9 @@ internal class SerialResolveQueue<T>(
             }
 
             override fun onFailed(item: T, errorCode: Int) {
-                if (!completed.compareAndSet(false, true)) return
+                val (won, cancelTimeout) = claimCompletion(gen, token)
+                if (!won) return
+                cancelTimeout?.run()
                 if (errorCode == NsdManager.FAILURE_ALREADY_ACTIVE && work.attempt < 1) {
                     synchronized(queueLock) {
                         if (gen == generation && isRunning()) {
@@ -100,7 +160,9 @@ internal class SerialResolveQueue<T>(
         try {
             startResolve(work.item, callback)
         } catch (_: Throwable) {
-            if (completed.compareAndSet(false, true)) {
+            val (won, cancelTimeout) = claimCompletion(gen, token)
+            if (won) {
+                cancelTimeout?.run()
                 advance(gen)
             }
         }
@@ -129,26 +191,37 @@ internal class SerialResolveQueue<T>(
 
     companion object {
         private const val MAX_QUEUE_SIZE = 64
+        internal const val DEFAULT_RESOLVE_TIMEOUT_MS = 3_500L
     }
 }
 
 /**
  * Thread-safe `NsdManager` mDNS resolver for local `_adb-tls-pairing._tcp` and
  * `_adb-tls-connect._tcp` services, with serialized `resolveService` dispatch on API 30–33,
- * IPv6 link-local scope handling, exact `EADDRINUSE` local-port verification, and guaranteed
- * `stopServiceDiscovery` cleanup.
+ * IPv6 link-local scope handling, exact `EADDRINUSE` local-port verification, automatic recovery
+ * from stale cached SRV ports across `adb_wifi_enabled` toggles (where `adbd` reuses the same
+ * instance name on a new ephemeral port while Android 14+'s `MdnsDiscoveryManager` initially
+ * serves the old port from cache without re-firing `onServiceFound`), and guaranteed
+ * `stopServiceDiscovery` + scheduled-bounce cleanup.
  */
 @RequiresApi(Build.VERSION_CODES.R)
 internal class AdbMdns internal constructor(
     private val nsdBackend: NsdBackend?,
     private val serviceType: String,
     private val onEndpointChanged: (host: String, port: Int) -> Unit,
+    private val retryScheduler: (delayMs: Long, action: Runnable) -> Runnable = defaultRetryScheduler(),
+    private val resolveTimeoutMs: Long = SerialResolveQueue.DEFAULT_RESOLVE_TIMEOUT_MS,
 ) {
     internal interface NsdBackend {
         fun discoverServices(serviceType: String, listener: NsdManager.DiscoveryListener)
         fun stopServiceDiscovery(listener: NsdManager.DiscoveryListener)
         fun resolveService(serviceInfo: NsdServiceInfo, listener: NsdManager.ResolveListener)
     }
+
+    private data class TaggedServiceInfo(
+        val gen: Int,
+        val info: NsdServiceInfo,
+    )
 
     @Suppress("DEPRECATION")
     constructor(
@@ -185,45 +258,57 @@ internal class AdbMdns internal constructor(
     private var discoveryRegistered = false
     private var startRequested = false
     private var activeServiceName: String? = null
+    private var stalePortRetries = 0
+    private var pendingBounceGen = -1
+    private var pendingBounceCancel: Runnable? = null
 
-    private val resolveQueue = SerialResolveQueue<NsdServiceInfo>(
+    private val resolveQueue = SerialResolveQueue<TaggedServiceInfo>(
         isRunning = { synchronized(lock) { wantRunning } },
-        onResolvedItem = { resolved -> handleServiceResolved(resolved) },
-        startResolve = { info, callback ->
+        onResolvedItem = { tagged -> handleServiceResolved(tagged.gen, tagged.info) },
+        startResolve = { tagged, callback ->
             val backend = nsdBackend
             if (backend == null) {
-                callback.onFailed(info, NsdManager.FAILURE_INTERNAL_ERROR)
+                callback.onFailed(tagged, NsdManager.FAILURE_INTERNAL_ERROR)
             } else {
-                backend.resolveService(info, object : NsdManager.ResolveListener {
+                backend.resolveService(tagged.info, object : NsdManager.ResolveListener {
                     override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) {
                         Log.v(TAG, "onResolveFailed: ${serviceInfo.serviceName}, code=$errorCode")
-                        callback.onFailed(serviceInfo, errorCode)
+                        callback.onFailed(tagged, errorCode)
                     }
 
                     override fun onServiceResolved(resolved: NsdServiceInfo) {
-                        callback.onResolved(resolved)
+                        callback.onResolved(TaggedServiceInfo(tagged.gen, resolved))
                     }
                 })
             }
         },
+        timeoutScheduler = retryScheduler,
+        resolveTimeoutMs = resolveTimeoutMs,
     )
 
     internal fun isRunningForTest(): Boolean = synchronized(lock) { wantRunning }
+    internal fun currentGenerationForTest(): Int = synchronized(lock) { sessionGeneration }
 
     fun start() {
         val backend = nsdBackend ?: return
         val sessionListener: DiscoveryListener
         val gen: Int
+        val cancelBounce: Runnable?
         synchronized(lock) {
             if (wantRunning) return
             wantRunning = true
             startRequested = true
             discoveryRegistered = false
             activeServiceName = null
+            stalePortRetries = 0
+            pendingBounceGen = -1
+            cancelBounce = pendingBounceCancel
+            pendingBounceCancel = null
             gen = ++sessionGeneration
             sessionListener = DiscoveryListener(gen)
             activeListener = sessionListener
         }
+        cancelBounce?.run()
         try {
             backend.discoverServices(serviceType, sessionListener)
         } catch (t: Throwable) {
@@ -236,6 +321,8 @@ internal class AdbMdns internal constructor(
                     wantRunning = false
                     activeListener = null
                     activeServiceName = null
+                    stalePortRetries = 0
+                    pendingBounceGen = -1
                     shouldClear = true
                 }
             }
@@ -247,16 +334,22 @@ internal class AdbMdns internal constructor(
 
     fun stop() {
         val listenerToStop: DiscoveryListener?
+        val cancelBounce: Runnable?
         synchronized(lock) {
             if (!wantRunning && !discoveryRegistered && !startRequested) return
             wantRunning = false
             startRequested = false
             activeServiceName = null
+            stalePortRetries = 0
+            pendingBounceGen = -1
+            cancelBounce = pendingBounceCancel
+            pendingBounceCancel = null
             sessionGeneration++
             listenerToStop = if (discoveryRegistered) activeListener else null
             discoveryRegistered = false
             activeListener = null
         }
+        cancelBounce?.run()
         resolveQueue.clear()
         if (listenerToStop != null) {
             stopDiscoveryInternal(listenerToStop)
@@ -298,6 +391,7 @@ internal class AdbMdns internal constructor(
 
     private fun handleDiscoveryFailedOrStopped(listener: DiscoveryListener) {
         val matched: Boolean
+        var cancelBounce: Runnable? = null
         synchronized(lock) {
             matched = (listener.gen == sessionGeneration)
             if (matched) {
@@ -306,8 +400,13 @@ internal class AdbMdns internal constructor(
                 discoveryRegistered = false
                 activeListener = null
                 activeServiceName = null
+                stalePortRetries = 0
+                pendingBounceGen = -1
+                cancelBounce = pendingBounceCancel
+                pendingBounceCancel = null
             }
         }
+        cancelBounce?.run()
         if (matched) {
             resolveQueue.clear()
         }
@@ -316,7 +415,7 @@ internal class AdbMdns internal constructor(
     private fun handleServiceFound(listener: DiscoveryListener, info: NsdServiceInfo) {
         val active = synchronized(lock) { listener.gen == sessionGeneration && wantRunning }
         if (active) {
-            resolveQueue.enqueue(info)
+            resolveQueue.enqueue(TaggedServiceInfo(listener.gen, info))
         }
     }
 
@@ -334,13 +433,25 @@ internal class AdbMdns internal constructor(
     }
 
     @Suppress("DEPRECATION")
-    private fun handleServiceResolved(resolved: NsdServiceInfo) {
-        val addr: InetAddress = resolved.host ?: return
-        val port = resolved.port
-        if (port <= 0) return
+    private fun handleServiceResolved(expectedGen: Int, resolved: NsdServiceInfo) {
+        handleResolvedCandidate(
+            expectedGen = expectedGen,
+            serviceName = resolved.serviceName.orEmpty(),
+            addr = resolved.host,
+            port = resolved.port,
+        )
+    }
+
+    internal fun handleResolvedCandidate(
+        expectedGen: Int,
+        serviceName: String,
+        addr: InetAddress?,
+        port: Int,
+    ) {
+        if (addr == null || port <= 0) return
 
         synchronized(lock) {
-            if (!wantRunning) return
+            if (!wantRunning || sessionGeneration != expectedGen) return
         }
 
         val matchedLocal = findMatchingLocalAddress(addr) ?: return
@@ -348,15 +459,112 @@ internal class AdbMdns internal constructor(
         val boundOnLoopback = isPortBoundLocally(loopbackV4, port)
         val boundOnMatched = isPortBoundLocally(matchedLocal, port)
         if (!boundOnMatched && !boundOnLoopback) {
+            scheduleStalePortDiscoveryBounce(expectedGen, serviceName, port)
             return
         }
 
         val emittedHost = selectEmittedHost(matchedLocal, boundOnLoopback) ?: return
+        val cancelBounce: Runnable?
         synchronized(lock) {
-            if (!wantRunning) return
-            activeServiceName = resolved.serviceName
+            if (!wantRunning || sessionGeneration != expectedGen) return
+            activeServiceName = serviceName
+            stalePortRetries = 0
+            pendingBounceGen = -1
+            cancelBounce = pendingBounceCancel
+            pendingBounceCancel = null
         }
+        cancelBounce?.run()
         onEndpointChanged(emittedHost, port)
+    }
+
+    private fun scheduleStalePortDiscoveryBounce(
+        expectedGen: Int,
+        serviceName: String,
+        stalePort: Int,
+    ) {
+        val attempt: Int
+        var notifyLostActive = false
+        synchronized(lock) {
+            if (!wantRunning || sessionGeneration != expectedGen) return
+            if (activeServiceName != null) {
+                if (activeServiceName == serviceName) {
+                    // Same service restarted on a new port before onServiceLost arrived: clear stale active marker.
+                    activeServiceName = null
+                    notifyLostActive = true
+                } else {
+                    // Another valid local service is already active; ignore unrelated stale entry.
+                    return
+                }
+            }
+            if (pendingBounceGen == expectedGen) {
+                // Already scheduled a discovery bounce for this generation; don't burn retry budget.
+                return
+            }
+            if (stalePortRetries >= MAX_STALE_PORT_RETRIES) return
+            stalePortRetries++
+            attempt = stalePortRetries
+            pendingBounceGen = expectedGen
+            val cancelHandle = retryScheduler(STALE_PORT_RETRY_DELAY_MS, Runnable {
+                restartDiscoveryPreservingSession(expectedGen)
+            })
+            pendingBounceCancel = cancelHandle
+        }
+        if (notifyLostActive) {
+            onEndpointChanged("", -1)
+        }
+        Log.i(
+            TAG,
+            "Local mDNS service '$serviceName' resolved to closed cached port $stalePort; bouncing discovery #$attempt",
+        )
+    }
+
+    private fun restartDiscoveryPreservingSession(expectedGen: Int) {
+        val backend = nsdBackend ?: return
+        val oldListener: DiscoveryListener?
+        val newListener: DiscoveryListener
+        val nextGen: Int
+        synchronized(lock) {
+            if (!wantRunning || sessionGeneration != expectedGen) {
+                return
+            }
+            pendingBounceGen = -1
+            pendingBounceCancel = null
+            if (activeServiceName != null) {
+                return
+            }
+            oldListener = if (discoveryRegistered) activeListener else null
+            startRequested = true
+            discoveryRegistered = false
+            nextGen = ++sessionGeneration
+            newListener = DiscoveryListener(nextGen)
+            activeListener = newListener
+        }
+        resolveQueue.clear()
+        if (oldListener != null) {
+            stopDiscoveryInternal(oldListener)
+        }
+        try {
+            backend.discoverServices(serviceType, newListener)
+        } catch (t: Throwable) {
+            Log.w(TAG, "restartDiscoveryPreservingSession failed for $serviceType", t)
+            var shouldClear = false
+            synchronized(lock) {
+                if (sessionGeneration == nextGen) {
+                    startRequested = false
+                    discoveryRegistered = false
+                    wantRunning = false
+                    activeListener = null
+                    activeServiceName = null
+                    stalePortRetries = 0
+                    pendingBounceGen = -1
+                    pendingBounceCancel = null
+                    shouldClear = true
+                }
+            }
+            if (shouldClear) {
+                resolveQueue.clear()
+            }
+        }
     }
 
     private inner class DiscoveryListener(
@@ -375,8 +583,8 @@ internal class AdbMdns internal constructor(
         }
 
         override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
+            Log.w(TAG, "onStopDiscoveryFailed: $serviceType, code=$errorCode")
             handleDiscoveryFailedOrStopped(this)
-            stopDiscoveryInternal(this)
         }
 
         override fun onServiceFound(serviceInfo: NsdServiceInfo) {
@@ -392,6 +600,30 @@ internal class AdbMdns internal constructor(
         const val TLS_CONNECT = "_adb-tls-connect._tcp"
         const val TLS_PAIRING = "_adb-tls-pairing._tcp"
         private const val TAG = "SIMP-AdbMdns"
+        internal const val STALE_PORT_RETRY_DELAY_MS = 950L
+        internal const val MAX_STALE_PORT_RETRIES = 8
+
+        private val fallbackTimer by lazy {
+            Executors.newSingleThreadScheduledExecutor { r ->
+                Thread(r, "simp-mdns-retry").apply { isDaemon = true }
+            }
+        }
+
+        private fun defaultRetryScheduler(): (Long, Runnable) -> Runnable = { delayMs, action ->
+            val mainLooper = try {
+                Looper.getMainLooper()
+            } catch (_: Throwable) {
+                null
+            }
+            if (mainLooper != null) {
+                val handler = Handler(mainLooper)
+                handler.postDelayed(action, delayMs)
+                Runnable { handler.removeCallbacks(action) }
+            } else {
+                val future = fallbackTimer.schedule(action, delayMs, TimeUnit.MILLISECONDS)
+                Runnable { future.cancel(false) }
+            }
+        }
 
         internal fun stripScopeId(hostAddress: String): String {
             val pct = hostAddress.indexOf('%')

@@ -6,14 +6,17 @@ import android.content.SharedPreferences;
 import android.database.Cursor;
 import android.net.Uri;
 import android.util.Base64;
+import android.util.Log;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonObject;
 import java.io.ByteArrayOutputStream;
+import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.regex.Pattern;
 
 /**
@@ -21,12 +24,17 @@ import java.util.regex.Pattern;
  * (spec/modules/sms/README.md, MMS). Only MMS newer than the stored marker are read.
  */
 public final class MmsInbox {
+    private static final String TAG = "SIMP-MMS";
     static final Uri MMS = Uri.parse("content://mms"), PARTS = Uri.parse("content://mms/part");
     // X-Mms-Message-Type values in the provider's m_type column, and the From address type.
     static final int NOTIFICATION_IND = 130, RETRIEVE_CONF = 132, ADDRESS_FROM = 137, INBOX = 1;
     static final int MAX_ATTACHMENTS = 20, MAX_BYTES = 5 * 1024 * 1024;
     private static final Pattern CONTENT_TYPE = Pattern.compile("^[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*$");
     private static final String PREFS = "simp_mms", LAST = "lastForwardedId";
+
+    interface PartStreamOpener {
+        InputStream open(long partId) throws IOException;
+    }
 
     private MmsInbox() {}
 
@@ -46,39 +54,84 @@ public final class MmsInbox {
         }
     }
 
+    /** Deterministic UUID for an inbound MMS so WorkManager retries deduplicate on the server without colliding across devices. */
+    public static String inboundMmsId(String deviceId, long mmsRowId, long dateSeconds) {
+        String seed = "simp-inbound-mms:" + (deviceId == null ? "" : deviceId.trim().toLowerCase(Locale.ROOT)) + ":" + mmsRowId + ":" + dateSeconds;
+        return UUID.nameUUIDFromBytes(seed.getBytes(StandardCharsets.UTF_8)).toString();
+    }
+
     /** The receive-sms body for one downloaded MMS. */
-    static JsonObject read(Context context, long id, long dateSeconds, String subject, int subjectCharset) throws IOException {
+    static JsonObject read(Context context, String deviceId, long id, long dateSeconds, String subject, int subjectCharset) throws IOException {
         ContentResolver resolver = context.getContentResolver();
+        try (Cursor part = resolver.query(PARTS, new String[]{"_id", "ct", "name", "fn", "cl", "text"}, "mid = ?", new String[]{String.valueOf(id)}, "_id ASC")) {
+            return readParts(
+                    deviceId,
+                    id,
+                    dateSeconds,
+                    sender(resolver, id),
+                    subject,
+                    subjectCharset,
+                    part,
+                    partId -> resolver.openInputStream(Uri.parse("content://mms/part/" + partId)));
+        }
+    }
+
+    static JsonObject readParts(
+            String deviceId,
+            long id,
+            long dateSeconds,
+            String senderAddress,
+            String subject,
+            int subjectCharset,
+            Cursor part,
+            PartStreamOpener opener) throws IOException {
         JsonObject body = new JsonObject();
-        body.addProperty("sender", sender(resolver, id));
+        body.addProperty("smsId", inboundMmsId(deviceId, id, dateSeconds));
+        String cleanSender = senderAddress == null ? "" : senderAddress.replace("\u0000", "");
+        body.addProperty("sender", cleanSender.isEmpty() ? "unknown" : cleanSender);
         body.addProperty("receivedAtInMillis", dateSeconds * 1000);
-        String decoded = decodeSubject(subject, subjectCharset);
+        String rawDecoded = decodeSubject(subject, subjectCharset);
+        String decoded = rawDecoded == null ? null : rawDecoded.replace("\u0000", "").trim();
         if (decoded != null && !decoded.isEmpty()) body.addProperty("subject", decoded.length() > 256 ? decoded.substring(0, 256) : decoded);
         StringBuilder text = new StringBuilder();
         JsonArray attachments = new JsonArray();
-        int bytes = 0, omitted = 0;
-        try (Cursor part = resolver.query(PARTS, new String[]{"_id", "ct", "name", "fn", "cl", "text"}, "mid = ?", new String[]{String.valueOf(id)}, "_id ASC")) {
-            while (part != null && part.moveToNext()) {
-                String type = contentType(part.getString(1));
-                if (type.equals("application/smil")) continue;
-                if (type.equals("text/plain") && part.getString(5) != null) {
-                    if (text.length() > 0) text.append('\n');
-                    text.append(part.getString(5));
-                    continue;
-                }
-                byte[] data = readAll(resolver, Uri.parse("content://mms/part/" + part.getLong(0)));
-                if (data.length == 0) continue;
-                if (attachments.size() >= MAX_ATTACHMENTS || bytes + data.length > MAX_BYTES) { omitted++; continue; }
-                bytes += data.length;
-                JsonObject attachment = new JsonObject();
-                attachment.addProperty("contentType", type);
-                String name = name(part.getString(2), part.getString(3), part.getString(4));
-                if (name != null) attachment.addProperty("name", name);
-                attachment.addProperty("data", Base64.encodeToString(data, Base64.NO_WRAP));
-                attachments.add(attachment);
+        int bytes = 0, omitted = 0, unreadable = 0;
+        while (part != null && part.moveToNext()) {
+            String type = contentType(part.getString(1));
+            if (type.equals("application/smil")) continue;
+            if (type.equals("text/plain") && part.getString(5) != null) {
+                String cleanPartText = part.getString(5).replace("\u0000", "");
+                if (text.length() > 0) text.append('\n');
+                text.append(cleanPartText);
+                continue;
             }
+            long partId = part.getLong(0);
+            byte[] data;
+            try {
+                data = readAll(opener, partId);
+            } catch (FileNotFoundException | SecurityException e) {
+                Log.w(TAG, "Skipping unreadable MMS part " + partId + ": " + e.getClass().getSimpleName());
+                omitted++;
+                unreadable++;
+                continue;
+            }
+            if (data.length == 0) continue;
+            if (attachments.size() >= MAX_ATTACHMENTS || bytes + data.length > MAX_BYTES) { omitted++; continue; }
+            bytes += data.length;
+            JsonObject attachment = new JsonObject();
+            attachment.addProperty("contentType", type);
+            String name = name(part.getString(2), part.getString(3), part.getString(4));
+            if (name != null) attachment.addProperty("name", name);
+            attachment.addProperty("data", Base64.encodeToString(data, Base64.NO_WRAP));
+            attachments.add(attachment);
         }
-        if (omitted > 0) text.append(text.length() > 0 ? "\n" : "").append("[SIMP: ").append(omitted).append(" attachment(s) omitted: over 20 items or 5 MiB]");
+        if (omitted > 0) {
+            String reason = unreadable == 0
+                    ? "over 20 items or 5 MiB"
+                    : (unreadable == omitted ? "unreadable part" : "over 20 items, 5 MiB, or unreadable part");
+            text.append(text.length() > 0 ? "\n" : "")
+                    .append("[SIMP: ").append(omitted).append(" attachment(s) omitted: ").append(reason).append("]");
+        }
         body.addProperty("message", text.toString());
         body.add("attachments", attachments);
         return body;
@@ -93,8 +146,8 @@ public final class MmsInbox {
         }
     }
 
-    private static byte[] readAll(ContentResolver resolver, Uri uri) throws IOException {
-        try (InputStream in = resolver.openInputStream(uri)) {
+    private static byte[] readAll(PartStreamOpener opener, long partId) throws IOException {
+        try (InputStream in = opener.open(partId)) {
             if (in == null) return new byte[0];
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             byte[] buffer = new byte[16384];

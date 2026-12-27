@@ -10,13 +10,15 @@ import android.util.Log;
 import com.anytech.simp.AppConstants;
 import com.anytech.simp.core.SetupAlerts;
 import com.anytech.simp.dtos.SMSDTO;
+import com.anytech.simp.helpers.InflightSmsTracker;
 import com.anytech.simp.helpers.SharedPreferenceHelper;
 import com.anytech.simp.workers.SMSStatusUpdateWorker;
 import java.io.File;
 
 /** Reports an MMS as sent when the carrier's MMS center accepts it, otherwise failed. */
 public class MmsSentReceiver extends BroadcastReceiver {
-    static final String ACTION = "com.anytech.simp.MMS_SENT", EXTRA_SMS_ID = "smsId", EXTRA_BATCH_ID = "smsBatchId", EXTRA_FILE = "pduFile";
+    public static final String ACTION = "com.anytech.simp.MMS_SENT";
+    static final String EXTRA_SMS_ID = "smsId", EXTRA_BATCH_ID = "smsBatchId", EXTRA_FILE = "pduFile";
     private static final String DATA_ALERT = "sms.mms-data";
     private static final String[] ERRORS = {null, "UNSPECIFIED", "INVALID_APN", "UNABLE_CONNECT_MMS", "HTTP_FAILURE", "IO_ERROR", "RETRY",
         "CONFIGURATION_ERROR", "NO_DATA_NETWORK", "INVALID_SUBSCRIPTION_ID", "INACTIVE_SUBSCRIPTION", "DATA_DISABLED",
@@ -66,8 +68,9 @@ public class MmsSentReceiver extends BroadcastReceiver {
                 "Open network settings", new Intent(Settings.ACTION_WIRELESS_SETTINGS)));
         }
         Log.i("SIMP-MMS", "MMS " + status.getSmsId() + " " + status.getStatus() + (status.getErrorCode() == null ? "" : " " + status.getErrorCode()));
+        InflightSmsTracker.recordTerminalOutcome(context, status);
         String deviceId = SharedPreferenceHelper.getSharedPreferenceString(context, AppConstants.SHARED_PREFS_DEVICE_ID_KEY, "");
         String apiKey = SharedPreferenceHelper.getSharedPreferenceString(context, AppConstants.SHARED_PREFS_API_KEY_KEY, "");
-        if (!deviceId.isEmpty() && !apiKey.isEmpty()) SMSStatusUpdateWorker.enqueueWork(context, deviceId, apiKey, status);
+        if (!deviceId.isEmpty() && !apiKey.isEmpty()) SMSStatusUpdateWorker.enqueueWork(context, deviceId, status);
     }
 }

@@ -411,7 +411,7 @@ object SipBuilder {
             append("Contact: <sip:$username@$localIp:$localPort$contactParam>\r\n")
             if (auth != null) append(auth)
             append("Content-Type: application/sdp\r\n")
-            append("Content-Length: ${sdp.length}\r\n\r\n")
+            append("Content-Length: ${sdp.toByteArray(Charsets.UTF_8).size}\r\n\r\n")
             append(sdp)
         }
     }
@@ -501,7 +501,7 @@ object SipBuilder {
             append("Contact: <sip:$username@$localIp:$localPort$contactParam>\r\n")
             if (sdp != null) {
                 append("Content-Type: application/sdp\r\n")
-                append("Content-Length: ${sdp.length}\r\n\r\n")
+                append("Content-Length: ${sdp.toByteArray(Charsets.UTF_8).size}\r\n\r\n")
                 append(sdp)
             } else {
                 append("Content-Length: 0\r\n\r\n")

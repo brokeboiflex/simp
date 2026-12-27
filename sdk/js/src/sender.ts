@@ -55,11 +55,14 @@ import {
   getReceivedSMS,
   getSMS,
   getSmsBatch,
-  receiveSMS,
+  hasActiveSmsDispatch,
+  isSmsDispatchInFlight,
+  receiveSMSWithOutcome,
   sendBulkSMS,
   sendSMS,
   updateSMSStatus,
 } from "./sms.js";
+import { canonicalId } from "./utils.js";
 
 export interface SenderConfig {
   stores: Stores;
@@ -80,7 +83,7 @@ export interface Sender {
   registerDevice(input: RegisterDeviceInput): Promise<RegisteredDevice>;
   updateDevice(deviceId: string, input: UpdateDeviceInput): Promise<Device>;
   /** Admin disable: also revokes the device key (spec/auth.md#revocation). */
-  revokeDevice(deviceId: string): Promise<Device>;
+  revokeDevice(deviceId: string, input?: UpdateDeviceInput): Promise<Device>;
   getDevice(deviceId: string): Promise<Device | null>;
   getDevices(): Promise<Device[]>;
 
@@ -130,9 +133,6 @@ export interface Sender {
   startWebhookDelivery(intervalMs?: number): () => void;
 }
 
-const statusEvent = (status: string | null | undefined) =>
-  ({ sent: "message.sent", delivered: "message.delivered", failed: "message.failed" })[(status ?? "").toLowerCase()] ?? "message.status";
-
 /**
  * Build a Sender from a config. The Sender is a thin facade over the gateway
  * business logic; storage is fully delegated to the `Stores` adapter.
@@ -144,24 +144,58 @@ export function createSender(config: SenderConfig): Sender {
   const notify = (event: string, smsId: string) =>
     enqueueWebhook(stores.webhooks, event, smsId);
 
+  const canUseAtomicWebhooks = () =>
+    Boolean(stores.sms?.canEnqueueWebhooksWith?.(stores.webhooks));
+
+  const MAX_OBSERVED_INBOUND = 4096;
+  const observedInboundIds = new Set<string>();
+  const rememberObservedInbound = (smsId: string) => {
+    const cid = canonicalId(smsId);
+    observedInboundIds.delete(cid);
+    observedInboundIds.add(cid);
+    while (observedInboundIds.size > MAX_OBSERVED_INBOUND) {
+      const oldest = observedInboundIds.values().next().value;
+      if (oldest === undefined) break;
+      observedInboundIds.delete(oldest);
+    }
+  };
+
   return {
     registerDevice: (input) => registerDevice(stores.devices, input),
     updateDevice: (id, input) => updateDevice(stores.devices, id, input),
-    revokeDevice: (id) => revokeDevice(stores.devices, id),
+    revokeDevice: (id, input) => revokeDevice(stores.devices, id, input),
     getDevice: (id) => getDevice(stores.devices, id),
     getDevices: () => getDevices(stores.devices),
 
     sendSMS: (input) => sendSMS(stores.devices, stores.sms, fcm, notify, input),
     sendBulkSMS: (input) => sendBulkSMS(stores.devices, stores.sms, fcm, notify, input),
     async receiveSMS(input) {
-      const sms = await receiveSMS(stores.devices, stores.sms, notify, input);
-      await config.onEvent?.("message.received", sms);
+      const { sms, created } = await receiveSMSWithOutcome(
+        stores.devices,
+        stores.sms,
+        notify,
+        input,
+        { useAtomicWebhooks: canUseAtomicWebhooks() },
+      );
+      const cid = canonicalId(sms.id);
+      if (config.onEvent && (created || !observedInboundIds.has(cid))) {
+        await config.onEvent("message.received", sms);
+        rememberObservedInbound(cid);
+      }
       return sms;
     },
     async updateSMSStatus(input) {
-      const result = await updateSMSStatus(stores.sms, notify, input);
-      const sms = config.onEvent && await stores.sms.getById(input.smsId);
-      if (sms) await config.onEvent!(statusEvent(sms.status), sms);
+      let transitioned: { event: string; sms: Sms } | null = null;
+      const result = await updateSMSStatus(stores.sms, notify, input, {
+        useAtomicWebhooks: canUseAtomicWebhooks(),
+        onTransition: (event, sms) => {
+          transitioned = { event, sms };
+        },
+      });
+      const hit = transitioned as { event: string; sms: Sms } | null;
+      if (config.onEvent && hit !== null) {
+        await config.onEvent(hit.event, hit.sms);
+      }
       return result;
     },
     getMessages: (deviceId, opts) => getMessages(stores.sms, deviceId, opts),
@@ -193,4 +227,4 @@ export function createSender(config: SenderConfig): Sender {
 }
 
 export type { FcmSendResponse, FcmMessage, WebhookPayload };
-export { WebhookEvent };
+export { WebhookEvent, hasActiveSmsDispatch, isSmsDispatchInFlight };

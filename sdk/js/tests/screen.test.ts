@@ -18,7 +18,7 @@ import {
   type ScreenDeviceMessage,
   type ScrcpyMediaStreamPacket,
 } from "../screen/index.js";
-import { bunHandlers } from "../src/hosts/bun.js";
+import { serveBun } from "../src/hosts/bun.js";
 import { nodeListener, nodeUpgrade } from "../src/hosts/node.js";
 import {
   createGateway,
@@ -36,12 +36,12 @@ const SAMPLE_SCRCPY_STREAM = new Uint8Array(
 );
 
 const SECRET = "screen-test-secret";
-const cleanup: Array<() => void> = [];
-afterEach(() => {
-  cleanup.splice(0).forEach((fn) => fn());
+const cleanup: Array<() => Promise<void> | void> = [];
+afterEach(async () => {
+  for (const fn of cleanup.splice(0)) await fn();
 });
 
-function setupBunGateway(extra: Partial<GatewayConfig> = {}) {
+async function setupBunGateway(extra: Partial<GatewayConfig> = {}) {
   const f = devicesFixture();
   const gateway = createGateway({
     stores: { devices: f.devices } as Stores,
@@ -50,16 +50,13 @@ function setupBunGateway(extra: Partial<GatewayConfig> = {}) {
     fcm: { projectId: "test", clientEmail: "test", privateKey: "test" },
     ...extra,
   });
-  const handlers = bunHandlers(gateway);
-  const server = Bun.serve({
+  const server = await serveBun(gateway, {
     hostname: "127.0.0.1",
     port: 0,
-    fetch: handlers.fetch as any,
-    websocket: handlers.websocket as any,
   });
-  cleanup.push(() => {
+  cleanup.push(async () => {
     gateway.stop();
-    void server.stop(true);
+    await server.stop(true);
   });
   const request = (
     path: string,
@@ -179,7 +176,7 @@ function openRawSocket(url: string, headers: Record<string, string>) {
 
 describe("Phase 4 screen binary WebSocket relay and @brokeboiflex/simp/screen", () => {
   test("enforces auth, grants, device enablement, sessionId regex, single-consumer limit, and per-device session cap", async () => {
-    const f = setupBunGateway({ maxScreenSessionsPerDevice: 2 });
+    const f = await setupBunGateway({ maxScreenSessionsPerDevice: 2 });
     const sessionId = "Session_MixCase_01";
     const path = `/devices/${f.id}/screen/${sessionId}`;
 
@@ -272,7 +269,7 @@ describe("Phase 4 screen binary WebSocket relay and @brokeboiflex/simp/screen", 
   });
 
   test("rejects consumer sending 0x01, unknown tags, empty payloads, and text frames with 1008", async () => {
-    const f = setupBunGateway();
+    const f = await setupBunGateway();
     await f.gateway.control.grant(f.id, ["screen"]);
 
     // 1. Consumer sending 0x01 video tag is rejected with 1008 and tears down device peer.
@@ -322,7 +319,7 @@ describe("Phase 4 screen binary WebSocket relay and @brokeboiflex/simp/screen", 
 
   test("permits 2 MiB frames on /screen/ while keeping 256 KiB limit on /socket across Bun and Node hosts", async () => {
     // Bun host
-    const bunEnv = setupBunGateway();
+    const bunEnv = await setupBunGateway();
     await bunEnv.gateway.control.grant(bunEnv.id, ["screen"]);
     const sBun = "sess_2mib_bun_01";
     const bunDev = openRawSocket(`${bunEnv.base}/devices/${bunEnv.id}/screen/${sBun}`, {
@@ -383,7 +380,7 @@ describe("Phase 4 screen binary WebSocket relay and @brokeboiflex/simp/screen", 
 
   test("enforces 4 MiB backpressure bound, orphan rendezvous timeout, and immediate teardown on disconnect, disable, scope revocation, or screen.session end", async () => {
     // 1. Orphan rendezvous timeout closes lone peer and frees slot.
-    const f = setupBunGateway({
+    const f = await setupBunGateway({
       screenRendezvousTimeoutMs: 75,
       maxScreenSessionsPerDevice: 1,
     });
@@ -491,7 +488,7 @@ describe("Phase 4 screen binary WebSocket relay and @brokeboiflex/simp/screen", 
   });
 
   test("end-to-end real captured scrcpy-server-v3.3.3 stream + bidirectional 0x02 touch/key/text/clipboard control over gateway into @brokeboiflex/simp/screen", async () => {
-    const f = setupBunGateway();
+    const f = await setupBunGateway();
     await f.gateway.control.grant(f.id, ["screen"]);
     const sessionId = "sess_real_scrcpy_e2e";
 
@@ -718,7 +715,7 @@ describe("Phase 4 screen binary WebSocket relay and @brokeboiflex/simp/screen", 
   });
 
   test("enforces control: false defense-in-depth on gateway (via screen.start and screen.session) and distinguishes ended vs failed close reasons", async () => {
-    const f = setupBunGateway();
+    const f = await setupBunGateway();
     await f.gateway.control.grant(f.id, ["screen"]);
 
     // 1. screen.start with control: false submitted before WebSockets connect rejects consumer 0x02 with 1008.
@@ -1023,10 +1020,10 @@ describe("Phase 4 screen binary WebSocket relay and @brokeboiflex/simp/screen", 
     const clientClipErr = await pendingClientClip;
     expect(clientClipErr).toBeInstanceOf(Error);
     expect((clientClipErr as Error).message).toContain("Screen transport closed");
-    expect(await directSerializerOutcome).toEqual({
-      rejected: true,
-      reason: undefined,
-    });
+    const directOutcome = await directSerializerOutcome;
+    expect(directOutcome.rejected).toBe(true);
+    expect(directOutcome.reason).toBeInstanceOf(Error);
+    expect((directOutcome.reason as Error).message).toContain("Screen transport closed");
 
     // 4. Calling setClipboard after transport close rejects cleanly and leaves no dangling waiter.
     await expect(
@@ -1035,7 +1032,7 @@ describe("Phase 4 screen binary WebSocket relay and @brokeboiflex/simp/screen", 
   });
 
   test("PoC 1 regression: control: false policy persists after kicking pre-queuing Consumer A or early peer detach until terminal session end", async () => {
-    const f = setupBunGateway();
+    const f = await setupBunGateway();
     await f.gateway.control.grant(f.id, ["screen"]);
     const sessionId = "sess_poc1_persist";
 
@@ -1131,7 +1128,7 @@ describe("Phase 4 screen binary WebSocket relay and @brokeboiflex/simp/screen", 
   });
 
   test("PoC 2 regression: per-device policy isolation survives >1,100 noisy Device 2 events, phone control:true upgrade attempts, and failed/completed idempotent replays", async () => {
-    const f = setupBunGateway();
+    const f = await setupBunGateway();
     await f.gateway.control.grant(f.id, ["screen"]);
 
     // Register a second independent device (Device 2) with screen grant.
@@ -1388,7 +1385,7 @@ describe("Phase 4 screen binary WebSocket relay and @brokeboiflex/simp/screen", 
   });
 
   test("case-insensitive /devices/{id}/SCREEN/MixCaseSession preserves sessionId case (including uppercase UUIDs) and gateway isolates throwing SocketPeer.send()", async () => {
-    const f = setupBunGateway({ maxScreenSessionsPerDevice: 4 });
+    const f = await setupBunGateway({ maxScreenSessionsPerDevice: 4 });
     await f.gateway.control.grant(f.id, ["screen"]);
 
     // 1. `/devices/{id}/SCREEN/MixCaseSession` pairs with `/devices/{id}/screen/MixCaseSession` (NOT `mixcasesession`).
@@ -1499,5 +1496,229 @@ describe("Phase 4 screen binary WebSocket relay and @brokeboiflex/simp/screen", 
     await new Promise((r) => setTimeout(r, 20));
     expect(devLiveClosed).toBe(true);
     expect(conLiveClosed).toBe(true);
+  });
+
+  test("ScreenClient hardening: slab-decoupled slice, bounded unread video queue, >300B UTF-8 injectText chunking, abnormal close & mid-packet truncation errors, [0,dim-1] touch clamping, <=512KiB decoder cap, and Blob error forwarding", async () => {
+    // 1. frame.slice(1) decouples from shared Buffer slab, and unread video packets stay bounded by maxUnreadVideoBytes!
+    let onMsg1!: (frame: Uint8Array) => void;
+    let onClose1!: (info?: { code?: number; reason?: string }) => void;
+    const sent1: Uint8Array[] = [];
+    const client1 = createScreenClient(
+      {
+        send(f) {
+          sent1.push(f);
+        },
+        close() {},
+        onMessage(cb) {
+          onMsg1 = cb;
+        },
+        onClose(cb) {
+          onClose1 = cb;
+        },
+      },
+      { maxUnreadVideoBytes: 32 * 1024 },
+    );
+    cleanup.push(() => client1.close());
+
+    // Mutating caller's slab buffer immediately after onMessage MUST NOT corrupt metadata/video bytes!
+    const sharedSlab = new Uint8Array(65536);
+    sharedSlab[0] = SCREEN_FRAME_TAG_VIDEO;
+    sharedSlab.set(SAMPLE_SCRCPY_STREAM.subarray(0, 76), 1);
+    onMsg1(sharedSlab.subarray(0, 77));
+    sharedSlab.fill(0xff);
+
+    const v1 = await client1.video;
+    expect(v1.deviceName).toBe("23129RN51X");
+    expect(v1.width).toBe(312);
+    expect(v1.height).toBe(720);
+
+    // Control-only caller: never reads v1.packets while 40 valid IDR/P-frame packets (> 500 KiB >> 32 KiB cap) arrive!
+    const packetsOnly = SAMPLE_SCRCPY_STREAM.subarray(76);
+    for (let i = 0; i < 40; i++) {
+      onMsg1(encodeScreenVideoFrame(packetsOnly));
+    }
+    await new Promise((r) => setTimeout(r, 25));
+
+    // Touch coordinates clamp to [0, width - 1] and [0, height - 1] (311 and 719, NOT 312 and 720)!
+    await client1.tap(312, 720, 312, 720);
+    await client1.tap(-50, -20, 312, 720);
+    // ScrcpyInjectTouch wire layout after 0x02 SIMP tag + 1B type + 1B action + 8B pointerId:
+    // bytes [11..15) = pointerX (int32 BE), bytes [15..19) = pointerY (int32 BE)
+    const downMax = sent1[0]!;
+    const dvMax = new DataView(downMax.buffer, downMax.byteOffset, downMax.byteLength);
+    expect(dvMax.getInt32(11, false)).toBe(311);
+    expect(dvMax.getInt32(15, false)).toBe(719);
+
+    const downMin = sent1[2]!;
+    const dvMin = new DataView(downMin.buffer, downMin.byteOffset, downMin.byteLength);
+    expect(dvMin.getInt32(11, false)).toBe(0);
+    expect(dvMin.getInt32(15, false)).toBe(0);
+
+    // 2. injectText rejects non-string, NUL, and lone surrogates, and chunks >300 UTF-8 bytes on code-point boundaries!
+    expect(() => client1.injectText(123 as any)).toThrow(TypeError);
+    expect(() => client1.injectText("bad\0text")).toThrow("NUL");
+    expect(() => client1.injectText("bad\uD800text")).toThrow("surrogates");
+
+    sent1.length = 0;
+    // 299 ASCII bytes + 4-byte emoji "📱" (forces split at 299 before emoji!) + 120 3-byte CJK chars ("漢" = 360 bytes -> splits again!)
+    const longUnicode = "a".repeat(299) + "📱" + "漢".repeat(120);
+    client1.injectText(longUnicode);
+    expect(sent1.length).toBe(3);
+    const decodedChunks: string[] = [];
+    for (const pkt of sent1) {
+      expect(pkt[0]).toBe(SCREEN_FRAME_TAG_CONTROL);
+      expect(pkt[1]).toBe(1); // TYPE_INJECT_TEXT
+      const textByteLen = new DataView(pkt.buffer, pkt.byteOffset, pkt.byteLength).getUint32(2, false);
+      expect(textByteLen).toBeGreaterThan(0);
+      expect(textByteLen).toBeLessThanOrEqual(300);
+      expect(pkt.byteLength).toBe(6 + textByteLen);
+      decodedChunks.push(new TextDecoder("utf-8", { fatal: true }).decode(pkt.subarray(6)));
+    }
+    expect(decodedChunks[0]).toBe("a".repeat(299));
+    expect(decodedChunks.join("")).toBe(longUnicode);
+
+    onClose1({ code: 1000 });
+
+    // 3. Abnormal WS close (code !== 1000) and "Screen session failed" propagate to video.packets!
+    for (const badClose of [
+      { code: 1006, reason: "Abnormal closure" },
+      { code: 1000, reason: "Screen session failed" },
+    ]) {
+      let msgCb!: (frame: Uint8Array) => void;
+      let closeCb!: (info?: { code?: number; reason?: string }) => void;
+      const c = createScreenClient({
+        send() {},
+        close() {},
+        onMessage(cb) {
+          msgCb = cb;
+        },
+        onClose(cb) {
+          closeCb = cb;
+        },
+      });
+      msgCb(encodeScreenVideoFrame(SAMPLE_SCRCPY_STREAM.subarray(0, 120))); // 76B header + 44B config packet
+      const vid = await c.video;
+      const rdr = vid.packets.getReader();
+      const first = await rdr.read();
+      expect(first.done).toBe(false);
+      closeCb(badClose);
+      await expect(rdr.read()).rejects.toThrow();
+    }
+
+    // 4. Mid-packet truncation even on code === 1000 errors video.packets instead of returning clean { done: true }!
+    {
+      let msgCb!: (frame: Uint8Array) => void;
+      let closeCb!: (info?: { code?: number; reason?: string }) => void;
+      const c = createScreenClient({
+        send() {},
+        close() {},
+        onMessage(cb) {
+          msgCb = cb;
+        },
+        onClose(cb) {
+          closeCb = cb;
+        },
+      });
+      // Send 76B metadata + 44B config + truncated 500 bytes of the 11835B IDR packet, then close 1000!
+      msgCb(encodeScreenVideoFrame(SAMPLE_SCRCPY_STREAM.subarray(0, 76 + 44 + 500)));
+      const vid = await c.video;
+      const rdr = vid.packets.getReader();
+      const cfgPkt = await rdr.read();
+      expect(cfgPkt.value?.type).toBe("configuration");
+      closeCb({ code: 1000 });
+      await expect(rdr.read()).rejects.toThrow();
+    }
+
+    // 5. DeviceMessageDecoder pre-parse buffer stays <= 512 KiB even when a 650 KiB coalesced chunk follows a 3-byte split header!
+    {
+      let msgCb!: (frame: Uint8Array) => void;
+      const decodedMsgs: ScreenDeviceMessage[] = [];
+      const decErrs: unknown[] = [];
+      const c = createScreenClient(
+        {
+          send() {},
+          close() {},
+          onMessage(cb) {
+            msgCb = cb;
+          },
+        },
+        {
+          onParsedDeviceMessage: (m) => decodedMsgs.push(m),
+          onError: (e) => decErrs.push(e),
+        },
+      );
+      cleanup.push(() => c.close());
+      const encodeClip = (s: string) => {
+        const b = new TextEncoder().encode(s);
+        const out = new Uint8Array(5 + b.byteLength);
+        out[0] = 0;
+        new DataView(out.buffer).setUint32(1, b.byteLength, false);
+        out.set(b, 5);
+        return out;
+      };
+      const m1 = encodeClip("X".repeat(220_000));
+      const m2 = encodeClip("Y".repeat(220_000));
+      const m3 = encodeClip("Z".repeat(220_000));
+      const all = new Uint8Array(m1.byteLength + m2.byteLength + m3.byteLength);
+      all.set(m1, 0);
+      all.set(m2, m1.byteLength);
+      all.set(m3, m1.byteLength + m2.byteLength);
+      // Send 3 bytes first so decoder has residual buffered > 0, then send remaining 660 KiB + 2 trailing partial bytes!
+      const withTail = new Uint8Array(all.byteLength + 2);
+      withTail.set(all, 0);
+      withTail[all.byteLength] = 1; // start of 9-byte TYPE_ACK_CLIPBOARD
+      withTail[all.byteLength + 1] = 0;
+      msgCb(encodeScreenControlFrame(withTail.subarray(0, 3)));
+      msgCb(encodeScreenControlFrame(withTail.subarray(3)));
+      expect(decErrs).toEqual([]);
+      expect(decodedMsgs).toHaveLength(3);
+      // Complete the trailing 9-byte ACK_CLIPBOARD (7 remaining bytes).
+      msgCb(encodeScreenControlFrame(new Uint8Array(7)));
+      expect(decodedMsgs).toHaveLength(4);
+    }
+
+    // 6. Browser EventTarget WebSocket Blob transport forwards Blob read errors to onError and resets blobChain for subsequent sync frames!
+    {
+      const listeners = new Map<string, Set<(ev: any) => void>>();
+      const fakeDomWs = {
+        send() {},
+        close() {},
+        addEventListener(type: string, fn: (ev: any) => void) {
+          const set = listeners.get(type) ?? new Set();
+          set.add(fn);
+          listeners.set(type, set);
+        },
+        removeEventListener(type: string, fn: (ev: any) => void) {
+          listeners.get(type)?.delete(fn);
+        },
+      };
+      const seenRaw: Uint8Array[] = [];
+      const seenErrs: unknown[] = [];
+      const c = createScreenClient(fakeDomWs, {
+        onDeviceMessage: (p) => seenRaw.push(p),
+        onError: (e) => seenErrs.push(e),
+      });
+      cleanup.push(() => c.close());
+
+      const badBlob = new Blob([new Uint8Array([0x02, 0x11])]);
+      Object.defineProperty(badBlob, "arrayBuffer", {
+        value: () => Promise.reject(new Error("Blob read failed")),
+      });
+      const goodBlob = new Blob([new Uint8Array([0x02, 0x01, 0, 0, 0, 0, 0, 0, 0, 1])]);
+      for (const fn of listeners.get("message") ?? []) {
+        fn({ data: badBlob });
+        fn({ data: goodBlob });
+      }
+      await new Promise((r) => setTimeout(r, 30));
+      expect(seenErrs).toHaveLength(1);
+      expect((seenErrs[0] as Error).message).toBe("Blob read failed");
+      expect(seenRaw).toHaveLength(1);
+
+      // Subsequent ArrayBuffer frame runs synchronously because blobChain reset to undefined!
+      for (const fn of listeners.get("message") ?? []) {
+        fn({ data: new Uint8Array([0x02, 0x01, 0, 0, 0, 0, 0, 0, 0, 2]).buffer });
+      }
+      expect(seenRaw).toHaveLength(2);
+    }
   });
 });

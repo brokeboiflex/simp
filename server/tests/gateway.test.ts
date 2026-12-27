@@ -4,18 +4,18 @@ import { PGlite } from "@electric-sql/pglite";
 import { pgcrypto } from "@electric-sql/pglite/contrib/pgcrypto";
 import { drizzle } from "drizzle-orm/pglite";
 import { createStores, createStateStore } from "@brokeboiflex/simp/adapters/drizzle";
-import { createGateway } from "../src/gateway";
+import { createGateway, serveBun } from "../src/gateway";
 import { devicesFixture, memoryState } from "../../sdk/js/tests/fixtures";
 import type { DeviceEvent, GatewayConfig, Stores, WebhookStore } from "@brokeboiflex/simp";
 
-const cleanup: Array<() => void> = [];
-afterEach(() => { cleanup.splice(0).forEach(fn => fn()); });
-function setup(extra: Partial<Pick<GatewayConfig, "onDeviceEvent">> = {}) {
+const cleanup: Array<() => Promise<void> | void> = [];
+afterEach(async () => { for (const fn of cleanup.splice(0)) await fn(); });
+async function setup(extra: Partial<Pick<GatewayConfig, "onDeviceEvent" | "audioRendezvousTimeoutMs">> = {}) {
   const f = devicesFixture();
   const gateway = createGateway({ stores: { devices: f.devices } as Stores, state: memoryState(), serverSecret: "test-admin-secret",
     fcm: { projectId: "test", clientEmail: "test", privateKey: "test" }, ...extra });
-  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: gateway.fetch, websocket: gateway.websocket });
-  cleanup.push(() => { gateway.stop(); void server.stop(true); });
+  const server = await serveBun(gateway, { port: 0, hostname: "127.0.0.1" });
+  cleanup.push(async () => { gateway.stop(); await server.stop(true); });
   const request = (path: string, method = "GET", body?: unknown, headers: Record<string, string> = { "x-server-secret": "test-admin-secret" }) => fetch(new URL(path, server.url), { method, headers: { ...headers, "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
   return { ...f, gateway, server, request };
 }
@@ -28,7 +28,7 @@ async function socket(url: URL, headers: Record<string, string>) {
   return { ws, next: () => messages.length ? Promise.resolve(messages.shift()) : new Promise<any>(resolve => waiters.push(resolve)) };
 }
 test("registration requires enrollment; response never exposes signing hash", async () => {
-  const f = setup();
+  const f = await setup();
   expect((await f.request("/devices", "POST", { fcmToken: "fake" }, {})).status).toBe(401);
   const enrollment: any = await (await f.request("/enrollments", "POST", { scopes: ["sms", "voice"] })).json();
   const registered = await f.request("/api/v1/sender/devices", "POST", { fcmToken: "fake", apiKeyHash: "injected" }, { "x-enrollment-token": enrollment.data.token });
@@ -38,7 +38,7 @@ test("registration requires enrollment; response never exposes signing hash", as
   const listed: any = await (await f.request("/devices")).json(); expect(listed.data.every((d: any) => d.apiKeyHash === undefined)).toBe(true);
 });
 test("an admin disable revokes the device key; a phone pausing itself keeps it", async () => {
-  const f = setup(); const own = { "x-api-key": f.key };
+  const f = await setup(); const own = { "x-api-key": f.key };
   const status = { smsId: crypto.randomUUID(), status: "DELIVERED" };
   expect((await f.request(`/devices/${f.id}`, "PATCH", { enabled: false }, own)).status).toBe(200);
   expect((await f.request(`/devices/${f.id}`, "PATCH", { enabled: true }, own)).status).toBe(200);
@@ -52,13 +52,13 @@ test("an admin disable revokes the device key; a phone pausing itself keeps it",
   expect(f.rows.get(f.id).enabled).toBe(false);
 });
 test("device key cannot issue voice commands or impersonate another device", async () => {
-  const f = setup(); await f.gateway.control.grant(f.id, ["voice"]);
+  const f = await setup(); await f.gateway.control.grant(f.id, ["voice"]);
   const input = { type: "voice.preflight", params: {}, idempotencyKey: "only-admin" };
   expect((await f.request(`/devices/${f.id}/commands`, "POST", input, { "x-api-key": f.key })).status).toBe(401);
   expect((await f.request(`/devices/${crypto.randomUUID()}/commands`, "GET", undefined, { "x-api-key": f.key })).status).toBe(403);
 });
 test("WebSocket reconnect replays commands until durable result acknowledgement", async () => {
-  const f = setup(); await f.gateway.control.grant(f.id, ["voice"]);
+  const f = await setup(); await f.gateway.control.grant(f.id, ["voice"]);
   const c = await f.gateway.control.submit(f.id, { type: "voice.preflight", params: {}, idempotencyKey: "socket" });
   const peer = await socket(new URL(`/devices/${f.id}/socket`, f.server.url), { "x-api-key": f.key });
   peer.ws.send(JSON.stringify({ kind: "hello", capabilities: ["voice"], health: {} }));
@@ -68,7 +68,7 @@ test("WebSocket reconnect replays commands until durable result acknowledgement"
   expect(await f.gateway.control.pending(f.id)).toHaveLength(0);
 });
 test("raw audio requires active matching call and forwards only 320-byte frames", async () => {
-  const f = setup(); await f.gateway.control.grant(f.id, ["voice"]);
+  const f = await setup(); await f.gateway.control.grant(f.id, ["voice"]);
   const callId = crypto.randomUUID(); const path = `/devices/${f.id}/audio/${callId}`;
   expect((await f.request(path)).status).toBe(400);
   const control = await socket(new URL(`/devices/${f.id}/socket`, f.server.url), { "x-api-key": f.key });
@@ -85,7 +85,7 @@ test("raw audio requires active matching call and forwards only 320-byte frames"
   phone.ws.send(new Uint8Array(319)); expect(await closed).toBe(1008);
 });
 test("revoking a scope clears live phone authority before closing the socket", async () => {
-  const f = setup(); await f.gateway.control.grant(f.id, ["voice"]);
+  const f = await setup(); await f.gateway.control.grant(f.id, ["voice"]);
   const control = await socket(new URL(`/devices/${f.id}/socket`, f.server.url), { "x-api-key": f.key });
   control.ws.send(JSON.stringify({ kind: "hello", capabilities: ["voice"], health: {} }));
   await control.next();
@@ -95,7 +95,7 @@ test("revoking a scope clears live phone authority before closing the socket", a
 });
 
 test("partial scope updates send remaining grants before closing; disabling device sends empty grants", async () => {
-  const f = setup();
+  const f = await setup();
   await f.gateway.control.grant(f.id, ["sms", "voice", "notifications"]);
   const control1 = await socket(new URL(`/devices/${f.id}/socket`, f.server.url), { "x-api-key": f.key });
   control1.ws.send(JSON.stringify({ kind: "hello", capabilities: ["sms", "voice", "notifications"], health: {} }));
@@ -122,7 +122,7 @@ test("partial scope updates send remaining grants before closing; disabling devi
 });
 
 test("programmatic updateDevice and revokeDevice with uppercase UUIDs close live sockets and audio sessions", async () => {
-  const f = setup();
+  const f = await setup();
   await f.gateway.control.grant(f.id, ["sms", "voice"]);
   const upper = f.id.toUpperCase();
 
@@ -161,7 +161,7 @@ test("programmatic updateDevice and revokeDevice with uppercase UUIDs close live
 });
 
 test("POST /devices/{id}/events enforces device-key-only auth and rejects disabled devices", async () => {
-  const f = setup();
+  const f = await setup();
   await f.gateway.control.grant(f.id, ["notifications", "signals"]);
   const notifEvent = {
     id: crypto.randomUUID(),
@@ -194,7 +194,7 @@ test("POST /devices/{id}/events enforces device-key-only auth and rejects disabl
 
 test("events deduplicate case-insensitively across WS and HTTP, fire onDeviceEvent once, and filter by exact type", async () => {
   const observed: Array<[string, DeviceEvent]> = [];
-  const f = setup({ onDeviceEvent: (deviceId, event) => { observed.push([deviceId, event]); } });
+  const f = await setup({ onDeviceEvent: (deviceId, event) => { observed.push([deviceId, event]); } });
   await f.gateway.control.grant(f.id, ["voice", "notifications", "signals"]);
 
   const control = await socket(new URL(`/devices/${f.id}/socket`, f.server.url), { "x-api-key": f.key });
@@ -263,7 +263,7 @@ test("events deduplicate case-insensitively across WS and HTTP, fire onDeviceEve
 test("onDeviceEvent sync throws and async rejections are isolated across WebSocket and HTTP", async () => {
   let mode: "sync" | "async" = "sync";
   let calls = 0;
-  const f = setup({
+  const f = await setup({
     onDeviceEvent: () => {
       calls++;
       if (mode === "sync") throw new Error("sync failure");
@@ -321,7 +321,7 @@ test("onDeviceEvent sync throws and async rejections are isolated across WebSock
 });
 
 test("notifications and signals commands enforce exact 131072 / 131073 byte result limits over Bun WebSocket and HTTP", async () => {
-  const f = setup();
+  const f = await setup();
   const enr: any = await (await f.request("/enrollments", "POST", { scopes: ["notifications", "signals"] })).json();
   const reg: any = await (await f.request("/devices", "POST", { fcmToken: "tok" }, { "x-enrollment-token": enr.data.token })).json();
   const devId = reg.data.id;
@@ -392,7 +392,7 @@ test("device events fan out to real signed webhooks once across WS and HTTP with
       return new Response("ok", { status: 200 });
     },
   });
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: gateway.fetch, websocket: gateway.websocket });
+  const server = await serveBun(gateway, { hostname: "127.0.0.1", port: 0 });
   const stopWebhooks = gateway.sender.startWebhookDelivery(50);
   const req = (path: string, method = "GET", body?: unknown, headers: Record<string, string> = { "x-server-secret": "test-admin-secret" }) =>
     fetch(new URL(path, server.url), {
@@ -536,7 +536,7 @@ test("device events fan out to real signed webhooks once across WS and HTTP with
     stopWebhooks();
     gateway.stop();
     void receiver.stop(true);
-    void server.stop(true);
+    await server.stop(true);
     await pg.close();
   }
 }, 20_000);
@@ -570,8 +570,8 @@ test("failing webhook store never rolls back events, closes WebSockets, or block
       if (observerThrows) throw new Error("observer boom");
     },
   });
-  const server = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: gateway.fetch, websocket: gateway.websocket });
-  cleanup.push(() => { gateway.stop(); void server.stop(true); });
+  const server = await serveBun(gateway, { port: 0, hostname: "127.0.0.1" });
+  cleanup.push(async () => { gateway.stop(); await server.stop(true); });
   const req = (path: string, method = "GET", body?: unknown, headers: Record<string, string> = { "x-server-secret": "test-admin-secret" }) =>
     fetch(new URL(path, server.url), {
       method,

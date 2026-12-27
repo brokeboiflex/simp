@@ -12,6 +12,7 @@ import com.anytech.simp.helpers.SharedPreferenceHelper;
 import com.anytech.simp.workers.SMSReceivedWorker;
 
 import java.util.Objects;
+import java.util.UUID;
 
 
 public class SMSBroadcastReceiver extends BroadcastReceiver {
@@ -50,6 +51,7 @@ public class SMSBroadcastReceiver extends BroadcastReceiver {
 //        }
 
         SMSDTO receivedSMSDTO = new SMSDTO();
+        receivedSMSDTO.setSmsId(UUID.randomUUID().toString());
 
         for (SmsMessage message : messages) {
             receivedSMSDTO.setMessage(receivedSMSDTO.getMessage() + message.getMessageBody());
@@ -60,7 +62,11 @@ public class SMSBroadcastReceiver extends BroadcastReceiver {
 //        receivedSMSDTO.setMessage(receivedSMS.getMessage());
 //        receivedSMSDTO.setReceivedAt(receivedSMS.getReceivedAt());
 
-        SMSReceivedWorker.enqueueWork(context, deviceId, apiKey, receivedSMSDTO);
+        try {
+            SMSReceivedWorker.enqueueWork(context, deviceId, receivedSMSDTO);
+        } catch (RuntimeException e) {
+            Log.e(TAG, "Failed to enqueue received SMS worker", e);
+        }
     }
 
 //    private void updateLocalReceivedSMS(SMS localReceivedSMS, Context context) {

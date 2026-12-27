@@ -28,6 +28,7 @@ class NotificationsEngine internal constructor(
     private val requestRebind: () -> Unit = {},
     private val listenerWaitTimeoutMs: Long = DEFAULT_LISTENER_WAIT_TIMEOUT_MS,
     private val nanoClock: () -> Long = { System.nanoTime() },
+    private val onEnteringListenerWait: (() -> Unit)? = null,
 ) {
     companion object {
         private const val PREFS_NAME = "simp_notifications"
@@ -401,11 +402,16 @@ class NotificationsEngine internal constructor(
         val bridge = if (waitMs > 0L && !isMainThread()) {
             val deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(waitMs)
             synchronized(lock) {
+                var notifiedEnteringWait = false
                 while (granted && enabled() && (!listenerConnected || listenerRef == null)) {
                     val remainingNs = deadline - System.nanoTime()
                     if (remainingNs <= 0L) break
                     val sleepMs = remainingNs / 1_000_000L
                     val sleepNs = (remainingNs % 1_000_000L).toInt()
+                    if (!notifiedEnteringWait) {
+                        notifiedEnteringWait = true
+                        onEnteringListenerWait?.invoke()
+                    }
                     try {
                         waitLock(sleepMs, sleepNs)
                     } catch (_: InterruptedException) {

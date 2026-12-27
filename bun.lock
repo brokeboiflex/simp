@@ -7,7 +7,7 @@
     },
     "cli": {
       "name": "@anytech/simp-cli",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "bin": {
         "simp": "./bin/simp.ts",
       },
@@ -28,7 +28,7 @@
     },
     "sdk/js": {
       "name": "@brokeboiflex/simp",
-      "version": "0.3.0",
+      "version": "0.4.0",
       "dependencies": {
         "google-auth-library": "^10.9.0",
       },
@@ -71,7 +71,7 @@
     },
     "simp-mcp": {
       "name": "@anytech/simp-mcp",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "bin": {
         "simp-mcp": "./bin/simp-mcp.ts",
       },
@@ -89,6 +89,9 @@
         "typescript": "^5.6.3",
       },
     },
+  },
+  "patchedDependencies": {
+    "postgres@3.4.9": "patches/postgres@3.4.9.patch",
   },
   "packages": {
     "@anytech/simp-cli": ["@anytech/simp-cli@workspace:cli"],

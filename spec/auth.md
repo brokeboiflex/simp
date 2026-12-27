@@ -9,7 +9,8 @@ The two existing credentials remain valid for SMS.
 
 A single shared string set on the server (e.g. `SERVER_SECRET` env var)
 and distributed to every backend that needs cross-device access. The
-same value MAY be sent in `Authorization: Bearer <secret>` instead.
+same value MAY be sent in `Authorization: Bearer <secret>` instead (with
+the `Bearer` scheme matched case-insensitively per RFC 9110 §11.1).
 
 Grants: full read/write on every device, every batch, every webhook
 subscription, and `GET /stats`. This is the admin credential.

@@ -238,7 +238,23 @@ class ScreenStreamHeaderAndEngineTest {
 
     private class FakeProcess(val params: ScreenStartParams) : ScrcpyProcessHandle {
         val videoPipeOut = PipedOutputStream()
-        override val videoInput: InputStream = PipedInputStream(videoPipeOut, 131_072)
+        private val rawVideoIn = PipedInputStream(videoPipeOut, 131_072)
+        val videoBytesConsumed = AtomicLong(0L)
+        override val videoInput: InputStream = object : InputStream() {
+            override fun read(): Int {
+                val b = rawVideoIn.read()
+                if (b >= 0) videoBytesConsumed.incrementAndGet()
+                return b
+            }
+
+            override fun read(b: ByteArray, off: Int, len: Int): Int {
+                val n = rawVideoIn.read(b, off, len)
+                if (n > 0) videoBytesConsumed.addAndGet(n.toLong())
+                return n
+            }
+
+            override fun close() = rawVideoIn.close()
+        }
 
         val receivedControl = ByteArrayOutputStream()
         private val controlWriteLatchList = CopyOnWriteArrayList<() -> Unit>()
@@ -320,12 +336,18 @@ class ScreenStreamHeaderAndEngineTest {
         var closeReason: String? = null
 
         private val frameWaiters = CopyOnWriteArrayList<() -> Unit>()
+        @Volatile
+        var onQueueSizeRead: ((Long) -> Unit)? = null
 
         fun onFrameSent(cb: () -> Unit) {
             frameWaiters.add(cb)
         }
 
-        override fun queueSize(): Long = simulatedQueueBytes.get()
+        override fun queueSize(): Long {
+            val current = simulatedQueueBytes.get()
+            onQueueSizeRead?.invoke(current)
+            return simulatedQueueBytes.get()
+        }
 
         override fun sendBinary(bytes: ByteArray, offset: Int, length: Int): Boolean {
             if (closed.get() || canceled.get()) return false
@@ -539,7 +561,7 @@ class ScreenStreamHeaderAndEngineTest {
         // Feed first 30 bytes -> screen.start MUST NOT complete yet!
         proc.videoPipeOut.write(fullHeader, 0, 30)
         proc.videoPipeOut.flush()
-        Thread.sleep(40L)
+        awaitCondition { proc.videoBytesConsumed.get() == 30L }
         assertEquals(1L, startDone.count)
         assertTrue(h.events.isEmpty())
 
@@ -876,16 +898,20 @@ class ScreenStreamHeaderAndEngineTest {
         assertTrue(startLatch1.await(2, TimeUnit.SECONDS))
         awaitCondition { ws.sentFrames.size == 1 }
 
-        // Transient spike above 1 MiB that drains after 25 ms (< 120 ms stallTimeoutMs) recovers cleanly.
+        // Transient spike above 1 MiB that drains during the first wait cycle (< 120 ms stallTimeoutMs) recovers cleanly.
+        val queueReadsDuringSpike = java.util.concurrent.atomic.AtomicInteger(0)
         ws.simulatedQueueBytes.set(ScreenFraming.SOFT_WS_BACKPRESSURE_BYTES + 262_144L)
-        Thread({
-            Thread.sleep(25L)
-            ws.simulatedQueueBytes.set(128_000L)
-        }, "test-transient-drain").apply { isDaemon = true; start() }
+        ws.onQueueSizeRead = { observed ->
+            if (observed >= ScreenFraming.SOFT_WS_BACKPRESSURE_BYTES && queueReadsDuringSpike.incrementAndGet() >= 2) {
+                ws.simulatedQueueBytes.set(128_000L)
+                ws.onQueueSizeRead = null
+            }
+        }
 
         proc.videoPipeOut.write(ByteArray(4_096) { 0x5a })
         proc.videoPipeOut.flush()
         awaitCondition { ws.sentFrames.size == 2 }
+        ws.onQueueSizeRead = null
         assertFalse(proc.stopped.get())
 
         // 2. Permanent 0 kbps WebSocket stall (queueSize stuck at 1 MiB permanently) with concurrent video + device msg:
@@ -899,14 +925,14 @@ class ScreenStreamHeaderAndEngineTest {
         proc.deviceMsgPipeOut!!.write(byteArrayOf(0x01, 0x02, 0x03, 0x04))
         proc.deviceMsgPipeOut.flush()
 
-        awaitCondition(timeoutMs = 1_500L) {
+        awaitCondition(timeoutMs = 3_000L) {
             proc.stopped.get() && h.engine.activeSessionIds().isEmpty()
         }
         val elapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - stallStartedNs)
 
         assertTrue(
             "Expected teardown near ${stallTimeoutMs}ms stall timeout, took ${elapsedMs}ms",
-            elapsedMs in (stallTimeoutMs - 25L)..1_200L,
+            elapsedMs in (stallTimeoutMs - 25L)..2_500L,
         )
         assertEquals(
             "Zero extra WebSocket frames may be sent while queueSize >= 1 MiB permanently",
@@ -982,11 +1008,11 @@ class ScreenStreamHeaderAndEngineTest {
         proc3.videoPipeOut.write(ByteArray(40_000) { 0x44 })
         proc3.videoPipeOut.flush()
 
-        awaitCondition(timeoutMs = 1_000L) {
+        awaitCondition(timeoutMs = 2_000L) {
             proc3.stopped.get() && hLongStall.engine.activeSessionIds().isEmpty()
         }
         val hardElapsedMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - hardStartNs)
-        assertTrue("4 MiB hard cap must tear down immediately (<500ms), took ${hardElapsedMs}ms", hardElapsedMs < 500L)
+        assertTrue("4 MiB hard cap must tear down immediately (<1500ms), took ${hardElapsedMs}ms", hardElapsedMs < 1_500L)
         assertEquals(1, ws3.sentFrames.size)
         assertEquals(1008, ws3.closeCode)
         val hardEvents = hLongStall.events

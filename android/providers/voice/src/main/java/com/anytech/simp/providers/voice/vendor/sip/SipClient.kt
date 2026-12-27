@@ -34,8 +34,9 @@ class SipClient(
     var publicIp: String = localIp,
     /** SIP over TLS instead of UDP.  Signalling only — RTP is unaffected. */
     val useTls: Boolean = false,
-    /** Offer and accept SDES-keyed SRTP.  Only honoured when [useTls] is on. */
-    private val srtpRequested: Boolean = false
+    /** Optional transport override for JVM loopback tests where android.system.Os is stubbed. */
+    private val srtpRequested: Boolean = false,
+    internal val transportFactory: (() -> SipTransport)? = null,
 ) {
     /**
      * Whether this call leg may use SRTP at all.
@@ -73,6 +74,9 @@ class SipClient(
 
     /** Consecutive real (not backed-off) registration failures. */
     @Volatile private var registerFailures = 0
+    @Volatile private var registerAuthAttempted = false
+    @Volatile private var unauthRegisterCseq = -1
+    @Volatile private var authRegisterCseq = -1
 
     private val activeCalls = ConcurrentHashMap<String, SipCall>()
     /** Single-thread executor for all socket sends — avoids NetworkOnMainThreadException */
@@ -176,8 +180,8 @@ class SipClient(
         transport = null
         sendExecutor?.shutdownNow()
         sendExecutor = null
-        val t: SipTransport = if (useTls) {
-            TlsSipTransport(serverDomain, serverPort, SOCKET_TIMEOUT_MS) { uiLog(it) }
+        val t: SipTransport = transportFactory?.invoke() ?: if (useTls) {
+            TlsSipTransport(serverDomain, serverPort, network, SOCKET_TIMEOUT_MS) { uiLog(it) }
         } else {
             UdpSipTransport(localPort, network)
         }
@@ -189,9 +193,7 @@ class SipClient(
             Thread({
                 // Once for the thread, not once per packet: this was building
                 // a ThreadPolicy object on every SIP message sent.
-                android.os.StrictMode.setThreadPolicy(
-                    android.os.StrictMode.ThreadPolicy.Builder().permitAll().build()
-                )
+                allowThreadNetwork()
                 r.run()
             }, "SIP-Send")
         }
@@ -207,14 +209,21 @@ class SipClient(
 
     // ── Send ────────────────────────────────────────────
 
+    private fun allowThreadNetwork() {
+        try {
+            android.os.StrictMode.setThreadPolicy(
+                android.os.StrictMode.ThreadPolicy.Builder().permitAll().build()
+            )
+        } catch (_: Throwable) {
+        }
+    }
+
     fun sendTo(data: String, address: Pair<String, Int>) {
         val executor = sendExecutor
         if (executor == null) {
             uiLog("sendTo: executor is NULL — sending on new thread")
             Thread({
-                android.os.StrictMode.setThreadPolicy(
-                    android.os.StrictMode.ThreadPolicy.Builder().permitAll().build()
-                )
+                allowThreadNetwork()
                 doSend(data, address)
             }, "SIP-FallbackSend").start()
             return
@@ -409,11 +418,15 @@ class SipClient(
                 return false
             }
             uiLog("REGISTER → $serverDomain")
-            registrationLatch = CountDownLatch(1)
-            sendRegister()
+            registered = false
+            registerAuthAttempted = false
+            authRegisterCseq = -1
+            val latch = CountDownLatch(1)
+            registrationLatch = latch
+            unauthRegisterCseq = sendRegister()
             // Wait for receiveLoop → handleRegisterResponse to signal
             try {
-                registrationLatch?.await(REGISTER_TIMEOUT_SEC, TimeUnit.SECONDS)
+                latch.await(REGISTER_TIMEOUT_SEC, TimeUnit.SECONDS)
             } catch (_: InterruptedException) { return false }
             if (registered) {
                 RegisterBackoff.onSuccess()
@@ -430,6 +443,8 @@ class SipClient(
             registering.set(false)
         }
     }
+
+    internal fun registerForTest(): Boolean = register()
 
     /**
      * Register now, ignoring the backoff cooldown.  For an explicit retry from
@@ -448,19 +463,23 @@ class SipClient(
         }, "SIP-ManualRetry").start()
     }
 
-    private fun sendRegister(auth: String? = null) {
+    private fun sendRegister(auth: String? = null): Int {
+        val seq = cseq.getAndIncrement()
         val msg = SipBuilder.register(
             username, serverDomain, serverPort,
             publicIp, advertisedPort,
-            callIdBase, cseq.getAndIncrement(),
+            callIdBase, seq,
             auth
         )
         sendTo(msg, serverAddress)
+        return seq
     }
 
     /** Called by receiveLoop() — no socket reads here. */
     private fun handleRegisterResponse(msg: SipMessage): Boolean {
+        val respCseq = msg.cseq?.trim()?.split(Regex("\\s+"))?.firstOrNull()?.toIntOrNull() ?: -1
         return when (msg.statusCode) {
+            in 100..199 -> false
             200 -> {
                 registered = true
                 lastRegisterTime = System.currentTimeMillis()
@@ -471,19 +490,32 @@ class SipClient(
                 true
             }
             401, 407 -> {
-                uiLog("REGISTER ${msg.statusCode} challenge, sending auth")
-                val authParams = SipAuth.parseChallenge(msg)
-                if (authParams != null) {
-                    val uri = "sip:$serverDomain:$serverPort"
-                    val auth = SipAuth.buildAuthHeader("REGISTER", uri, username, password, authParams)
-                    sendRegister(auth)
+                if (!registerAuthAttempted) {
+                    val authParams = SipAuth.parseChallenge(msg)
+                    if (authParams != null) {
+                        uiLog("REGISTER ${msg.statusCode} challenge, sending auth")
+                        registerAuthAttempted = true
+                        val uri = "sip:$serverDomain:$serverPort"
+                        val auth = SipAuth.buildAuthHeader("REGISTER", uri, username, password, authParams)
+                        authRegisterCseq = sendRegister(auth)
+                    } else {
+                        registered = false
+                        uiLog("Failed to parse auth challenge")
+                        registrationLatch?.countDown()
+                    }
+                } else if (respCseq != -1 && respCseq == unauthRegisterCseq && respCseq != authRegisterCseq) {
+                    // Duplicate UDP retransmission of the initial unauthenticated challenge while
+                    // the authenticated REGISTER is still in flight — keep waiting for auth reply.
+                    Log.d(TAG, "Ignoring retransmitted ${msg.statusCode} for unauthenticated CSeq $respCseq")
                 } else {
-                    uiLog("Failed to parse auth challenge")
+                    registered = false
+                    uiLog("REGISTER ${msg.statusCode} rejected credentials")
                     registrationLatch?.countDown()
                 }
                 false
             }
             else -> {
+                registered = false
                 uiLog("REGISTER unexpected response: ${msg.statusCode}")
                 registrationLatch?.countDown()
                 false

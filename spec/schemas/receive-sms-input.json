@@ -6,6 +6,11 @@
   "type": "object",
   "required": ["sender"],
   "properties": {
+    "smsId": {
+      "type": "string",
+      "format": "uuid",
+      "description": "Optional client-assigned message UUID for idempotent delivery retries."
+    },
     "sender": { "type": "string" },
     "message": { "type": "string", "description": "Text. For an MMS, its text parts joined with newlines; may be empty." },
     "subject": { "type": ["string", "null"], "maxLength": 256, "description": "MMS subject." },

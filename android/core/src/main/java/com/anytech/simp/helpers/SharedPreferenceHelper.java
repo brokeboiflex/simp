@@ -51,4 +51,22 @@ public class SharedPreferenceHelper {
         editor.remove(key);
         editor.apply();
     }
+
+    /**
+     * Persists one-time registration credentials synchronously via {@code commit()} so an unexpected
+     * process death right after enrollment cannot lose the single-delivery device API key.
+     */
+    public static boolean saveRegistrationCredentialsSync(
+            Context context,
+            String deviceId,
+            String apiKey,
+            boolean gatewayEnabled
+    ) {
+        SharedPreferences settings = context.getSharedPreferences(PREF_FILE, 0);
+        return settings.edit()
+                .putString(com.anytech.simp.AppConstants.SHARED_PREFS_DEVICE_ID_KEY, deviceId)
+                .putString(com.anytech.simp.AppConstants.SHARED_PREFS_API_KEY_KEY, apiKey)
+                .putBoolean(com.anytech.simp.AppConstants.SHARED_PREFS_GATEWAY_ENABLED_KEY, gatewayEnabled)
+                .commit();
+    }
 }

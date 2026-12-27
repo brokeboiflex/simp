@@ -194,4 +194,88 @@ public class JournalRecordsTest {
             bg.shutdownNow();
         }
     }
+
+    @Test public void classifiesPermanentHttpResultRejectionsAndPrunesStaleCommandAndLegacyEntries() {
+        assertEquals(JournalRecords.ResultSendOutcome.DELIVERED, JournalRecords.classifyHttpResultStatus(200));
+        assertEquals(JournalRecords.ResultSendOutcome.REJECTED_PERMANENT, JournalRecords.classifyHttpResultStatus(400));
+        assertEquals(JournalRecords.ResultSendOutcome.REJECTED_PERMANENT, JournalRecords.classifyHttpResultStatus(404));
+        assertEquals(JournalRecords.ResultSendOutcome.REJECTED_PERMANENT, JournalRecords.classifyHttpResultStatus(409));
+        assertEquals(JournalRecords.ResultSendOutcome.FAILED_TRANSIENT, JournalRecords.classifyHttpResultStatus(401));
+        assertEquals(JournalRecords.ResultSendOutcome.FAILED_TRANSIENT, JournalRecords.classifyHttpResultStatus(403));
+        assertEquals(JournalRecords.ResultSendOutcome.FAILED_TRANSIENT, JournalRecords.classifyHttpResultStatus(429));
+        assertEquals(JournalRecords.ResultSendOutcome.FAILED_TRANSIENT, JournalRecords.classifyHttpResultStatus(503));
+
+        JsonObject unacked = new JsonObject();
+        unacked.addProperty("id", "cmd-orphan");
+        unacked.addProperty("expiresAt", 1_000L);
+        long stillRecent = 1_000L + JournalRecords.MAX_UNACKED_RETENTION_PAST_EXPIRY_MS;
+        long staleNow = stillRecent + 1L;
+        assertFalse(JournalRecords.isStaleUnackedCommand("cmd-orphan", unacked, stillRecent, Collections.emptySet()));
+        assertFalse(JournalRecords.isStaleUnackedCommand("cmd-orphan", unacked, staleNow, Collections.singleton("cmd-orphan")));
+        assertTrue(JournalRecords.isStaleUnackedCommand("cmd-orphan", unacked, staleNow, Collections.emptySet()));
+
+        long now = 1_800_000_000_000L;
+        Map<String, Object> journalMap = new HashMap<>();
+        journalMap.put("device:d1:legacy:bool-old", Boolean.TRUE);
+        journalMap.put("device:d1:legacy:fresh", now - 5_000L);
+        journalMap.put("device:d1:legacy:expired", now - JournalRecords.LEGACY_RETENTION_MS - 1L);
+        journalMap.put("device:d1:command:c1", "{}");
+
+        JournalRecords.LegacyPrunePlan plan = JournalRecords.planLegacyPrune(journalMap, now);
+        assertEquals(Long.valueOf(now), plan.migratedTimestamps.get("device:d1:legacy:bool-old"));
+        assertEquals(Collections.singletonList("device:d1:legacy:expired"), plan.keysToRemove);
+    }
+
+    @Test public void httpResultBodyPreservesCommandIdStatusResultAndErrorWhileStrippingKind() {
+        assertEquals(0, JournalRecords.httpResultBody(null).size());
+
+        JsonObject nested = new JsonObject();
+        nested.addProperty("count", 2);
+        JsonObject output = new JsonObject();
+        output.addProperty("dispatched", true);
+        output.add("nested", nested);
+
+        JsonObject succeededFrame = JournalRecords.buildResult(
+                "00000000-0000-4000-8000-000000000001", "succeeded", null, output);
+        JsonObject succeededHttp = JournalRecords.httpResultBody(succeededFrame);
+        assertEquals(
+                new HashSet<>(java.util.Arrays.asList("commandId", "status", "result")),
+                succeededHttp.keySet());
+        assertFalse("HTTP result body must never include kind", succeededHttp.has("kind"));
+        assertEquals("00000000-0000-4000-8000-000000000001", succeededHttp.get("commandId").getAsString());
+        assertEquals("succeeded", succeededHttp.get("status").getAsString());
+        assertTrue(succeededHttp.getAsJsonObject("result").get("dispatched").getAsBoolean());
+        assertEquals(2, succeededHttp.getAsJsonObject("result").getAsJsonObject("nested").get("count").getAsInt());
+
+        // Deep copy isolation: mutating returned HTTP body must not mutate the cached WS frame.
+        succeededHttp.getAsJsonObject("result").getAsJsonObject("nested").addProperty("count", 99);
+        assertEquals("result", succeededFrame.get("kind").getAsString());
+        assertEquals(2, succeededFrame.getAsJsonObject("result").getAsJsonObject("nested").get("count").getAsInt());
+
+        JsonObject failedFrame = JournalRecords.buildResult(
+                "00000000-0000-4000-8000-000000000002", "failed", "SIM_NOT_AVAILABLE", null);
+        JsonObject failedHttp = JournalRecords.httpResultBody(failedFrame);
+        assertEquals(
+                new HashSet<>(java.util.Arrays.asList("commandId", "status", "error")),
+                failedHttp.keySet());
+        assertFalse(failedHttp.has("kind"));
+        assertFalse(failedHttp.has("result"));
+        assertEquals("failed", failedHttp.get("status").getAsString());
+        assertEquals("SIM_NOT_AVAILABLE", failedHttp.get("error").getAsString());
+
+        JsonObject withExtra = JournalRecords.buildResult(
+                "00000000-0000-4000-8000-000000000003", "indeterminate", "App restarted", output);
+        withExtra.addProperty("order", 7L);
+        withExtra.addProperty("ack", false);
+        JsonObject bothHttp = JournalRecords.httpResultBody(withExtra);
+        assertEquals(
+                new HashSet<>(java.util.Arrays.asList("commandId", "status", "result", "error")),
+                bothHttp.keySet());
+        assertFalse(bothHttp.has("kind"));
+        assertFalse(bothHttp.has("order"));
+        assertFalse(bothHttp.has("ack"));
+        assertEquals("indeterminate", bothHttp.get("status").getAsString());
+        assertEquals("App restarted", bothHttp.get("error").getAsString());
+        assertTrue(bothHttp.getAsJsonObject("result").get("dispatched").getAsBoolean());
+    }
 }

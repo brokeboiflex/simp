@@ -156,6 +156,9 @@ class PrivilegedRuntimeAndShellTest {
         override fun uninstallPackage(packageName: String?, keepData: Boolean): String =
             """{"status":"uninstalled","packageName":"${packageName ?: ""}","keepData":$keepData}"""
 
+        override fun launchComponent(packageName: String?, className: String?): String =
+            """{"status":"launched","packageName":"${packageName ?: ""}","activity":"${className ?: ""}"}"""
+
         override fun destroy() {
             alive = false
             destroyCount.incrementAndGet()
@@ -237,16 +240,89 @@ class PrivilegedRuntimeAndShellTest {
 
         // Same-APK LMK app process restart: new PrivilegedRuntime reading SharedPreferences accepts re-registration
         // and destroys replaced binder instance if distinct.
+        val awaitCheckedPrefs = CountDownLatch(1)
+        val trackAwaitChecks = AtomicBoolean(false)
         val restartedSameApk = PrivilegedRuntime(
             appContext = null,
-            prefsProvider = { prefs },
+            prefsProvider = {
+                if (trackAwaitChecks.get()) awaitCheckedPrefs.countDown()
+                prefs
+            },
             apkFingerprintProvider = { fpV1 },
             mainPoster = { it.run() },
             writeSecureSettingsChecker = { true },
             adbWifiRestorer = { true },
             registerShizukuListeners = false,
         )
+        assertTrue(restartedSameApk.hasSurvivingBrokerCandidate())
         val brokerV1Reconnected = FakeBrokerBinder()
+        trackAwaitChecks.set(true)
+        val registrar = Thread {
+            awaitCheckedPrefs.await(1, TimeUnit.SECONDS)
+            restartedSameApk.acceptAuthenticatedBrokerBinder(token1, fpV1, brokerV1Reconnected)
+        }
+        registrar.start()
+        assertSame(brokerV1Reconnected, restartedSameApk.awaitOrGetBroker(4_500L))
+        trackAwaitChecks.set(false)
+        registrar.join(1_000L)
+
+        // Without an active launch token, awaitOrGetBroker exits promptly without blocking for 4.5s.
+        val freshPrefs = InMemorySharedPreferences()
+        val unseededRuntime = PrivilegedRuntime(
+            appContext = null,
+            prefsProvider = { freshPrefs },
+            apkFingerprintProvider = { fpV1 },
+            mainPoster = { it.run() },
+            writeSecureSettingsChecker = { true },
+            adbWifiRestorer = { true },
+            registerShizukuListeners = false,
+        )
+        assertFalse(unseededRuntime.hasSurvivingBrokerCandidate())
+        val startNs = System.nanoTime()
+        assertNull(unseededRuntime.awaitOrGetBroker(4_500L))
+        assertTrue(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startNs) < 500L)
+
+        // Verify PrivilegedBroker launchComponent validation and adopted-storage path protection.
+        assertEquals(
+            "org.mozilla.firefox/org.mozilla.firefox.App",
+            PrivilegedBroker.validateLaunchComponentArgs("org.mozilla.firefox", ".App"),
+        )
+        for (bad in listOf(
+            "" to "Main",
+            "bad pkg" to "Main",
+            "com.example.app" to "-n evil",
+            "com.example.app" to "Main;id",
+        )) {
+            try {
+                PrivilegedBroker.validateLaunchComponentArgs(bad.first, bad.second)
+                fail("Expected IllegalArgumentException for $bad")
+            } catch (_: IllegalArgumentException) {
+            }
+        }
+        assertTrue(PrivilegedBroker.containsAmStartError("Starting: Intent...\nError: Activity not started, unable to resolve Intent"))
+        assertTrue(PrivilegedBroker.containsAmStartError("java.lang.SecurityException: Permission Denial"))
+        assertFalse(PrivilegedBroker.containsAmStartError("Starting: Intent { act=android.intent.action.MAIN cmp=com.termux/.HomeActivity }"))
+
+        val adoptedBroker = PrivilegedBroker.createForTest(
+            10234,
+            "com.anytech.simp",
+            object : PrivilegedBroker.TruncateSyscalls<Any> {
+                override fun callingUid() = 10234
+                override fun readSymlinkTargetOrNull(path: String?) = null
+                override fun openWriteNoFollow(path: String?) = Any()
+                override fun isRegularFile(handle: Any?) = true
+                override fun resolveOpenHandlePath(handle: Any?) = "/sdcard/ok.txt"
+                override fun ftruncate(handle: Any?, size: Long) {}
+                override fun close(handle: Any?) {}
+            },
+            listOf(
+                "/mnt/expand/9876-abcd/user/0/com.anytech.simp",
+                "/mnt/expand/9876-abcd/user_de/0/com.anytech.simp",
+            ),
+        )
+        assertTrue(adoptedBroker.isOwnerPrivatePath("/mnt/expand/9876-abcd/user/0/com.anytech.simp/shared_prefs/PREF.xml"))
+        assertTrue(adoptedBroker.isOwnerPrivatePath("/mnt/expand/9876-abcd/user_de/0/com.anytech.simp/files/key"))
+
         assertEquals(
             PrivilegedRuntime.TokenCheckResult.ACCEPTED,
             restartedSameApk.acceptAuthenticatedBrokerBinder(token1, fpV1, brokerV1Reconnected),
@@ -483,8 +559,10 @@ class PrivilegedRuntimeAndShellTest {
 
         val env1 = object : PrivilegedRuntime.AdbWifiEnvironment {
             override fun getAdbWifiEnabled(): Int = adbWifiVal1.get()
-            override fun enableAdbPrerequisites() {
-                events1.add("enablePrerequisites")
+            override fun getUsbAdbEnabled(): Int = 1
+            override fun setUsbAdbEnabled(enabled: Int): Boolean = true
+            override fun disableAdbAuthorizationTimeout() {
+                events1.add("disableAdbAuthTimeout")
             }
             override fun setAdbWifiEnabled(enabled: Int): Boolean {
                 events1.add("setAdbWifiEnabled($enabled)")
@@ -526,7 +604,7 @@ class PrivilegedRuntimeAndShellTest {
         assertTrue("Observer must be unregistered in finally", observerClosed1.get())
         assertTrue("Expected immediate return (< 500 ms), took ${elapsed1Ms} ms", elapsed1Ms < 500L)
         assertEquals(
-            listOf("registerObserver", "enablePrerequisites", "setAdbWifiEnabled(1)", "unregisterObserver"),
+            listOf("registerObserver", "disableAdbAuthTimeout", "setAdbWifiEnabled(1)", "unregisterObserver"),
             events1,
         )
 
@@ -540,7 +618,9 @@ class PrivilegedRuntimeAndShellTest {
         try {
             val env2 = object : PrivilegedRuntime.AdbWifiEnvironment {
                 override fun getAdbWifiEnabled(): Int = adbWifiVal2.get()
-                override fun enableAdbPrerequisites() {}
+                override fun getUsbAdbEnabled(): Int = 1
+                override fun setUsbAdbEnabled(enabled: Int): Boolean = true
+                override fun disableAdbAuthorizationTimeout() {}
                 override fun setAdbWifiEnabled(enabled: Int): Boolean {
                     adbWifiVal2.set(1)
                     // Reset silently 40 ms later without invoking observer callback.
@@ -577,7 +657,9 @@ class PrivilegedRuntimeAndShellTest {
         val observerClosed3 = AtomicBoolean(false)
         val env3 = object : PrivilegedRuntime.AdbWifiEnvironment {
             override fun getAdbWifiEnabled(): Int = 0
-            override fun enableAdbPrerequisites() {}
+            override fun getUsbAdbEnabled(): Int = 1
+            override fun setUsbAdbEnabled(enabled: Int): Boolean = true
+            override fun disableAdbAuthorizationTimeout() {}
             override fun setAdbWifiEnabled(enabled: Int): Boolean {
                 throw SecurityException("Simulated Settings.Global failure")
             }
@@ -756,8 +838,11 @@ class PrivilegedRuntimeAndShellTest {
         val currentCallerUid = AtomicInteger(ownerUid)
         val openCount = AtomicInteger(0)
         val closeCount = AtomicInteger(0)
+        val truncateCount = AtomicInteger(0)
         val forceNonRegular = AtomicBoolean(false)
         val forceTruncateFailure = AtomicBoolean(false)
+        val openHandlePaths = ConcurrentHashMap<FileChannel, String>()
+        val overrideResolvedHandlePath = AtomicReference<(() -> String?)?>(null)
 
         val tempRoot = Files.createTempDirectory("simp-broker-trunc-test-")
         val privateSimpDir = Files.createDirectories(tempRoot.resolve("private_simp_data"))
@@ -784,6 +869,7 @@ class PrivilegedRuntimeAndShellTest {
                         throw IllegalArgumentException("Cannot truncate a directory: $path")
                     }
                     val ch = FileChannel.open(p, StandardOpenOption.WRITE, LinkOption.NOFOLLOW_LINKS)
+                    openHandlePaths[ch] = p.toRealPath().toString()
                     openCount.incrementAndGet()
                     return ch
                 }
@@ -791,7 +877,16 @@ class PrivilegedRuntimeAndShellTest {
                 override fun isRegularFile(handle: FileChannel): Boolean =
                     !forceNonRegular.get() && handle.isOpen
 
+                override fun resolveOpenHandlePath(handle: FileChannel): String? {
+                    val override = overrideResolvedHandlePath.get()
+                    if (override != null) {
+                        return override.invoke()
+                    }
+                    return openHandlePaths[handle]
+                }
+
                 override fun ftruncate(handle: FileChannel, size: Long) {
+                    truncateCount.incrementAndGet()
                     if (forceTruncateFailure.get()) {
                         throw java.io.IOException("Simulated EIO on ftruncate")
                     }
@@ -799,6 +894,7 @@ class PrivilegedRuntimeAndShellTest {
                 }
 
                 override fun close(handle: FileChannel) {
+                    openHandlePaths.remove(handle)
                     closeCount.incrementAndGet()
                     handle.close()
                 }
@@ -918,6 +1014,35 @@ class PrivilegedRuntimeAndShellTest {
             assertEquals("Open handle must be closed in finally on ftruncate failure", openCount.get(), closeCount.get())
             assertEquals(16L, Files.size(publicFile))
 
+            // 6b. Post-open TOCTOU defense (/proc/self/fd/<fd> verification): if an intermediate
+            //     directory was swapped to a symlink pointing into SIMP's private data between
+            //     pre-check and Os.open, or if /proc/self/fd readlink fails, MUST fail closed with
+            //     SecurityException BEFORE calling ftruncate and MUST close handle in finally!
+            val toctouProviders = listOf<() -> String?>(
+                { "/data/data/$ownerPkg/shared_prefs/PREF.xml" },
+                { "/data/user/0/$ownerPkg/databases/journal.db" },
+                { "/data/data/$ownerPkg/shared_prefs/PREF.xml (deleted)" },
+                { "${privateSimpDir.toRealPath()}/PREF.xml" },
+                { null },
+                { "" },
+                { "relative/non-absolute" },
+                { throw java.io.IOException("Simulated /proc/self/fd readlink EACCES") },
+            )
+            for (provider in toctouProviders) {
+                val beforeTruncates = truncateCount.get()
+                overrideResolvedHandlePath.set(provider)
+                try {
+                    broker.truncateFile(publicFile.toString(), 0L)
+                    fail("Expected SecurityException on post-open /proc/self/fd TOCTOU or readlink failure")
+                } catch (_: SecurityException) {
+                } finally {
+                    overrideResolvedHandlePath.set(null)
+                }
+                assertEquals("ftruncate must NOT execute on post-open TOCTOU/readlink rejection", beforeTruncates, truncateCount.get())
+                assertEquals("Open handle must be closed in finally on TOCTOU rejection", openCount.get(), closeCount.get())
+                assertEquals(16L, Files.size(publicFile))
+            }
+
             // 7. Valid regular file truncation succeeds and closes handle cleanly!
             broker.truncateFile(publicFile.toString(), 6L)
             assertEquals(openCount.get(), closeCount.get())
@@ -929,5 +1054,495 @@ class PrivilegedRuntimeAndShellTest {
         } finally {
             tempRoot.toFile().deleteRecursively()
         }
+    }
+
+    @Test
+    fun shellClipboardBridgeBoundsHugeTextOnSurrogateBoundaryWithoutSplittingPairs() {
+        // Bound must be well below 1 MiB Binder limit (~256 KiB Parcel) yet strictly larger than
+        // DataClipboardRepository.MAX_JSON_ESCAPED_TEXT_BYTES (96 KiB = 98,304 bytes) even for ASCII.
+        assertEquals(128 * 1024, ShellClipboardBridge.MAX_BINDER_TEXT_CHARS)
+        assertTrue(ShellClipboardBridge.MAX_BINDER_TEXT_CHARS > 96 * 1024)
+
+        assertNull(ShellClipboardBridge.boundForBinderIpc(null))
+        assertEquals("", ShellClipboardBridge.boundForBinderIpc(""))
+        assertEquals("short clip", ShellClipboardBridge.boundForBinderIpc("short clip"))
+
+        // 1. 500,000-char ASCII clipboard is capped at MAX_BINDER_TEXT_CHARS without throwing.
+        val hugeAscii = "A".repeat(500_000)
+        val boundedAscii = ShellClipboardBridge.boundForBinderIpc(hugeAscii)
+        assertEquals(ShellClipboardBridge.MAX_BINDER_TEXT_CHARS, boundedAscii.length)
+
+        // 2. Surrogate pair ("\uD83D\uDE80" = rocket emoji) straddling exact cut index:
+        //    1 prefix 'x' + 100,000 emojis => indices (1,2), (3,4), ..., so index (MAX-1) is a HIGH surrogate
+        //    and index (MAX) is its LOW surrogate! Must step back by 1 char so zero lone surrogates exist!
+        val sb = StringBuilder(200_001).append('x')
+        repeat(100_000) { sb.append("\uD83D\uDE80") }
+        val boundedEmoji = ShellClipboardBridge.boundForBinderIpc(sb)
+        assertEquals(ShellClipboardBridge.MAX_BINDER_TEXT_CHARS - 1, boundedEmoji.length)
+        assertFalse(
+            "Bounded clipboard string must never end with a lone high surrogate",
+            Character.isHighSurrogate(boundedEmoji[boundedEmoji.length - 1]),
+        )
+
+        // 3. Explicit small boundary test across odd and even limits.
+        val emojis = "\uD83C\uDF0D\uD83D\uDE80\uD83D\uDD25" // 3 surrogate pairs = 6 chars
+        assertEquals("\uD83C\uDF0D", ShellClipboardBridge.boundForBinderIpc(emojis, 3))
+        assertEquals("\uD83C\uDF0D\uD83D\uDE80", ShellClipboardBridge.boundForBinderIpc(emojis, 4))
+        assertEquals(emojis, ShellClipboardBridge.boundForBinderIpc(emojis, 6))
+        assertEquals("", ShellClipboardBridge.boundForBinderIpc(emojis, 1))
+    }
+
+    @Test
+    fun usbAdbDisabledBeforeBootstrapStaysEnabledOnSuccessAndRestoresOnFailureOrDeadCrashRecovery() {
+        val prefs = InMemorySharedPreferences()
+        val runtime = PrivilegedRuntime(
+            appContext = null,
+            prefsProvider = { prefs },
+            apkFingerprintProvider = { "fp" },
+            mainPoster = { it.run() },
+            writeSecureSettingsChecker = { true },
+            adbWifiRestorer = { true },
+            usbAdbRestorer = { true },
+            registerShizukuListeners = false,
+        )
+
+        // 1. Success path: adb_enabled=0 and adb_wifi_enabled=0 -> both flipped to 1 during bootstrap
+        //    with crash-recovery prefs persisted BEFORE each flip; on success, adb_wifi_enabled is
+        //    ALWAYS restored to 0 while adb_enabled is retained at 1 (so Android init does not run
+        //    `stop adbd` and SIGKILL SimpBrokerMain's cgroup) and both crash flags are cleared.
+        val usbAdb1 = AtomicInteger(0)
+        val wifiAdb1 = AtomicInteger(0)
+        val authTimeout1 = java.util.concurrent.atomic.AtomicLong(604_800_000L)
+        val events1 = ArrayList<String>()
+
+        val env1 = object : PrivilegedRuntime.AdbWifiEnvironment {
+            override fun getAdbWifiEnabled(): Int = wifiAdb1.get()
+            override fun getUsbAdbEnabled(): Int = usbAdb1.get()
+            override fun setUsbAdbEnabled(enabled: Int): Boolean {
+                if (enabled == 1) {
+                    assertTrue(
+                        "KEY_SIMP_TOGGLED_USB_ADB must be persisted BEFORE enabling adb_enabled",
+                        prefs.getBoolean(PrivilegedRuntime.KEY_SIMP_TOGGLED_USB_ADB, false),
+                    )
+                }
+                events1.add("setUsbAdbEnabled($enabled)")
+                usbAdb1.set(enabled)
+                return true
+            }
+            override fun disableAdbAuthorizationTimeout() {
+                events1.add("disableAdbAuthTimeout")
+                authTimeout1.set(0L)
+            }
+            override fun setAdbWifiEnabled(enabled: Int): Boolean {
+                events1.add("setAdbWifiEnabled($enabled)")
+                wifiAdb1.set(enabled)
+                return true
+            }
+            override fun registerObserver(onChanged: () -> Unit): java.io.Closeable = java.io.Closeable {}
+            override fun startMdns(onEndpointFound: (String, Int) -> Unit): java.io.Closeable = java.io.Closeable {}
+        }
+
+        val outcome1 = runtime.withManagedAdbToggles(
+            env = env1,
+            prefs = prefs,
+            manageAdbWifiToggle = true,
+            explicitPort = 37123,
+            discoveryTimeoutMs = 5_000L,
+            onError = { fail("Unexpected error: $it"); "error" },
+            keepUsbAdbOnSuccess = { it == "ok" },
+        ) { discovery ->
+            assertEquals("127.0.0.1" to 37123, discovery.endpoint)
+            assertEquals(1, usbAdb1.get())
+            assertEquals(1, wifiAdb1.get())
+            assertEquals(0L, authTimeout1.get())
+            assertTrue(prefs.getBoolean(PrivilegedRuntime.KEY_SIMP_TOGGLED_USB_ADB, false))
+            assertTrue(prefs.getBoolean(PrivilegedRuntime.KEY_SIMP_TOGGLED_ADB_WIFI, false))
+            "ok"
+        }
+
+        assertEquals("ok", outcome1)
+        assertEquals("adb_enabled must remain 1 on broker-start success so init does not stop adbd", 1, usbAdb1.get())
+        assertEquals("adb_wifi_enabled must ALWAYS be restored back to 0 after bootstrap", 0, wifiAdb1.get())
+        assertEquals("adb_allowed_connection_time must remain 0L permanently", 0L, authTimeout1.get())
+        assertFalse(prefs.getBoolean(PrivilegedRuntime.KEY_SIMP_TOGGLED_USB_ADB, false))
+        assertFalse(prefs.getBoolean(PrivilegedRuntime.KEY_SIMP_TOGGLED_ADB_WIFI, false))
+        assertEquals(
+            listOf(
+                "setUsbAdbEnabled(1)",
+                "disableAdbAuthTimeout",
+                "setAdbWifiEnabled(1)",
+                "setAdbWifiEnabled(0)",
+            ),
+            events1,
+        )
+
+        // 2a. Non-throwing failure path (e.g. StartOutcome(success = false) on untrusted Wi-Fi / discovery timeout):
+        //     adb_enabled AND adb_wifi_enabled must both be restored to 0!
+        val usbAdbFailNoThrow = AtomicInteger(0)
+        val wifiAdbFailNoThrow = AtomicInteger(0)
+        val envFailNoThrow = object : PrivilegedRuntime.AdbWifiEnvironment {
+            override fun getAdbWifiEnabled(): Int = wifiAdbFailNoThrow.get()
+            override fun getUsbAdbEnabled(): Int = usbAdbFailNoThrow.get()
+            override fun setUsbAdbEnabled(enabled: Int): Boolean {
+                usbAdbFailNoThrow.set(enabled)
+                return true
+            }
+            override fun disableAdbAuthorizationTimeout() {}
+            override fun setAdbWifiEnabled(enabled: Int): Boolean {
+                wifiAdbFailNoThrow.set(enabled)
+                return true
+            }
+            override fun registerObserver(onChanged: () -> Unit): java.io.Closeable = java.io.Closeable {}
+            override fun startMdns(onEndpointFound: (String, Int) -> Unit): java.io.Closeable = java.io.Closeable {}
+        }
+
+        val outcomeFailNoThrow = runtime.withManagedAdbToggles(
+            env = envFailNoThrow,
+            prefs = prefs,
+            manageAdbWifiToggle = true,
+            explicitPort = 37123,
+            discoveryTimeoutMs = 5_000L,
+            onError = { "error" },
+            keepUsbAdbOnSuccess = { it == "ok" },
+        ) {
+            assertEquals(1, usbAdbFailNoThrow.get())
+            assertEquals(1, wifiAdbFailNoThrow.get())
+            "discovery_failed"
+        }
+        assertEquals("discovery_failed", outcomeFailNoThrow)
+        assertEquals("adb_enabled must be restored to 0 when StartOutcome.success is false", 0, usbAdbFailNoThrow.get())
+        assertEquals("adb_wifi_enabled must be restored to 0 when StartOutcome.success is false", 0, wifiAdbFailNoThrow.get())
+        assertFalse(prefs.getBoolean(PrivilegedRuntime.KEY_SIMP_TOGGLED_USB_ADB, false))
+        assertFalse(prefs.getBoolean(PrivilegedRuntime.KEY_SIMP_TOGGLED_ADB_WIFI, false))
+
+        // 2b. Throwing failure path (exception thrown during broker spawn):
+        //     adb_enabled must still be restored to 0 and KEY_SIMP_TOGGLED_USB_ADB cleared in finally.
+        val usbAdb2 = AtomicInteger(0)
+        val wifiAdb2 = AtomicInteger(0)
+        val env2 = object : PrivilegedRuntime.AdbWifiEnvironment {
+            override fun getAdbWifiEnabled(): Int = wifiAdb2.get()
+            override fun getUsbAdbEnabled(): Int = usbAdb2.get()
+            override fun setUsbAdbEnabled(enabled: Int): Boolean {
+                usbAdb2.set(enabled)
+                return true
+            }
+            override fun disableAdbAuthorizationTimeout() {}
+            override fun setAdbWifiEnabled(enabled: Int): Boolean {
+                wifiAdb2.set(enabled)
+                return true
+            }
+            override fun registerObserver(onChanged: () -> Unit): java.io.Closeable = java.io.Closeable {}
+            override fun startMdns(onEndpointFound: (String, Int) -> Unit): java.io.Closeable = java.io.Closeable {}
+        }
+
+        val outcome2 = runtime.withManagedAdbToggles(
+            env = env2,
+            prefs = prefs,
+            manageAdbWifiToggle = true,
+            explicitPort = 37124,
+            discoveryTimeoutMs = 5_000L,
+            onError = { "failed:${it.message}" },
+        ) {
+            assertEquals(1, usbAdb2.get())
+            throw java.io.IOException("Simulated ADB spawn failure")
+        }
+
+        assertEquals("failed:Simulated ADB spawn failure", outcome2)
+        assertEquals("adb_enabled must be restored to 0 after bootstrap failure", 0, usbAdb2.get())
+        assertEquals("adb_wifi_enabled must be restored to 0 after bootstrap failure", 0, wifiAdb2.get())
+        assertFalse(prefs.getBoolean(PrivilegedRuntime.KEY_SIMP_TOGGLED_USB_ADB, false))
+        assertFalse(prefs.getBoolean(PrivilegedRuntime.KEY_SIMP_TOGGLED_ADB_WIFI, false))
+
+        // 3. Failure during setAdbWifiEnabled(1) after adb_enabled was already flipped 0 -> 1:
+        //    adb_enabled must still be restored to 0 and KEY_SIMP_TOGGLED_USB_ADB cleared.
+        val usbAdb3 = AtomicInteger(0)
+        val env3 = object : PrivilegedRuntime.AdbWifiEnvironment {
+            override fun getAdbWifiEnabled(): Int = 0
+            override fun getUsbAdbEnabled(): Int = usbAdb3.get()
+            override fun setUsbAdbEnabled(enabled: Int): Boolean {
+                usbAdb3.set(enabled)
+                return true
+            }
+            override fun disableAdbAuthorizationTimeout() {}
+            override fun setAdbWifiEnabled(enabled: Int): Boolean {
+                if (enabled == 1) throw SecurityException("Simulated adb_wifi write failure")
+                return true
+            }
+            override fun registerObserver(onChanged: () -> Unit): java.io.Closeable = java.io.Closeable {}
+            override fun startMdns(onEndpointFound: (String, Int) -> Unit): java.io.Closeable = java.io.Closeable {}
+        }
+
+        val outcome3 = runtime.withManagedAdbToggles(
+            env = env3,
+            prefs = prefs,
+            manageAdbWifiToggle = true,
+            explicitPort = 37125,
+            discoveryTimeoutMs = 5_000L,
+            onError = { "caught:${it.javaClass.simpleName}" },
+        ) { "unreachable" }
+
+        assertEquals("caught:SecurityException", outcome3)
+        assertEquals("adb_enabled must be restored to 0 when setAdbWifiEnabled throws", 0, usbAdb3.get())
+        assertFalse(prefs.getBoolean(PrivilegedRuntime.KEY_SIMP_TOGGLED_USB_ADB, false))
+        assertFalse(prefs.getBoolean(PrivilegedRuntime.KEY_SIMP_TOGGLED_ADB_WIFI, false))
+
+        // 4a. Pre-connect crash recovery with NO surviving broker: app died mid-bootstrap with
+        //     KEY_SIMP_TOGGLED_USB_ADB=true and no active launch token -> startup recovery MUST
+        //     call usbAdbRestorer and clear KEY_SIMP_TOGGLED_USB_ADB.
+        val crashPrefs = InMemorySharedPreferences()
+        crashPrefs.edit().putBoolean(PrivilegedRuntime.KEY_SIMP_TOGGLED_USB_ADB, true).commit()
+        val wifiRestoreCalls = AtomicInteger(0)
+        val usbRestoreCalls = AtomicInteger(0)
+        val usbRestoredLatch = CountDownLatch(1)
+
+        val crashRecoveredRuntime = PrivilegedRuntime(
+            appContext = null,
+            prefsProvider = { crashPrefs },
+            apkFingerprintProvider = { "fp" },
+            mainPoster = { it.run() },
+            writeSecureSettingsChecker = { true },
+            adbWifiRestorer = {
+                wifiRestoreCalls.incrementAndGet()
+                true
+            },
+            usbAdbRestorer = {
+                usbRestoreCalls.incrementAndGet()
+                usbRestoredLatch.countDown()
+                true
+            },
+            registerShizukuListeners = false,
+        )
+
+        assertTrue("Init must recover dangling USB ADB toggle when no broker survived", usbRestoredLatch.await(1, TimeUnit.SECONDS))
+        crashRecoveredRuntime.recoverDanglingAdbWifiToggleIfNeeded()
+        assertEquals(0, wifiRestoreCalls.get())
+        assertEquals(1, usbRestoreCalls.get())
+        assertFalse(crashPrefs.getBoolean(PrivilegedRuntime.KEY_SIMP_TOGGLED_USB_ADB, false))
+
+        // 4b. Post-spawn crash recovery WITH a surviving broker candidate: app died after spawning
+        //     SimpBrokerMain (valid KEY_ACTIVE_TOKEN + KEY_ACTIVE_APK_FINGERPRINT) before finally ran ->
+        //     startup recovery MUST restore adb_wifi_enabled = 0, MUST NOT call usbAdbRestorer (or it
+        //     would stop adbd and SIGKILL the surviving broker!), and MUST clear both flags.
+        val survivingPrefs = InMemorySharedPreferences()
+        survivingPrefs.edit()
+            .putBoolean(PrivilegedRuntime.KEY_SIMP_TOGGLED_ADB_WIFI, true)
+            .putBoolean(PrivilegedRuntime.KEY_SIMP_TOGGLED_USB_ADB, true)
+            .putString(PrivilegedRuntime.KEY_ACTIVE_TOKEN, "surviving-token")
+            .putString(PrivilegedRuntime.KEY_ACTIVE_APK_FINGERPRINT, "fp-live")
+            .commit()
+        val survivingWifiRestores = AtomicInteger(0)
+        val survivingUsbRestores = AtomicInteger(0)
+        val survivingWifiLatch = CountDownLatch(1)
+
+        val survivingRecoveredRuntime = PrivilegedRuntime(
+            appContext = null,
+            prefsProvider = { survivingPrefs },
+            apkFingerprintProvider = { "fp-live" },
+            mainPoster = { it.run() },
+            writeSecureSettingsChecker = { true },
+            adbWifiRestorer = {
+                survivingWifiRestores.incrementAndGet()
+                survivingWifiLatch.countDown()
+                true
+            },
+            usbAdbRestorer = {
+                survivingUsbRestores.incrementAndGet()
+                true
+            },
+            registerShizukuListeners = false,
+        )
+
+        assertTrue("Init must still restore dangling adb_wifi_enabled", survivingWifiLatch.await(1, TimeUnit.SECONDS))
+        survivingRecoveredRuntime.recoverDanglingAdbWifiToggleIfNeeded()
+        assertEquals(1, survivingWifiRestores.get())
+        assertEquals("usbAdbRestorer must NOT run when a surviving broker candidate exists", 0, survivingUsbRestores.get())
+        assertFalse(survivingPrefs.getBoolean(PrivilegedRuntime.KEY_SIMP_TOGGLED_ADB_WIFI, false))
+        assertFalse(survivingPrefs.getBoolean(PrivilegedRuntime.KEY_SIMP_TOGGLED_USB_ADB, false))
+    }
+
+    @Test
+    fun shizukuUserServiceDestroyTransaction16777115DispatchesToDestroy() {
+        assertEquals(16777115, rikka.shizuku.ShizukuApiConstants.USER_SERVICE_TRANSACTION_destroy)
+        assertEquals(
+            "IPrivilegedBroker.Stub.TRANSACTION_destroy must match Shizuku USER_SERVICE_TRANSACTION_destroy (16777115)",
+            rikka.shizuku.ShizukuApiConstants.USER_SERVICE_TRANSACTION_destroy,
+            IPrivilegedBroker.Stub.TRANSACTION_destroy,
+        )
+
+        val regularCodes = listOf(
+            IPrivilegedBroker.Stub.TRANSACTION_getUid,
+            IPrivilegedBroker.Stub.TRANSACTION_getStatusJson,
+            IPrivilegedBroker.Stub.TRANSACTION_getAudioBroker,
+            IPrivilegedBroker.Stub.TRANSACTION_wakeScreen,
+            IPrivilegedBroker.Stub.TRANSACTION_grantSelfPermissions,
+            IPrivilegedBroker.Stub.TRANSACTION_setAccessibilityComponentEnabled,
+            IPrivilegedBroker.Stub.TRANSACTION_startScrcpy,
+            IPrivilegedBroker.Stub.TRANSACTION_getFileSystemService,
+            IPrivilegedBroker.Stub.TRANSACTION_truncateFile,
+            IPrivilegedBroker.Stub.TRANSACTION_getClipboardText,
+            IPrivilegedBroker.Stub.TRANSACTION_getClipboardMimeTypes,
+            IPrivilegedBroker.Stub.TRANSACTION_setClipboardText,
+            IPrivilegedBroker.Stub.TRANSACTION_installPackageStream,
+            IPrivilegedBroker.Stub.TRANSACTION_uninstallPackage,
+            IPrivilegedBroker.Stub.TRANSACTION_launchComponent,
+        )
+        assertEquals(15, regularCodes.distinct().size)
+        assertTrue(regularCodes.none { it == IPrivilegedBroker.Stub.TRANSACTION_destroy })
+
+        val destroyed = AtomicBoolean(false)
+        val stub = object : IPrivilegedBroker.Stub() {
+            override fun getUid(): Int = 2000
+            override fun getStatusJson(): String = "{}"
+            override fun getAudioBroker(): IAudioBroker? = null
+            override fun wakeScreen(): Boolean = true
+            override fun grantSelfPermissions(): String = "{}"
+            override fun setAccessibilityComponentEnabled(componentClassName: String?, enabled: Boolean): Boolean = true
+            override fun startScrcpy(
+                serverJarFd: ParcelFileDescriptor?,
+                options: Bundle?,
+                clientDeathToken: IBinder?,
+            ): Bundle = Bundle()
+            override fun getFileSystemService(): IBinder? = null
+            override fun truncateFile(path: String?, size: Long) {}
+            override fun getClipboardText(): String? = null
+            override fun getClipboardMimeTypes(): Array<String> = emptyArray()
+            override fun setClipboardText(text: String?): Boolean = true
+            override fun installPackageStream(
+                apkPipeFd: ParcelFileDescriptor?,
+                allowDowngrade: Boolean,
+                grantRuntimePermissions: Boolean,
+            ): String = "{}"
+            override fun uninstallPackage(packageName: String?, keepData: Boolean): String = "{}"
+            override fun launchComponent(packageName: String?, className: String?): String = "{}"
+            override fun destroy() {
+                destroyed.set(true)
+            }
+        }
+
+        val dataParcel = newStubParcelForJvmTest()
+        val replyParcel = newStubParcelForJvmTest()
+        assertTrue(stub.onTransact(16777115, dataParcel, replyParcel, 0))
+        assertTrue("onTransact(16777115, ...) must dispatch to destroy()", destroyed.get())
+    }
+
+    private fun newStubParcelForJvmTest(): Parcel {
+        val unsafeField = Class.forName("sun.misc.Unsafe").getDeclaredField("theUnsafe").apply { isAccessible = true }
+        val unsafe = unsafeField.get(null)
+        val alloc = unsafe.javaClass.getMethod("allocateInstance", Class::class.java)
+        return alloc.invoke(unsafe, Parcel::class.java) as Parcel
+    }
+
+    @Test
+    fun usbAdbAlreadyEnabledIsLeftUntouchedByBootstrapAndCrashRecovery() {
+        val prefs = InMemorySharedPreferences()
+        val runtime = PrivilegedRuntime(
+            appContext = null,
+            prefsProvider = { prefs },
+            apkFingerprintProvider = { "fp" },
+            mainPoster = { it.run() },
+            writeSecureSettingsChecker = { true },
+            adbWifiRestorer = { true },
+            usbAdbRestorer = { true },
+            registerShizukuListeners = false,
+        )
+
+        // Simulate active developer USB cable session: adb_enabled is ALREADY 1 before bootstrap.
+        val usbAdb = AtomicInteger(1)
+        val usbAdbWriteCalls = AtomicInteger(0)
+        val wifiAdb = AtomicInteger(0)
+        val authTimeout = java.util.concurrent.atomic.AtomicLong(604_800_000L)
+
+        val env = object : PrivilegedRuntime.AdbWifiEnvironment {
+            override fun getAdbWifiEnabled(): Int = wifiAdb.get()
+            override fun getUsbAdbEnabled(): Int = usbAdb.get()
+            override fun setUsbAdbEnabled(enabled: Int): Boolean {
+                usbAdbWriteCalls.incrementAndGet()
+                usbAdb.set(enabled)
+                return true
+            }
+            override fun disableAdbAuthorizationTimeout() {
+                authTimeout.set(0L)
+            }
+            override fun setAdbWifiEnabled(enabled: Int): Boolean {
+                wifiAdb.set(enabled)
+                return true
+            }
+            override fun registerObserver(onChanged: () -> Unit): java.io.Closeable = java.io.Closeable {}
+            override fun startMdns(onEndpointFound: (String, Int) -> Unit): java.io.Closeable = java.io.Closeable {}
+        }
+
+        // 1. Success path leaves adb_enabled == 1 untouched (zero writes), still sets
+        //    adb_allowed_connection_time = 0L, and still toggles/restores adb_wifi_enabled.
+        val ok = runtime.withManagedAdbToggles(
+            env = env,
+            prefs = prefs,
+            manageAdbWifiToggle = true,
+            explicitPort = 37200,
+            discoveryTimeoutMs = 5_000L,
+            onError = { fail("Unexpected error: $it"); "error" },
+        ) {
+            assertEquals(1, usbAdb.get())
+            assertEquals(1, wifiAdb.get())
+            assertFalse(prefs.getBoolean(PrivilegedRuntime.KEY_SIMP_TOGGLED_USB_ADB, false))
+            assertTrue(prefs.getBoolean(PrivilegedRuntime.KEY_SIMP_TOGGLED_ADB_WIFI, false))
+            "ok"
+        }
+
+        assertEquals("ok", ok)
+        assertEquals("SIMP must leave pre-existing adb_enabled == 1 untouched", 1, usbAdb.get())
+        assertEquals("setUsbAdbEnabled must never be called when adb_enabled was already 1", 0, usbAdbWriteCalls.get())
+        assertEquals(0, wifiAdb.get())
+        assertEquals(0L, authTimeout.get())
+        assertFalse(prefs.getBoolean(PrivilegedRuntime.KEY_SIMP_TOGGLED_USB_ADB, false))
+        assertFalse(prefs.getBoolean(PrivilegedRuntime.KEY_SIMP_TOGGLED_ADB_WIFI, false))
+
+        // 2. Failure path ALSO leaves adb_enabled == 1 completely untouched.
+        val failed = runtime.withManagedAdbToggles(
+            env = env,
+            prefs = prefs,
+            manageAdbWifiToggle = true,
+            explicitPort = 37201,
+            discoveryTimeoutMs = 5_000L,
+            onError = { "failed" },
+        ) {
+            throw IllegalStateException("Simulated bootstrap failure")
+        }
+
+        assertEquals("failed", failed)
+        assertEquals(1, usbAdb.get())
+        assertEquals(0, usbAdbWriteCalls.get())
+        assertEquals(0, wifiAdb.get())
+
+        // 3. Crash recovery when ONLY KEY_SIMP_TOGGLED_ADB_WIFI=true (user had USB debugging enabled):
+        //    restores adb_wifi_enabled but NEVER invokes usbAdbRestorer!
+        val crashPrefs = InMemorySharedPreferences()
+        crashPrefs.edit().putBoolean(PrivilegedRuntime.KEY_SIMP_TOGGLED_ADB_WIFI, true).commit()
+        val wifiRestoreCalls = AtomicInteger(0)
+        val usbRestoreCalls = AtomicInteger(0)
+        val wifiRestoredLatch = CountDownLatch(1)
+
+        val crashRecoveredRuntime = PrivilegedRuntime(
+            appContext = null,
+            prefsProvider = { crashPrefs },
+            apkFingerprintProvider = { "fp" },
+            mainPoster = { it.run() },
+            writeSecureSettingsChecker = { true },
+            adbWifiRestorer = {
+                wifiRestoreCalls.incrementAndGet()
+                wifiRestoredLatch.countDown()
+                true
+            },
+            usbAdbRestorer = {
+                usbRestoreCalls.incrementAndGet()
+                true
+            },
+            registerShizukuListeners = false,
+        )
+
+        assertTrue("Init must recover dangling adb_wifi_enabled", wifiRestoredLatch.await(1, TimeUnit.SECONDS))
+        crashRecoveredRuntime.recoverDanglingAdbWifiToggleIfNeeded()
+        assertEquals(1, wifiRestoreCalls.get())
+        assertEquals("usbAdbRestorer must NOT be called when user already had USB ADB on", 0, usbRestoreCalls.get())
+        assertFalse(crashPrefs.getBoolean(PrivilegedRuntime.KEY_SIMP_TOGGLED_ADB_WIFI, false))
     }
 }

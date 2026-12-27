@@ -1,7 +1,7 @@
 {
   "name": "@brokeboiflex/simp",
-  "version": "0.3.0",
-  "description": "JavaScript SDK for the SIMP SMS and voice gateway protocol: framework-neutral gateway, Bun and Node hosts, opt-in storage adapters.",
+  "version": "0.4.0",
+  "description": "JavaScript SDK for the SIMP protocol (sms, voice, notifications, signals, ui, screen, data): framework-neutral gateway, Bun and Node hosts, screen codecs, and opt-in storage adapters.",
   "license": "MIT",
   "repository": {
     "type": "git",
@@ -140,7 +140,8 @@
     "typecheck": "tsc --noEmit",
     "gen:types": "bun scripts/generate-types.ts",
     "lint:spec": "redocly lint --config ../../spec/redocly.yaml ../../spec/openapi.yaml",
-    "build": "rm -rf dist && tsc -p tsconfig.build.json && tsc -p tsconfig.cjs.json && echo '{\"type\":\"commonjs\"}' > dist/cjs/package.json",
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && tsc -p tsconfig.cjs.json && node scripts/build-vendor.mjs",
+    "prepack": "bun run build",
     "prepublishOnly": "bun run build"
   },
   "dependencies": {
@@ -149,7 +150,7 @@
   "peerDependencies": {
     "@yume-chan/scrcpy": "^2.3.0",
     "drizzle-orm": "^0.45.0",
-    "postgres": "^3.4.5"
+    "postgres": ">=3.4.5"
   },
   "peerDependenciesMeta": {
     "@yume-chan/scrcpy": {

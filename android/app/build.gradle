@@ -18,8 +18,8 @@ android {
         targetSdk 32
         manifestPlaceholders.launcherIcon = rootProject.simpBrand.icon ? "@mipmap/simp_launcher" : "@mipmap/ic_launcher"
         manifestPlaceholders.mainTheme = rootProject.simpBrand.icon || rootProject.simpBrand.splash ? "@style/Simp.BrandSplash" : "@style/Theme.SMSGateway.NoActionBar"
-        versionCode 3
-        versionName "1.2.0"
+        versionCode 4
+        versionName "1.3.0"
 
         testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
 

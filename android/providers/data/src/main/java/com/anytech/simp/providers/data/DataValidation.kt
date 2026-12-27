@@ -4,6 +4,7 @@ import android.annotation.SuppressLint
 import com.google.gson.JsonArray
 import com.google.gson.JsonElement
 import com.google.gson.JsonObject
+import com.google.gson.JsonPrimitive
 import java.nio.charset.StandardCharsets
 
 /**
@@ -71,6 +72,52 @@ internal object DataValidation {
     fun utf8ByteLength(text: String): Int = text.toByteArray(StandardCharsets.UTF_8).size
 
     fun utf8ByteLength(json: JsonElement): Int = utf8ByteLength(json.toString())
+
+    /**
+     * Truncates [input] strictly on a Unicode scalar (code-point) boundary so its serialized
+     * Gson JSON string body (`utf8ByteLength(JsonPrimitive(slice)) - 2`, accounting for 6-byte
+     * `\u2028` / `\u2029` and control-character escapes) never exceeds [maxEscapedUtf8Bytes] and
+     * never splits a UTF-16 surrogate pair.
+     */
+    fun truncateJsonStringOnCodePointBoundary(
+        input: String,
+        maxEscapedUtf8Bytes: Int,
+    ): Pair<String, Boolean> {
+        if (maxEscapedUtf8Bytes <= 0 || input.isEmpty()) {
+            return "" to input.isNotEmpty()
+        }
+        var usedBytes = 0
+        var endIndex = 0
+        var truncated = false
+        while (endIndex < input.length) {
+            val cp = input.codePointAt(endIndex)
+            val charCount = Character.charCount(cp)
+            val cpJsonBytes = jsonEscapedCodePointUtf8Bytes(cp)
+            if (usedBytes + cpJsonBytes > maxEscapedUtf8Bytes) {
+                truncated = true
+                break
+            }
+            usedBytes += cpJsonBytes
+            endIndex += charCount
+        }
+        var candidate = if (endIndex == input.length) input else input.substring(0, endIndex)
+        while (candidate.isNotEmpty() && utf8ByteLength(JsonPrimitive(candidate)) - 2 > maxEscapedUtf8Bytes) {
+            val lastCpIndex = candidate.offsetByCodePoints(candidate.length, -1)
+            candidate = candidate.substring(0, lastCpIndex)
+            truncated = true
+        }
+        return candidate to truncated
+    }
+
+    private fun jsonEscapedCodePointUtf8Bytes(cp: Int): Int = when {
+        cp == '"'.code || cp == '\\'.code || cp == '\b'.code ||
+            cp == '\u000C'.code || cp == '\n'.code || cp == '\r'.code || cp == '\t'.code -> 2
+        cp < 0x20 || cp == 0x2028 || cp == 0x2029 -> 6 // \u00XX, \u2028, \u2029 in Gson JsonWriter
+        cp <= 0x7F -> 1
+        cp <= 0x7FF -> 2
+        cp <= 0xFFFF -> 3
+        else -> 4
+    }
 
     fun parse(type: String, params: JsonObject?): DataCommand {
         if (params == null) throw IllegalArgumentException("Missing command params")

@@ -1,10 +1,15 @@
 package com.anytech.simp;
 
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
 
 import com.anytech.simp.helpers.SharedPreferenceHelper;
 import com.anytech.simp.services.GatewayApiService;
 
+import java.util.Locale;
+import java.util.concurrent.TimeUnit;
+
+import okhttp3.OkHttpClient;
 import retrofit2.Retrofit;
 import retrofit2.converter.gson.GsonConverterFactory;
 
@@ -36,8 +41,9 @@ public class ApiManager {
      */
     public static synchronized GatewayApiService getApiService(Context context) {
         String baseUrl = resolveBaseUrl(context);
+        enforceTransportPolicy(context, baseUrl);
         if (apiService == null || !baseUrl.equals(cachedBaseUrl)) {
-            apiService = buildApiService(baseUrl);
+            apiService = buildApiService(context, baseUrl);
             cachedBaseUrl = baseUrl;
         }
         return apiService;
@@ -65,10 +71,28 @@ public class ApiManager {
         return saved;
     }
 
-    private static GatewayApiService buildApiService(String baseUrl) {
+    private static void enforceTransportPolicy(Context context, String baseUrl) {
+        String normalized = baseUrl == null ? "" : baseUrl.trim().toLowerCase(Locale.ROOT);
+        if (!normalized.startsWith("https://")
+                && context != null
+                && (context.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) == 0) {
+            throw new SecurityException("HTTPS is required");
+        }
+    }
+
+    private static GatewayApiService buildApiService(Context context, String baseUrl) {
+        enforceTransportPolicy(context, baseUrl);
         String normalized = baseUrl.endsWith("/") ? baseUrl : baseUrl + "/";
+        OkHttpClient client = new OkHttpClient.Builder()
+                .connectTimeout(15, TimeUnit.SECONDS)
+                .readTimeout(45, TimeUnit.SECONDS)
+                .writeTimeout(45, TimeUnit.SECONDS)
+                .followRedirects(false)
+                .followSslRedirects(false)
+                .build();
         Retrofit retrofit = new Retrofit.Builder()
                 .baseUrl(normalized)
+                .client(client)
                 .addConverterFactory(GsonConverterFactory.create())
                 .build();
         return retrofit.create(GatewayApiService.class);

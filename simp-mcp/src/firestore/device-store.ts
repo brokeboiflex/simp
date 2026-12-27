@@ -13,15 +13,16 @@
  */
 
 import { type Firestore, FieldValue } from "firebase-admin/firestore";
-import type {
-  Device,
-  DeviceStore,
-  DeviceUpdate,
-  NewDevice,
-  StatsTotals,
+import {
+  HttpError,
+  type Device,
+  type DeviceStore,
+  type DeviceUpdate,
+  type NewDevice,
+  type StatsTotals,
 } from "@brokeboiflex/simp";
 import { randomUUID } from "node:crypto";
-import { stripUndefined, toDate } from "./conversions";
+import { isFirestoreNotFound, stripUndefined, toDate } from "./conversions";
 
 const COLLECTION = "devices";
 
@@ -124,9 +125,25 @@ export function createDeviceStore(firestore: Firestore): DeviceStore {
     },
 
     async update(id: string, input: DeviceUpdate): Promise<Device | null> {
-      const patch = stripUndefined({ ...input, updatedAt: new Date() });
-      await col.doc(id).set(patch, { merge: true });
-      return this.getById(id);
+      const ref = col.doc(id);
+      return firestore.runTransaction(async (tx) => {
+        const snap = await tx.get(ref);
+        if (!snap.exists) return null;
+        const current = snap.data() ?? {};
+        if (
+          input.enabled === true &&
+          !current.apiKeyHash &&
+          !(input as Record<string, unknown>).apiKeyHash
+        ) {
+          throw new HttpError(
+            409,
+            "The device key was revoked; enroll the phone again",
+          );
+        }
+        const patch = stripUndefined({ ...input, updatedAt: new Date() });
+        tx.update(ref, patch);
+        return fromDoc(snap.id, { ...current, ...patch });
+      });
     },
 
     async list(): Promise<Device[]> {
@@ -136,24 +153,28 @@ export function createDeviceStore(firestore: Firestore): DeviceStore {
 
     async incrementSentCount(id: string, by: number): Promise<void> {
       if (!by) return;
-      await col.doc(id).set(
-        {
+      try {
+        await col.doc(id).update({
           sentSmsCount: FieldValue.increment(by),
           updatedAt: new Date(),
-        },
-        { merge: true },
-      );
+        });
+      } catch (err) {
+        if (isFirestoreNotFound(err)) return;
+        throw err;
+      }
     },
 
     async incrementReceivedCount(id: string, by: number): Promise<void> {
       if (!by) return;
-      await col.doc(id).set(
-        {
+      try {
+        await col.doc(id).update({
           receivedSmsCount: FieldValue.increment(by),
           updatedAt: new Date(),
-        },
-        { merge: true },
-      );
+        });
+      } catch (err) {
+        if (isFirestoreNotFound(err)) return;
+        throw err;
+      }
     },
 
     async totals(): Promise<StatsTotals> {

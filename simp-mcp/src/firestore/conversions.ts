@@ -36,7 +36,67 @@ export function stripUndefined<T extends Record<string, unknown>>(
 ): Partial<T> {
   const out: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(obj)) {
-    if (v !== undefined) out[k] = v;
+    if (v !== undefined) {
+      Object.defineProperty(out, k, {
+        value: v,
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    }
   }
   return out as Partial<T>;
+}
+
+export function isFirestoreNotFound(err: unknown): boolean {
+  if (!err || typeof err !== "object") return false;
+  const code = (err as { code?: unknown }).code;
+  if (
+    code === 5 ||
+    code === "5" ||
+    code === "not-found" ||
+    code === "NOT_FOUND"
+  ) {
+    return true;
+  }
+  const msg = (err as { message?: unknown }).message;
+  return (
+    typeof msg === "string" && /NOT_FOUND|No document to update/i.test(msg)
+  );
+}
+
+/**
+ * Recursively clones plain JSON state while stripping `undefined` object keys
+ * (and converting `undefined` array elements to `null`) so Firestore writes
+ * succeed even when `ignoreUndefinedProperties` was not configured on a caller's
+ * Firestore instance.
+ */
+export function sanitizeFirestoreValue<T>(value: T): T {
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value !== "object" ||
+    value instanceof Date ||
+    value instanceof Timestamp ||
+    value instanceof Uint8Array
+  ) {
+    return value;
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) =>
+      item === undefined ? null : sanitizeFirestoreValue(item),
+    ) as unknown as T;
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+    if (v !== undefined) {
+      Object.defineProperty(out, k, {
+        value: sanitizeFirestoreValue(v),
+        enumerable: true,
+        configurable: true,
+        writable: true,
+      });
+    }
+  }
+  return out as T;
 }

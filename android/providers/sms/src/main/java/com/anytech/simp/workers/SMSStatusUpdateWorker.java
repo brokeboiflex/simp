@@ -14,12 +14,17 @@ import androidx.work.OneTimeWorkRequest;
 import androidx.work.WorkManager;
 
 import com.google.gson.Gson;
+import com.google.gson.GsonBuilder;
 import com.anytech.simp.ApiManager;
+import com.anytech.simp.AppConstants;
 import com.anytech.simp.core.CallbackRetry;
 import com.anytech.simp.dtos.SMSDTO;
 import com.anytech.simp.dtos.SMSForwardResponseDTO;
+import com.anytech.simp.helpers.InflightSmsTracker;
+import com.anytech.simp.helpers.SharedPreferenceHelper;
 
 import java.io.IOException;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 import retrofit2.Call;
@@ -27,8 +32,19 @@ import retrofit2.Response;
 
 public class SMSStatusUpdateWorker extends Worker {
     private static final String TAG = "SMSStatusUpdateWorker";
+    private static final Gson GSON = new GsonBuilder().disableHtmlEscaping().create();
+    private static final int MAX_STATUS_ERROR_MESSAGE_CHARS = 2048;
+
+    private static String serializeStatusDto(SMSDTO smsDTO) {
+        if (smsDTO != null && smsDTO.getErrorMessage() != null
+                && smsDTO.getErrorMessage().length() > MAX_STATUS_ERROR_MESSAGE_CHARS) {
+            smsDTO.setErrorMessage(smsDTO.getErrorMessage().substring(0, MAX_STATUS_ERROR_MESSAGE_CHARS));
+        }
+        return GSON.toJson(smsDTO);
+    }
 
     public static final String KEY_DEVICE_ID = "device_id";
+    /** Legacy key retained strictly as a read-only fallback for work items queued prior to upgrade. */
     public static final String KEY_API_KEY = "api_key";
     public static final String KEY_SMS_DTO = "sms_dto";
 
@@ -39,11 +55,20 @@ public class SMSStatusUpdateWorker extends Worker {
     @NonNull
     @Override
     public Result doWork() {
+        Context appContext = getApplicationContext();
         String deviceId = getInputData().getString(KEY_DEVICE_ID);
-        String apiKey = getInputData().getString(KEY_API_KEY);
+        if (deviceId == null || deviceId.isEmpty()) {
+            deviceId = SharedPreferenceHelper.getSharedPreferenceString(
+                    appContext, AppConstants.SHARED_PREFS_DEVICE_ID_KEY, "");
+        }
+        String apiKey = SharedPreferenceHelper.getSharedPreferenceString(
+                appContext, AppConstants.SHARED_PREFS_API_KEY_KEY, "");
+        if (apiKey == null || apiKey.isEmpty()) {
+            apiKey = getInputData().getString(KEY_API_KEY);
+        }
         String smsDtoJson = getInputData().getString(KEY_SMS_DTO);
 
-        if (deviceId == null || apiKey == null || smsDtoJson == null) {
+        if (deviceId == null || deviceId.isEmpty() || apiKey == null || apiKey.isEmpty() || smsDtoJson == null) {
             Log.e(TAG, "Missing required parameters");
             return Result.failure();
         }
@@ -55,9 +80,11 @@ public class SMSStatusUpdateWorker extends Worker {
             Response<SMSForwardResponseDTO> response = call.execute();
 
             if (response.isSuccessful()) {
+                InflightSmsTracker.acknowledgeServerSynced(appContext, smsDTO.getSmsId(), smsDTO.getStatus());
                 Log.d(TAG, "SMS status updated successfully - ID: " + smsDTO.getSmsId() + ", Status: " + smsDTO.getStatus());
                 return Result.success();
             } else if (CallbackRetry.isFinal(response.code())) {
+                InflightSmsTracker.acknowledgeServerSynced(appContext, smsDTO.getSmsId(), smsDTO.getStatus());
                 Log.e(TAG, "The server refused this device's key (HTTP " + response.code() + "); dropping the SMS status update");
                 return Result.failure();
             } else {
@@ -77,11 +104,10 @@ public class SMSStatusUpdateWorker extends Worker {
         return Result.failure();
     }
 
-    public static void enqueueWork(Context context, String deviceId, String apiKey, SMSDTO smsDTO) {
+    public static void enqueueWork(Context context, String deviceId, SMSDTO smsDTO) {
         Data inputData = new Data.Builder()
                 .putString(KEY_DEVICE_ID, deviceId)
-                .putString(KEY_API_KEY, apiKey)
-                .putString(KEY_SMS_DTO, new Gson().toJson(smsDTO))
+                .putString(KEY_SMS_DTO, serializeStatusDto(smsDTO))
                 .build();
 
         Constraints constraints = new Constraints.Builder()
@@ -94,13 +120,47 @@ public class SMSStatusUpdateWorker extends Worker {
                 .setInputData(inputData)
                 .build();
 
-        String uniqueWorkName = "sms_status_" + smsDTO.getStatus() + "_" + System.currentTimeMillis();
+        String safeSmsId = smsDTO != null && smsDTO.getSmsId() != null ? smsDTO.getSmsId() : "unknown";
+        String safeStatus = smsDTO != null && smsDTO.getStatus() != null ? smsDTO.getStatus() : "UNKNOWN";
+        String uniqueWorkName = "sms_status_" + safeSmsId + "_" + safeStatus + "_" + UUID.randomUUID();
         WorkManager.getInstance(context)
                 .beginUniqueWork(uniqueWorkName,
-                        androidx.work.ExistingWorkPolicy.REPLACE,
+                        androidx.work.ExistingWorkPolicy.KEEP,
                         workRequest)
                 .enqueue();
 
-        Log.d(TAG, "Work enqueued for SMS status update - ID: " + smsDTO.getSmsId());
+        Log.d(TAG, "Work enqueued for SMS status update - ID: " + safeSmsId);
+    }
+
+    public static void enqueueRecoveryWork(Context context, String deviceId, SMSDTO smsDTO) {
+        Data inputData = new Data.Builder()
+                .putString(KEY_DEVICE_ID, deviceId)
+                .putString(KEY_SMS_DTO, serializeStatusDto(smsDTO))
+                .build();
+
+        Constraints constraints = new Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .build();
+
+        OneTimeWorkRequest workRequest = new OneTimeWorkRequest.Builder(SMSStatusUpdateWorker.class)
+                .setConstraints(constraints)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, CallbackRetry.INITIAL_BACKOFF_MS, TimeUnit.MILLISECONDS)
+                .setInputData(inputData)
+                .build();
+
+        String safeSmsId = smsDTO != null && smsDTO.getSmsId() != null ? smsDTO.getSmsId() : "unknown";
+        String safeStatus = smsDTO != null && smsDTO.getStatus() != null ? smsDTO.getStatus() : "UNKNOWN";
+        String uniqueWorkName = "sms_status_recover_" + safeSmsId + "_" + safeStatus;
+        WorkManager.getInstance(context)
+                .beginUniqueWork(uniqueWorkName,
+                        androidx.work.ExistingWorkPolicy.KEEP,
+                        workRequest)
+                .enqueue();
+
+        Log.d(TAG, "Recovery work enqueued for SMS status update - ID: " + safeSmsId + ", Status: " + safeStatus);
+    }
+
+    public static void enqueueWork(Context context, String deviceId, String apiKey, SMSDTO smsDTO) {
+        enqueueWork(context, deviceId, smsDTO);
     }
 }

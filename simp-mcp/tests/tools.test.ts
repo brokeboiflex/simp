@@ -8,14 +8,18 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { commands, createClient, runCli } from "@anytech/simp-cli";
-import { createGateway } from "@anytech/simp-server";
-import type {
-  NewWebhookSubscription,
-  Stores,
-  WebhookStore,
-  WebhookSubscription,
+import { createGateway, serveBun } from "@anytech/simp-server";
+import {
+  HttpError,
+  type NewWebhookSubscription,
+  type Stores,
+  type WebhookStore,
+  type WebhookSubscription,
 } from "@brokeboiflex/simp";
-import { FieldValue } from "firebase-admin/firestore";
+import { FieldValue, Timestamp } from "firebase-admin/firestore";
+import { createDeviceStore } from "../src/firestore/device-store";
+import { createSmsStore } from "../src/firestore/sms-store";
+import { createStateStore } from "../src/firestore/state-store";
 import { createWebhookStore } from "../src/firestore/webhook-store";
 import { buildServer } from "../src/server";
 import { devicesFixture, memoryState } from "../../sdk/js/tests/fixtures";
@@ -73,12 +77,10 @@ async function setup() {
     fcm: { projectId: "test", clientEmail: "test", privateKey: "test" },
   });
   gateway.control.onQueued = async () => {};
-  const http = Bun.serve({
+  const http = await serveBun(gateway, {
     hostname: "127.0.0.1",
     port: 0,
-    maxRequestBodySize: 536_870_912,
-    fetch: gateway.fetch,
-    websocket: gateway.websocket,
+    maxBodyBytes: 536_870_912,
   });
   // The same in-process transport bin/simp-mcp.ts uses for its embedded gateway.
   const server = buildServer({
@@ -94,7 +96,7 @@ async function setup() {
   cleanup.push(async () => {
     await mcp.close();
     gateway.stop();
-    void http.stop(true);
+    await http.stop(true);
   });
   const cli = async (args: string[]) => {
     const out: string[] = [];
@@ -488,12 +490,16 @@ test("create_webhook accepts device control events and rejects unknown events", 
   expect(badEvent.isError).toBe(true);
 });
 
-test("Firestore webhook store increments successfulDeliveryCount and deliveryFailureCount", async () => {
+test("Firestore webhook store increments successfulDeliveryCount and deliveryFailureCount and ignores NOT_FOUND", async () => {
   const writes: Array<{ id: string; patch: Record<string, unknown> }> = [];
   const fakeFirestore = {
     collection: () => ({
       doc: (id: string) => ({
-        set: async (patch: Record<string, unknown>) => {
+        update: async (patch: Record<string, unknown>) => {
+          if (id === "missing-sub") {
+            const notFoundErr = Object.assign(new Error("NOT_FOUND: No document to update"), { code: 5 });
+            throw notFoundErr;
+          }
           writes.push({ id, patch });
         },
       }),
@@ -503,6 +509,7 @@ test("Firestore webhook store increments successfulDeliveryCount and deliveryFai
   const store = createWebhookStore(fakeFirestore);
   await store.incrementSubscriptionDeliveryStats("sub-1", true);
   await store.incrementSubscriptionDeliveryStats("sub-1", false);
+  await store.incrementSubscriptionDeliveryStats("missing-sub", true);
 
   expect(writes).toHaveLength(2);
   expect(writes[0].patch.successfulDeliveryCount).toEqual(FieldValue.increment(1));
@@ -1141,4 +1148,594 @@ test("Phase 5 data MCP tools (contacts, clipboard, files, apps) match CLI output
 
   expect(failedInstall.isError).toBe(true);
   expect(failedInstall.text).toContain("Refusing to install over SIMP package");
+});
+
+test("Firestore stores prevent phantom documents, enforce read-before-write transactions, cap pagination at 200 with empty-offset short-circuit, sanitize undefined state, and lease due webhooks atomically", async () => {
+  // Build an in-memory strict Firestore mock enforcing:
+  // - NO `undefined` values anywhere in written documents
+  // - `doc.update()` throws code=5 NOT_FOUND when doc doesn't exist
+  // - `runTransaction` enforces ALL `tx.get` calls strictly BEFORE any `tx.set` / `tx.update`!
+  const collections = new Map<string, Map<string, Record<string, any>>>();
+  let offsetQueriesExecuted = 0;
+
+  const assertNoUndefined = (val: unknown, path = "root"): void => {
+    if (val === undefined) {
+      throw new Error(`Firestore rejected undefined at ${path}`);
+    }
+    if (
+      val === null ||
+      typeof val !== "object" ||
+      val instanceof Date ||
+      val instanceof Timestamp ||
+      val instanceof Uint8Array ||
+      val instanceof FieldValue
+    ) {
+      return;
+    }
+    if (Array.isArray(val)) {
+      val.forEach((item, idx) => assertNoUndefined(item, `${path}[${idx}]`));
+      return;
+    }
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      assertNoUndefined(v, `${path}.${k}`);
+    }
+  };
+
+  const applyPatch = (
+    existing: Record<string, any>,
+    patch: Record<string, any>,
+  ): Record<string, any> => {
+    assertNoUndefined(patch);
+    const next = { ...existing };
+    for (const [k, v] of Object.entries(patch)) {
+      if (v && typeof v === "object" && "operand" in (v as any)) {
+        next[k] = Number(next[k] ?? 0) + Number((v as any).operand);
+      } else {
+        next[k] = v;
+      }
+    }
+    return next;
+  };
+
+  const getColMap = (name: string) => {
+    let col = collections.get(name);
+    if (!col) {
+      col = new Map();
+      collections.set(name, col);
+    }
+    return col;
+  };
+
+  const makeDocRef = (colName: string, id: string) => ({
+    id,
+    _col: colName,
+    async get() {
+      const data = getColMap(colName).get(id);
+      return {
+        id,
+        exists: data !== undefined,
+        ref: makeDocRef(colName, id),
+        data: () => (data ? structuredClone(data) : undefined),
+      };
+    },
+    async set(doc: Record<string, any>) {
+      assertNoUndefined(doc);
+      getColMap(colName).set(id, { ...doc });
+    },
+    async update(patch: Record<string, any>) {
+      const col = getColMap(colName);
+      const cur = col.get(id);
+      if (!cur) {
+        throw Object.assign(new Error("NOT_FOUND: No document to update"), {
+          code: 5,
+        });
+      }
+      col.set(id, applyPatch(cur, patch));
+    },
+  });
+
+  const toComparableMs = (v: any): number => {
+    if (v instanceof Timestamp) return v.toMillis();
+    if (v instanceof Date) return v.getTime();
+    return Number(v ?? 0);
+  };
+
+  const makeQuery = (
+    colName: string,
+    filters: Array<(doc: Record<string, any>) => boolean> = [],
+    orderField?: string,
+    orderDir: "asc" | "desc" = "asc",
+    limitVal?: number,
+    offsetVal = 0,
+  ): any => {
+    const evalDocs = () => {
+      let entries = [...getColMap(colName).entries()].filter(([, d]) =>
+        filters.every((fn) => fn(d)),
+      );
+      if (orderField) {
+        entries.sort((a, b) => {
+          const diff =
+            toComparableMs(a[1][orderField]) - toComparableMs(b[1][orderField]);
+          return orderDir === "asc" ? diff : -diff;
+        });
+      }
+      if (offsetVal > 0) entries = entries.slice(offsetVal);
+      if (limitVal !== undefined) entries = entries.slice(0, limitVal);
+      return entries.map(([id, data]) => ({
+        id,
+        exists: true,
+        ref: makeDocRef(colName, id),
+        data: () => ({ ...data }),
+      }));
+    };
+    return {
+      _evalDocs: evalDocs,
+      where(field: string, op: string, value: any) {
+        const pred = (doc: Record<string, any>) => {
+          const dv = doc[field];
+          if (op === "==") {
+            if (
+              (dv instanceof Date || dv instanceof Timestamp) &&
+              (value instanceof Date || value instanceof Timestamp)
+            ) {
+              return toComparableMs(dv) === toComparableMs(value);
+            }
+            return (dv ?? null) === value;
+          }
+          if (op === "<=") {
+            if (dv === null || dv === undefined) return false;
+            return toComparableMs(dv) <= toComparableMs(value);
+          }
+          if (op === "array-contains") {
+            return Array.isArray(dv) && dv.includes(value);
+          }
+          return false;
+        };
+        return makeQuery(colName, [...filters, pred], orderField, orderDir, limitVal, offsetVal);
+      },
+      orderBy(field: string, dir: "asc" | "desc" = "asc") {
+        return makeQuery(colName, filters, field, dir, limitVal, offsetVal);
+      },
+      limit(n: number) {
+        return makeQuery(colName, filters, orderField, orderDir, n, offsetVal);
+      },
+      offset(n: number) {
+        return makeQuery(colName, filters, orderField, orderDir, limitVal, n);
+      },
+      count() {
+        return {
+          async get() {
+            return { data: () => ({ count: evalDocs().length }) };
+          },
+        };
+      },
+      async get() {
+        offsetQueriesExecuted++;
+        const docs = evalDocs();
+        return { docs, empty: docs.length === 0, size: docs.length };
+      },
+    };
+  };
+
+  const strictFirestore = {
+    collection(name: string) {
+      return {
+        ...makeQuery(name),
+        doc: (id: string) => makeDocRef(name, id),
+      };
+    },
+    batch() {
+      const ops: Array<() => void> = [];
+      return {
+        set(ref: any, doc: Record<string, any>) {
+          assertNoUndefined(doc);
+          ops.push(() => {
+            getColMap(ref._col).set(ref.id, { ...doc });
+          });
+        },
+        async commit() {
+          for (const op of ops) op();
+        },
+      };
+    },
+    async runTransaction<T>(fn: (tx: any) => Promise<T>): Promise<T> {
+      let wrote = false;
+      const staged: Array<() => void> = [];
+      const tx = {
+        async get(refOrQuery: any) {
+          if (wrote) {
+            throw new Error(
+              "Firestore transactions require all reads to be executed before all writes",
+            );
+          }
+          if (typeof refOrQuery._evalDocs === "function") {
+            const docs = refOrQuery._evalDocs();
+            return { docs, empty: docs.length === 0, size: docs.length };
+          }
+          return refOrQuery.get();
+        },
+        set(ref: any, doc: Record<string, any>) {
+          wrote = true;
+          assertNoUndefined(doc);
+          staged.push(() => {
+            getColMap(ref._col).set(ref.id, { ...doc });
+          });
+        },
+        update(ref: any, patch: Record<string, any>) {
+          wrote = true;
+          assertNoUndefined(patch);
+          const cur = getColMap(ref._col).get(ref.id);
+          if (!cur) {
+            throw Object.assign(new Error("NOT_FOUND: No document to update"), {
+              code: 5,
+            });
+          }
+          staged.push(() => {
+            const latest = getColMap(ref._col).get(ref.id)!;
+            getColMap(ref._col).set(ref.id, applyPatch(latest, patch));
+          });
+        },
+      };
+      const result = await fn(tx);
+      for (const op of staged) op();
+      return result;
+    },
+  } as any;
+
+  // 1. StateStore strips nested undefined properties cleanly.
+  const stateStore = createStateStore(strictFirestore);
+  await stateStore.transact("device:test", (s) => {
+    s.commands = [
+      {
+        id: "cmd-1",
+        status: "pending",
+        result: undefined,
+        error: undefined,
+      },
+    ];
+  });
+  expect(
+    await stateStore.read("device:test", (s) => s.commands[0].id),
+  ).toBe("cmd-1");
+
+  // 2. DeviceStore: no phantom docs on unknown IDs, and 409 on re-enabling revoked device.
+  const deviceStore = createDeviceStore(strictFirestore);
+  expect(await deviceStore.update("missing-dev", { model: "Ghost" })).toBeNull();
+  await deviceStore.incrementSentCount("missing-dev", 3);
+  await deviceStore.incrementReceivedCount("missing-dev", 2);
+  expect(getColMap("devices").size).toBe(0);
+
+  const dev = await deviceStore.create({
+    enabled: true,
+    fcmToken: "tok",
+    apiKeyHash: "hash-1",
+  });
+  await deviceStore.update(dev.id, { enabled: false, apiKeyHash: null });
+  let reenableErr: unknown;
+  try {
+    await deviceStore.update(dev.id, { enabled: true });
+  } catch (e) {
+    reenableErr = e;
+  }
+  expect(reenableErr).toBeInstanceOf(HttpError);
+  expect((reenableErr as HttpError).status).toBe(409);
+
+  // 3. SmsStore: undefined message normalized to null, no phantom docs, limit=200 + empty-page short-circuit, atomic transitionStatus + MMS rollup!
+  const smsStore = createSmsStore(strictFirestore);
+  expect(await smsStore.update("missing-sms", { status: "sent" })).toBeNull();
+  expect(await smsStore.updateBatch("missing-batch", { status: "failed" })).toBeNull();
+  expect(getColMap("sms").size).toBe(0);
+  expect(getColMap("sms_batches").size).toBe(0);
+
+  offsetQueriesExecuted = 0;
+  const emptyList = await smsStore.listByDevice(dev.id, { page: 5, limit: 500 });
+  expect(emptyList.meta.limit).toBe(200);
+  expect(emptyList.data).toEqual([]);
+  expect(offsetQueriesExecuted).toBe(0); // Short-circuited without executing paged query!
+
+  const batch = await smsStore.createBatch({
+    deviceId: dev.id,
+    message: undefined as unknown as null,
+    recipientCount: 2,
+    recipientPreview: "+1, +2",
+  });
+  expect(batch.message).toBeNull();
+
+  const mms1 = await smsStore.create({
+    deviceId: dev.id,
+    smsBatchId: batch.id,
+    message: "",
+    attachments: [{ id: "m1", contentType: "image/png", name: "a.png", size: 10 }],
+    type: "SENT",
+    recipient: "+15550001",
+  });
+  const mms2 = await smsStore.create({
+    deviceId: dev.id,
+    smsBatchId: batch.id,
+    message: "",
+    attachments: [{ id: "m1", contentType: "image/png", name: "a.png", size: 10 }],
+    type: "SENT",
+    recipient: "+15550002",
+  });
+
+  // First "sent" on mms1 transitions; duplicate "sent" fills missing sentAt with transitioned=false!
+  const t1 = await smsStore.transitionStatus!({
+    deviceId: dev.id,
+    smsId: mms1.id,
+    requestedBatchId: null,
+    status: "sent",
+    patch: { status: "sent" },
+  });
+  expect(t1.transitioned).toBe(true);
+  expect((await smsStore.getBatchById(batch.id))?.status).toBe("pending");
+
+  const t1Dup = await smsStore.transitionStatus!({
+    deviceId: dev.id,
+    smsId: mms1.id,
+    requestedBatchId: null,
+    status: "sent",
+    patch: { status: "sent", sentAt: new Date(5000) },
+    sentAt: new Date(5000),
+  });
+  expect(t1Dup.transitioned).toBe(false);
+  expect(t1Dup.sms.sentAt?.getTime()).toBe(5000);
+
+  // mms2 reaching "sent" settles the MMS batch to "completed"!
+  const t2 = await smsStore.transitionStatus!({
+    deviceId: dev.id,
+    smsId: mms2.id,
+    requestedBatchId: batch.id,
+    status: "sent",
+    patch: { status: "sent", sentAt: new Date(6000) },
+    sentAt: new Date(6000),
+  });
+  expect(t2.transitioned).toBe(true);
+  const settledBatch = await smsStore.getBatchById(batch.id);
+  expect(settledBatch?.status).toBe("completed");
+  expect(settledBatch?.successCount).toBe(2);
+  expect(settledBatch?.completedAt).toBeInstanceOf(Date);
+
+  // Out-of-range page (>= totalPages) also short-circuits OFFSET query!
+  offsetQueriesExecuted = 0;
+  const pageOut = await smsStore.listByDevice(dev.id, { page: 3, limit: 2 });
+  expect(pageOut.meta.total).toBe(2);
+  expect(pageOut.data).toEqual([]);
+  expect(offsetQueriesExecuted).toBe(0);
+
+  // 4. WebhookStore: no phantom docs, limit=200 + empty short-circuit, aborted filter, claimDueNotifications lease, terminal update guard!
+  const webhookStore = createWebhookStore(strictFirestore);
+  expect(await webhookStore.updateSubscription("missing-sub", { isActive: false })).toBeNull();
+  await webhookStore.updateNotification("missing-notif", { deliveryAttemptCount: 1 });
+  expect(getColMap("webhook_subscriptions").size).toBe(0);
+  expect(getColMap("webhook_notifications").size).toBe(0);
+
+  offsetQueriesExecuted = 0;
+  const emptyNotifs = await webhookStore.listNotifications({ page: 2, limit: 500 });
+  expect(emptyNotifs.meta.limit).toBe(200);
+  expect(offsetQueriesExecuted).toBe(0);
+
+  const sub = await webhookStore.createSubscription({
+    deliveryUrl: "https://example.com/hook",
+    signingSecret: "sec",
+    events: ["message.sent"],
+  });
+  const dueNotif = await webhookStore.createNotification({
+    webhookSubscriptionId: sub.id,
+    event: "message.sent",
+    payload: { event: "message.sent" },
+    nextDeliveryAttemptAt: new Date(Date.now() - 1000),
+  });
+  const abortedNotif = await webhookStore.createNotification({
+    webhookSubscriptionId: sub.id,
+    event: "message.sent",
+    payload: { event: "message.sent" },
+    nextDeliveryAttemptAt: new Date(Date.now() - 1000),
+  });
+  await webhookStore.updateNotification(abortedNotif.id, {
+    deliveryAttemptAbortedAt: new Date(),
+  });
+
+  // Aborted notification is excluded by listDueNotifications AND protected against subsequent updateNotification!
+  const dueBeforeLease = await webhookStore.listDueNotifications(10);
+  expect(dueBeforeLease.map((n) => n.id)).toEqual([dueNotif.id]);
+
+  await webhookStore.updateNotification(abortedNotif.id, {
+    deliveryAttemptCount: 99,
+  });
+  expect(getColMap("webhook_notifications").get(abortedNotif.id)?.deliveryAttemptCount).toBe(0);
+
+  // claimDueNotifications leases dueNotif once; second claim returns []!
+  const leased1 = await webhookStore.claimDueNotifications!(10, 60_000);
+  expect(leased1.map((n) => n.id)).toEqual([dueNotif.id]);
+  const leased2 = await webhookStore.claimDueNotifications!(10, 60_000);
+  expect(leased2).toEqual([]);
+
+  // Per-subscription fair claimDueNotifications: caps maxPerSubscription, skips excludeSubscriptionIds, and interleaves round-robin!
+  const sub2 = await webhookStore.createSubscription({
+    deliveryUrl: "https://example.com/hook-2",
+    signingSecret: "sec-2",
+    events: ["message.sent"],
+  });
+  const sub3 = await webhookStore.createSubscription({
+    deliveryUrl: "https://example.com/hook-3",
+    signingSecret: "sec-3",
+    events: ["message.sent"],
+  });
+  const fairDueAt = new Date(Date.now() - 2_000);
+  for (let i = 0; i < 4; i++) {
+    await webhookStore.createNotification({
+      webhookSubscriptionId: sub.id,
+      event: "message.sent",
+      payload: { sub: 1, i },
+      nextDeliveryAttemptAt: fairDueAt,
+    });
+    await webhookStore.createNotification({
+      webhookSubscriptionId: sub2.id,
+      event: "message.sent",
+      payload: { sub: 2, i },
+      nextDeliveryAttemptAt: new Date(fairDueAt.getTime() + i),
+    });
+    await webhookStore.createNotification({
+      webhookSubscriptionId: sub3.id,
+      event: "message.sent",
+      payload: { sub: 3, i },
+      nextDeliveryAttemptAt: new Date(fairDueAt.getTime() + 10 + i),
+    });
+  }
+  const fairLeased = await webhookStore.claimDueNotifications!(10, 60_000, {
+    maxPerSubscription: 2,
+    excludeSubscriptionIds: [sub.id],
+  });
+  expect(fairLeased.map((n) => n.webhookSubscriptionId)).toEqual([
+    sub2.id,
+    sub3.id,
+    sub2.id,
+    sub3.id,
+  ]);
+
+  // 5. Atomic receiveInbound + transitionStatus webhook enqueueing & canEnqueueWebhooksWith on strictFirestore
+  expect(smsStore.canEnqueueWebhooksWith!(webhookStore)).toBe(true);
+  expect(
+    smsStore.canEnqueueWebhooksWith!({
+      ...webhookStore,
+    }),
+  ).toBe(false);
+
+  const inboundDev = await deviceStore.create({
+    enabled: true,
+    fcmToken: "tok-inbound",
+    apiKeyHash: "hash-inbound",
+  });
+  const inboundSub = await webhookStore.createSubscription({
+    deliveryUrl: "https://example.com/fs-atomic-hook",
+    signingSecret: "sec-atomic",
+    events: ["message.received", "message.delivered"],
+  });
+
+  const explicitInboundId = crypto.randomUUID();
+  const recv1 = await smsStore.receiveInbound!({
+    id: explicitInboundId,
+    explicitSmsId: true,
+    deduplicateByTimestamp: true,
+    deviceId: inboundDev.id,
+    sender: "+15559000001",
+    message: "atomic firestore inbound",
+    subject: null,
+    attachments: null,
+    receivedAt: new Date(1700000500000),
+    atomicWebhookEvent: "message.received",
+  });
+  expect(recv1.created).toBe(true);
+  expect(recv1.webhooksEnqueued).toBe(true);
+
+  // Duplicate by explicit smsId does not re-create row, re-increment count, or re-enqueue webhook
+  const recvDup = await smsStore.receiveInbound!({
+    id: explicitInboundId,
+    explicitSmsId: true,
+    deduplicateByTimestamp: true,
+    deviceId: inboundDev.id,
+    sender: "+15559000001",
+    message: "atomic firestore inbound",
+    subject: null,
+    attachments: null,
+    receivedAt: new Date(1700000500000),
+    atomicWebhookEvent: "message.received",
+  });
+  expect(recvDup.created).toBe(false);
+  expect(recvDup.sms.id).toBe(explicitInboundId);
+
+  // Duplicate by timestamp (new generated id, explicitSmsId: false, deduplicateByTimestamp: true)
+  const recvTsDup = await smsStore.receiveInbound!({
+    id: crypto.randomUUID(),
+    explicitSmsId: false,
+    deduplicateByTimestamp: true,
+    deviceId: inboundDev.id,
+    sender: "+15559000001",
+    message: "atomic firestore inbound",
+    subject: null,
+    attachments: null,
+    receivedAt: new Date(1700000500000),
+    atomicWebhookEvent: "message.received",
+  });
+  expect(recvTsDup.created).toBe(false);
+  expect(recvTsDup.sms.id).toBe(explicitInboundId);
+  expect((await deviceStore.getById(inboundDev.id))?.receivedSmsCount).toBe(1);
+  expect(
+    (
+      await webhookStore.listNotifications({
+        webhookSubscriptionId: inboundSub.id,
+        event: "message.received",
+      })
+    ).meta.total,
+  ).toBe(1);
+
+  // Atomic transitionStatus webhook enqueueing (strict read-before-write)
+  const outboundForAtomic = await smsStore.create({
+    id: crypto.randomUUID(),
+    deviceId: inboundDev.id,
+    message: "outbound atomic",
+    type: "SENT",
+    recipient: "+15559000002",
+  });
+  const atomicDelivered = await smsStore.transitionStatus!({
+    deviceId: inboundDev.id,
+    smsId: outboundForAtomic.id,
+    requestedBatchId: null,
+    status: "delivered",
+    patch: { status: "delivered", deliveredAt: new Date(1700000600000) },
+    atomicWebhookEvent: "message.delivered",
+  });
+  expect(atomicDelivered.transitioned).toBe(true);
+  expect(atomicDelivered.webhooksEnqueued).toBe(true);
+  expect(
+    (
+      await webhookStore.listNotifications({
+        webhookSubscriptionId: inboundSub.id,
+        event: "message.delivered",
+      })
+    ).meta.total,
+  ).toBe(1);
+
+  // 6. Firestore listStalePendingSent keyset cursor pagination across 530 pending SENT docs
+  const cursorDev = await deviceStore.create({
+    enabled: true,
+    fcmToken: "tok-cursor",
+    apiKeyHash: "hash-cursor",
+  });
+  const staleReqAt = new Date(Date.now() - 10_000);
+  const created530 = await smsStore.createBatchWithMessages!(
+    {
+      deviceId: cursorDev.id,
+      message: "530 cursor test",
+      recipientCount: 530,
+      recipientPreview: "+15550000 (+529)",
+    },
+    Array.from({ length: 530 }, (_, i) => ({
+      deviceId: cursorDev.id,
+      message: `fs-msg-${i}`,
+      type: "SENT" as const,
+      recipient: `+15559${String(i).padStart(4, "0")}`,
+      status: "pending",
+      requestedAt: staleReqAt,
+    })),
+  );
+  expect(created530.messages).toHaveLength(530);
+
+  const collectedIds: string[] = [];
+  let fsCursor: { createdAt: Date; id: string } | undefined;
+  while (true) {
+    const page = await smsStore.listStalePendingSent!(
+      cursorDev.id,
+      new Date(Date.now() - 2_000),
+      250,
+      fsCursor,
+    );
+    if (page.length === 0) break;
+    collectedIds.push(...page.map((m) => m.id));
+    const last = page[page.length - 1]!;
+    fsCursor = { createdAt: last.createdAt, id: last.id };
+    if (page.length < 250) break;
+  }
+  expect(collectedIds).toHaveLength(530);
+  expect(new Set(collectedIds).size).toBe(530);
 });

@@ -145,6 +145,13 @@ class SignalsEngine internal constructor(private val deps: Dependencies) {
     private val lock = Any()
     private val detector = SignalsChangeDetector()
     private val checkQueued = AtomicBoolean(false)
+    private val cacheRefreshQueued = AtomicBoolean(false)
+
+    @Volatile
+    private var cachedSnapshot: JsonObject? = null
+
+    @Volatile
+    private var cachedSnapshotAtMs: Long = Long.MIN_VALUE
 
     @Volatile
     private var host: GatewayRuntime? = null
@@ -178,7 +185,7 @@ class SignalsEngine internal constructor(private val deps: Dependencies) {
             updateRegistrationLocked()
         }
         updateSetupAlert()
-        if (enabled() && granted) scheduleCheck()
+        if (enabled()) scheduleCheck()
     }
 
     fun enabled(): Boolean = deps.getEnabled()
@@ -186,11 +193,17 @@ class SignalsEngine internal constructor(private val deps: Dependencies) {
     fun setEnabled(value: Boolean) {
         deps.setEnabled(value)
         synchronized(lock) {
-            if (!value) detector.reset()
+            if (!value) {
+                detector.reset()
+                cachedSnapshot = null
+                cachedSnapshotAtMs = Long.MIN_VALUE
+            }
             updateRegistrationLocked()
         }
         updateSetupAlert()
-        if (value && running && granted) scheduleCheck()
+        if (value) {
+            if (running) scheduleCheck() else scheduleCacheRefreshAsync()
+        }
     }
 
     fun grants(granted: Boolean) {
@@ -207,14 +220,14 @@ class SignalsEngine internal constructor(private val deps: Dependencies) {
 
     fun refreshNow() {
         updateSetupAlert()
-        if (running && enabled() && granted) scheduleCheck()
+        if (running && enabled()) scheduleCheck()
     }
 
     /** Collects a live snapshot on the background worker and delivers it (or `null` on failure) on the main thread. */
     fun snapshotAsync(callback: (JsonObject?) -> Unit) {
         deps.worker.execute {
             val snap = try {
-                deps.collectSnapshot()
+                deps.collectSnapshot().also { recordCachedSnapshot(it) }
             } catch (_: Exception) {
                 null
             }
@@ -227,7 +240,7 @@ class SignalsEngine internal constructor(private val deps: Dependencies) {
         return when (type) {
             "signals.status" -> {
                 LogQuery.validateStatusParams(params)
-                deps.collectSnapshot()
+                deps.collectSnapshot().also { recordCachedSnapshot(it) }
             }
             "signals.call_log" -> {
                 val query = LogQuery.parseCallLogQuery(params)
@@ -257,19 +270,37 @@ class SignalsEngine internal constructor(private val deps: Dependencies) {
                 )
             }
         }
-        val snap = deps.collectSnapshot()
+        val nowMs = try { deps.elapsedRealtimeMs() } catch (_: Exception) { 0L }
+        if (cachedSnapshot == null || nowMs - cachedSnapshotAtMs >= 20_000L) {
+            if (running) scheduleCheck() else scheduleCacheRefreshAsync()
+        }
+        val hasPhonePerm = deps.hasPhoneState()
+        val hasCallLogPerm = deps.hasCallLogPermission()
+        val hasSmsLogPerm = deps.hasSmsLogPermission()
+        val snap = cachedSnapshot ?: JsonObject()
         val status = when {
             !granted -> "waiting_for_grant"
-            !deps.hasPhoneState() -> "needs_phone_permission"
+            !hasPhonePerm -> "needs_phone_permission"
             else -> "ready"
         }
-        return StatusModels.buildCompactHealth(true, status, snap)
+        return StatusModels.buildCompactHealth(true, status, snap).apply {
+            add(
+                "permissions",
+                JsonObject().apply {
+                    addProperty("phoneState", hasPhonePerm)
+                    addProperty("callLog", hasCallLogPerm)
+                    addProperty("smsLog", hasSmsLogPerm)
+                },
+            )
+        }
     }
 
     fun stop() {
         synchronized(lock) {
             running = false
             granted = false
+            cachedSnapshot = null
+            cachedSnapshotAtMs = Long.MIN_VALUE
             detector.reset()
             updateRegistrationLocked()
         }
@@ -313,10 +344,32 @@ class SignalsEngine internal constructor(private val deps: Dependencies) {
         }
     }
 
+    private fun recordCachedSnapshot(snap: JsonObject) {
+        if (!enabled()) return
+        cachedSnapshot = snap
+        cachedSnapshotAtMs = try { deps.elapsedRealtimeMs() } catch (_: Exception) { 0L }
+    }
+
+    private fun scheduleCacheRefreshAsync() {
+        if (!enabled()) return
+        if (cacheRefreshQueued.compareAndSet(false, true)) {
+            deps.worker.execute {
+                cacheRefreshQueued.set(false)
+                if (!enabled()) return@execute
+                try {
+                    recordCachedSnapshot(deps.collectSnapshot())
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
     private fun checkAndEmit() {
         updateSetupAlert()
-        if (!running || !enabled() || !granted) return
+        if (!running || !enabled()) return
         val snap = deps.collectSnapshot()
+        recordCachedSnapshot(snap)
+        if (!granted) return
         val summary = SignalsChangeDetector.SnapshotSummary.fromSnapshot(snap)
         val nowMs = deps.elapsedRealtimeMs()
         val reason = synchronized(lock) {

@@ -56,4 +56,40 @@ class MediaContractTest {
         assertArrayEquals(hex("ffff7e8000"), Pcmu.encode(hex("00000100f8ff7d7d8382")))
         assertArrayEquals(hex("00000000f8ff7c7d8482"), Pcmu.decode(hex("ffff7e8000")))
     }
+
+    @Test fun rawAudioEnforces10sInitialConsumerAttachTimeout30sIdleTimeoutAndGracefulWsClose() {
+        val t0 = 1_000_000_000L
+        // Unattached raw audio times out right after 10s when receivedFrames == 0.
+        assertNull(CallMedia.checkRawOrRemoteTimeout(true, rawMode = true, receivedFrames = 0, attachedAtNs = t0, lastAudioNs = t0, nowNs = t0 + 9_900_000_000L))
+        assertEquals(
+            "No audio consumer attached within 10 seconds",
+            CallMedia.checkRawOrRemoteTimeout(true, rawMode = true, receivedFrames = 0, attachedAtNs = t0, lastAudioNs = t0, nowNs = t0 + 10_000_000_001L),
+        )
+        // Once at least 1 remote PCM frame has arrived, the 30s mid-call remote audio timeout applies.
+        assertNull(CallMedia.checkRawOrRemoteTimeout(true, rawMode = true, receivedFrames = 1, attachedAtNs = t0, lastAudioNs = t0, nowNs = t0 + 25_000_000_000L))
+        assertEquals(
+            "No remote audio for 30 seconds",
+            CallMedia.checkRawOrRemoteTimeout(true, rawMode = true, receivedFrames = 1, attachedAtNs = t0, lastAudioNs = t0, nowNs = t0 + 30_000_000_001L),
+        )
+
+        val events = ArrayList<String>()
+        val fakeWs = java.lang.reflect.Proxy.newProxyInstance(
+            okhttp3.WebSocket::class.java.classLoader,
+            arrayOf(okhttp3.WebSocket::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "close" -> {
+                    events.add("close:${args[0]}:${args[1]}")
+                    true
+                }
+                "cancel" -> {
+                    events.add("cancel")
+                    null
+                }
+                else -> null
+            }
+        } as okhttp3.WebSocket
+        CallMedia.closeWebSocketGracefully(fakeWs, cancelDelayMs = 0L)
+        assertEquals(listOf("close:1000:Call ended", "cancel"), events)
+    }
 }

@@ -251,4 +251,219 @@ class AdbMdnsTest {
         discoverListeners[2].onDiscoveryStarted(AdbMdns.TLS_CONNECT)
         assertEquals(listOf(discoverListeners[1], discoverListeners[2]), stoppedListeners)
     }
+
+    @Test
+    fun staleCachedPortBouncesDiscoveryDeduplicatesCancelsOnStopAndHandlesSameServiceRestart() {
+        val loopback = InetAddress.getByName("127.0.0.1")
+        val scheduledTasks = ArrayDeque<Runnable>()
+        val cancelledCount = AtomicInteger(0)
+        val discoverListeners = ArrayList<NsdManager.DiscoveryListener>()
+        val stoppedListeners = ArrayList<NsdManager.DiscoveryListener>()
+        val resolveCalls = AtomicInteger(0)
+        val dummyInfo = android.net.nsd.NsdServiceInfo()
+        val emitted = ArrayList<Pair<String, Int>>()
+
+        // Allocate a closed stale port and an actively bound live port.
+        val stalePort: Int
+        ServerSocket(0, 1, loopback).use { s -> stalePort = s.localPort }
+
+        ServerSocket(0, 1, loopback).use { liveSocket ->
+            val livePort = liveSocket.localPort
+            lateinit var mdns: AdbMdns
+
+            val fakeBackend = object : AdbMdns.NsdBackend {
+                override fun discoverServices(serviceType: String, listener: NsdManager.DiscoveryListener) {
+                    discoverListeners.add(listener)
+                    listener.onDiscoveryStarted(serviceType)
+                }
+
+                override fun stopServiceDiscovery(listener: NsdManager.DiscoveryListener) {
+                    stoppedListeners.add(listener)
+                }
+
+                override fun resolveService(
+                    serviceInfo: android.net.nsd.NsdServiceInfo,
+                    listener: NsdManager.ResolveListener,
+                ) {
+                    val call = resolveCalls.incrementAndGet()
+                    // Call 1 serves stale cached port; call 2 (after discovery bounce) serves livePort!
+                    val portToReturn = if (call == 1) stalePort else livePort
+                    mdns.handleResolvedCandidate(
+                        expectedGen = mdns.currentGenerationForTest(),
+                        serviceName = "adb-TEST-stale",
+                        addr = loopback,
+                        port = portToReturn,
+                    )
+                    listener.onResolveFailed(serviceInfo, NsdManager.FAILURE_INTERNAL_ERROR)
+                }
+            }
+
+            mdns = AdbMdns(
+                nsdBackend = fakeBackend,
+                serviceType = AdbMdns.TLS_CONNECT,
+                onEndpointChanged = { h, p -> emitted.add(h to p) },
+                retryScheduler = { _, r ->
+                    scheduledTasks.addLast(r)
+                    Runnable {
+                        cancelledCount.incrementAndGet()
+                        scheduledTasks.remove(r)
+                    }
+                },
+            )
+
+            mdns.start()
+            assertEquals(1, discoverListeners.size)
+            val gen1 = mdns.currentGenerationForTest()
+
+            // Initial onServiceFound from stale NSD cache:
+            discoverListeners[0].onServiceFound(dummyInfo)
+            assertTrue("Stale closed port must not be emitted", emitted.isEmpty())
+            assertEquals("Stale local port must schedule discovery bounce #1", 1, scheduledTasks.size)
+
+            // Duplicate stale resolution in the same generation MUST NOT schedule a second bounce!
+            mdns.handleResolvedCandidate(gen1, "adb-TEST-stale", loopback, stalePort)
+            assertEquals("Duplicate stale resolution must be deduplicated", 1, scheduledTasks.size)
+
+            // Bounce #1 -> restarts discoverServices (stops listener[0], starts listener[1])!
+            scheduledTasks.removeFirst().run()
+            assertEquals(2, discoverListeners.size)
+            assertEquals(listOf(discoverListeners[0]), stoppedListeners)
+
+            // Late resolution from superseded gen1 must be completely ignored!
+            mdns.handleResolvedCandidate(gen1, "adb-TEST-stale", loopback, livePort)
+            assertTrue("Superseded generation resolution must be ignored", emitted.isEmpty())
+
+            // Late onDiscoveryStopped from listener[0] must NOT kill listener[1]!
+            discoverListeners[0].onDiscoveryStopped(AdbMdns.TLS_CONNECT)
+            assertTrue(mdns.isRunningForTest())
+
+            // Fresh onServiceFound on listener[1] resolves call 2 -> livePort -> emitted!
+            discoverListeners[1].onServiceFound(dummyInfo)
+            assertEquals(listOf("127.0.0.1" to livePort), emitted)
+            assertTrue("No further stale bounces scheduled once resolved", scheduledTasks.isEmpty())
+
+            // If the SAME activeServiceName later resolves to a closed port (e.g. adbd restarted
+            // before onServiceLost), activeServiceName clears, loss is emitted, and a bounce is scheduled!
+            val gen2 = mdns.currentGenerationForTest()
+            mdns.handleResolvedCandidate(gen2, "adb-TEST-stale", loopback, stalePort)
+            assertEquals(listOf("127.0.0.1" to livePort, "" to -1), emitted)
+            assertEquals(1, scheduledTasks.size)
+
+            // stop() immediately cancels any pending scheduled bounce callback!
+            mdns.stop()
+            assertEquals(0, scheduledTasks.size)
+            assertTrue(cancelledCount.get() >= 1)
+        }
+    }
+
+    @Test
+    fun onStopDiscoveryFailedDoesNotReinvokeStopServiceDiscovery() {
+        val discoverListeners = ArrayList<NsdManager.DiscoveryListener>()
+        val stopCalls = AtomicInteger(0)
+
+        val fakeBackend = object : AdbMdns.NsdBackend {
+            override fun discoverServices(serviceType: String, listener: NsdManager.DiscoveryListener) {
+                discoverListeners.add(listener)
+            }
+
+            override fun stopServiceDiscovery(listener: NsdManager.DiscoveryListener) {
+                stopCalls.incrementAndGet()
+            }
+
+            override fun resolveService(
+                serviceInfo: android.net.nsd.NsdServiceInfo,
+                listener: NsdManager.ResolveListener,
+            ) {}
+        }
+
+        val mdns = AdbMdns(
+            nsdBackend = fakeBackend,
+            serviceType = AdbMdns.TLS_CONNECT,
+            onEndpointChanged = { _, _ -> },
+        )
+
+        mdns.start()
+        assertEquals(1, discoverListeners.size)
+        discoverListeners[0].onDiscoveryStarted(AdbMdns.TLS_CONNECT)
+        assertTrue(mdns.isRunningForTest())
+
+        // onStopDiscoveryFailed must clean up state WITHOUT re-calling stopServiceDiscovery (no infinite loop!).
+        discoverListeners[0].onStopDiscoveryFailed(AdbMdns.TLS_CONNECT, NsdManager.FAILURE_INTERNAL_ERROR)
+        assertEquals("onStopDiscoveryFailed must never re-invoke stopServiceDiscovery", 0, stopCalls.get())
+        assertFalse(mdns.isRunningForTest())
+
+        // A subsequent start() succeeds cleanly on the same instance.
+        mdns.start()
+        assertTrue(mdns.isRunningForTest())
+        assertEquals(2, discoverListeners.size)
+    }
+
+    @Test
+    fun serialResolveQueuePerItemTimeoutAdvancesQueueIgnoresLateCallbacksAndCancelsOnClear() {
+        data class ScheduledTimer(val delayMs: Long, val action: Runnable, var cancelled: Boolean = false)
+
+        val timers = ArrayList<ScheduledTimer>()
+        val startOrder = ArrayList<String>()
+        val resolvedOrder = ArrayList<String>()
+        val pendingCallbacks = ArrayDeque<Pair<String, SerialResolveQueue.ResolveCallback<String>>>()
+
+        val queue = SerialResolveQueue<String>(
+            isRunning = { true },
+            onResolvedItem = { resolvedOrder.add(it) },
+            startResolve = { item, cb ->
+                startOrder.add(item)
+                pendingCallbacks.addLast(item to cb)
+            },
+            timeoutScheduler = { delayMs, action ->
+                val t = ScheduledTimer(delayMs, action)
+                timers.add(t)
+                Runnable { t.cancelled = true }
+            },
+            resolveTimeoutMs = 3_500L,
+        )
+
+        // Enqueue 3 items: svc-hung starts immediately and schedules timer[0].
+        queue.enqueue("svc-hung")
+        queue.enqueue("svc-next")
+        queue.enqueue("svc-third")
+        assertEquals(listOf("svc-hung"), startOrder)
+        assertEquals(1, timers.size)
+        assertEquals(3_500L, timers[0].delayMs)
+        assertFalse(timers[0].cancelled)
+
+        val (hungItem, hungCb) = pendingCallbacks.removeFirst()
+        assertEquals("svc-hung", hungItem)
+
+        // Simulate timeout firing for svc-hung -> must immediately advance to svc-next (timer[1])!
+        timers[0].action.run()
+        assertEquals(listOf("svc-hung", "svc-next"), startOrder)
+        assertEquals(2, timers.size)
+        assertFalse(timers[1].cancelled)
+        assertTrue(resolvedOrder.isEmpty())
+
+        // Late onResolved AND late onFailed from timed-out svc-hung MUST be completely ignored
+        // and MUST NOT cancel svc-next's timer or prematurely advance to svc-third!
+        hungCb.onResolved("svc-hung")
+        hungCb.onFailed("svc-hung", NsdManager.FAILURE_ALREADY_ACTIVE)
+        assertTrue("Timed-out item must not be delivered on late onResolved", resolvedOrder.isEmpty())
+        assertEquals("Late callbacks must not advance queue past svc-next", listOf("svc-hung", "svc-next"), startOrder)
+        assertFalse("svc-next timeout must remain active", timers[1].cancelled)
+
+        // Normal completion of svc-next cancels timer[1], delivers svc-next, and starts svc-third (timer[2]).
+        val (nextItem, nextCb) = pendingCallbacks.removeFirst()
+        assertEquals("svc-next", nextItem)
+        nextCb.onResolved("svc-next")
+        assertTrue("Completing svc-next must cancel its timeout", timers[1].cancelled)
+        assertEquals(listOf("svc-next"), resolvedOrder)
+        assertEquals(listOf("svc-hung", "svc-next", "svc-third"), startOrder)
+        assertEquals(3, timers.size)
+        assertFalse(timers[2].cancelled)
+
+        // clear() while svc-third is in-flight MUST cancel timer[2] and ignore late callbacks.
+        val (_, thirdCb) = pendingCallbacks.removeFirst()
+        queue.clear()
+        assertTrue("clear() must cancel pending resolve timeout", timers[2].cancelled)
+        thirdCb.onResolved("svc-third")
+        assertEquals(listOf("svc-next"), resolvedOrder)
+    }
 }

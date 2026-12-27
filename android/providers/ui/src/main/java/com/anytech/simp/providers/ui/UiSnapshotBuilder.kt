@@ -75,6 +75,21 @@ internal object UiSnapshotBuilder {
 
     fun utf8Bytes(obj: JsonObject): Int = obj.toString().toByteArray(StandardCharsets.UTF_8).size
 
+    fun extractNormalizedHint(node: UiNodeRef, apiLevel: Int): String? =
+        if (apiLevel >= 26) node.rawHintText?.takeIf { it.isNotEmpty() } else null
+
+    fun extractNormalizedText(node: UiNodeRef, apiLevel: Int): String? =
+        if (node.password) {
+            null // Password redaction & oracle protection: raw text is never stored or matched.
+        } else if (apiLevel >= 26 && node.showingHintText) {
+            null
+        } else {
+            node.rawText?.takeIf { it.isNotEmpty() }
+        }
+
+    fun extractNormalizedDesc(node: UiNodeRef): String? =
+        node.contentDescription?.takeIf { it.isNotEmpty() }
+
     fun buildSnapshot(
         backend: UiBackend,
         selfPackage: String,
@@ -295,16 +310,10 @@ internal object UiSnapshotBuilder {
 
         state.totalScanned++
 
-        val hintText = if (apiLevel >= 26) node.rawHintText?.takeIf { it.isNotEmpty() } else null
+        val hintText = extractNormalizedHint(node, apiLevel)
         val isPassword = node.password
-        val cleanText = if (isPassword) {
-            null // Password redaction & oracle protection: raw text is never stored or matched.
-        } else if (apiLevel >= 26 && node.showingHintText) {
-            null
-        } else {
-            node.rawText?.takeIf { it.isNotEmpty() }
-        }
-        val desc = node.contentDescription?.takeIf { it.isNotEmpty() }
+        val cleanText = extractNormalizedText(node, apiLevel)
+        val desc = extractNormalizedDesc(node)
         val rid = node.resourceId?.takeIf { it.isNotEmpty() }
         val cls = node.className
         val clickable = node.clickable
@@ -352,6 +361,7 @@ internal object UiSnapshotBuilder {
                 password = isPassword,
                 children = childNodes,
                 ref = if (retainRefs) node else null,
+                wasVisible = visible,
             )
             if (retainRefs) retainedRefs.add(node)
             flat.add(selfNode) // Pre-order: parent strictly precedes children.

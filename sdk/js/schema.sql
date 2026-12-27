@@ -5,7 +5,7 @@ create extension if not exists "pgcrypto";
 
 create table if not exists devices (
   id uuid primary key default gen_random_uuid(),
-  enabled boolean not null default false,
+  enabled boolean not null default true,
   fcm_token text,
   api_key_hash text,
   brand text,
@@ -23,6 +23,8 @@ create table if not exists devices (
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
+
+create index if not exists devices_api_key_hash_idx on devices (api_key_hash);
 
 create table if not exists sms_batches (
   id uuid primary key default gen_random_uuid(),
@@ -66,6 +68,23 @@ create table if not exists sms (
 
 create index if not exists sms_device_type_created_idx
   on sms (device_id, type, created_at desc);
+
+create index if not exists sms_device_created_id_idx
+  on sms (device_id, created_at desc, id desc);
+
+create index if not exists sms_device_type_created_id_idx
+  on sms (device_id, type, created_at desc, id desc);
+
+create index if not exists sms_sms_batch_id_idx
+  on sms (sms_batch_id);
+
+create index if not exists sms_device_pending_sent_idx
+  on sms (device_id, created_at)
+  where type = 'SENT' and status = 'pending';
+
+create index if not exists sms_device_received_at_idx
+  on sms (device_id, received_at desc)
+  where type = 'RECEIVED';
 
 -- MMS. Re-applying this file upgrades a database created before MMS.
 alter table sms add column if not exists subject text;

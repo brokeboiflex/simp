@@ -9,6 +9,16 @@ export class HttpError extends Error {
   }
 }
 
+export class IndeterminateDispatchError extends Error {
+  constructor(
+    message = 'Indeterminate command dispatch',
+    options?: ErrorOptions,
+  ) {
+    super(message, options)
+    this.name = 'IndeterminateDispatchError'
+  }
+}
+
 export const badRequest = (message: string, extra?: Record<string, unknown>) =>
   new HttpError(400, message, { success: false, error: message, ...extra })
 
@@ -26,7 +36,12 @@ export const gone = (message: string) =>
 
 export const toResponse = (err: unknown): { status: number; body: unknown } => {
   if (err instanceof HttpError) {
-    return { status: err.status, body: err.body ?? { success: false, error: err.message } }
+    return {
+      status: err.status,
+      body: err.body
+        ? { success: false, error: err.message, ...err.body }
+        : { success: false, error: err.message },
+    }
   }
-  return { status: 500, body: { success: false, error: (err as Error)?.message ?? 'Internal error' } }
+  return { status: 500, body: { success: false, error: 'Internal server error' } }
 }

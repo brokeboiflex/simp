@@ -117,8 +117,18 @@ class VoiceSettingsActivity : AppCompatActivity() {
             }
         }
         val dialer = Step(null, "Select") {
-            check(Build.VERSION.SDK_INT >= 30) { "Voice calls need Android 11 or newer" }
-            startActivityForResult(getSystemService(RoleManager::class.java).createRequestRoleIntent(RoleManager.ROLE_DIALER), 71)
+            check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) { "Voice calls need Android 11 or newer" }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val rm = getSystemService(RoleManager::class.java)
+                if (rm != null) {
+                    startActivityForResult(rm.createRequestRoleIntent(RoleManager.ROLE_DIALER), 71)
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                val changeDialer = Intent(android.telecom.TelecomManager.ACTION_CHANGE_DEFAULT_DIALER)
+                    .putExtra(android.telecom.TelecomManager.EXTRA_CHANGE_DEFAULT_DIALER_PACKAGE_NAME, packageName)
+                startActivityForResult(changeDialer, 71)
+            }
         }
         val privileged = privilegedStep()
         val items = listOf(

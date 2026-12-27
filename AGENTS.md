@@ -1,14 +1,17 @@
 # Agent operating guide
 
-SIMP implements roadmap Phases 0–5 plus a bundled Wireless-ADB `uid 2000`
-privileged broker (`:privileged`). Phases 0–2 passed full live acceptance on one
-single-SIM Android 14 phone (SDK `0.3.0`, CLI/MCP `0.2.0`, Android `1.2.0` /
-`versionCode 3`, including Phase 2 `notifications.action`, device-event
-webhooks, live FCM wake on socketless pull, and `adb reboot` survival), and
-Phases 3 (`ui`), 4 (`screen`), and 5 (`data`) are implemented end-to-end across
-`spec/`, `sdk/js/`, `cli/`, `simp-mcp/`, and `android/` (dual-active-SIM and
-other Android/OEM images remain unverified). See `docs/phone-gateway.md` for
-setup and `docs/validation.md` for the tested boundary.
+SIMP implements roadmap Phases 0–6 plus a bundled Wireless-ADB `uid 2000`
+privileged broker (`:privileged`). Phases 0–6 and the bundled single-APK
+Wireless-ADB `uid 2000` broker passed full live acceptance on one single-SIM
+Android 14 phone (`Xiaomi 23129RN51X`, SDK `0.4.0`, CLI/MCP `0.3.0`, Android
+`1.3.0` / `versionCode 4`, including hands-free `adb reboot` and
+`MY_PACKAGE_REPLACED` `SimpBrokerMain` auto-start without external Shizuku,
+Phase 2 `notifications`/`signals` + FCM wake, Phase 3 `ui`, Phase 4 `screen`,
+Phase 5 `data`, 66-tool `simp-mcp` stdio, and live `sdk/js`, `sdk/python`, and
+`sdk/go` wire/handset interop; dual-active-SIM and other Android/OEM images
+remain unverified, and Protobuf/gRPC remains deferred per
+`spec/evaluations/protobuf.md`). See `docs/phone-gateway.md` for setup and
+`docs/validation.md` for the tested boundary.
 
 **Scope:** this repo builds branded, feature-selected phone apps
 (`tools/make-apk.sh --brand <b> --features sms,voice,notifications,signals,ui,screen,data [--release]`),
@@ -24,8 +27,9 @@ Key folders:
   `providers/notifications`, `providers/signals`, `providers/ui`,
   `providers/screen`, `providers/data`, and the `privileged` `uid 2000` broker
   (bundled Wireless-ADB pairing/auto-start with external Shizuku fallback).
-- `sdk/<language>/` — backend SDKs. Today: `sdk/js/`. Adding
-  `sdk/python/`, `sdk/go/`, … is expected.
+- `sdk/<language>/` — backend & client SDKs derived from `spec/`:
+  `sdk/js/` (`@brokeboiflex/simp`), `sdk/python/` (`simp-sdk`), and
+  `sdk/go/` (`github.com/brokeboiflex/simp/sdk/go`).
 - `simp-mcp/` — a standalone, Firebase-backed Sender backend packaged
   as a Model Context Protocol server. Uses Firestore for storage and
   FCM for messaging, so the only third-party service a user has to run
@@ -65,6 +69,17 @@ does not move.
   `FIREBASE_PRIVATE_KEY`)
 - Typecheck: `bunx tsc --noEmit`
 - Apply schema: `psql "$DATABASE_URL" -f schema.sql`
+
+### Python SDK (`sdk/python/`)
+
+- Install & sync: `cd sdk/python && uv sync --all-extras`
+- Typecheck: `cd sdk/python && uv run pyright`
+- Test: `cd sdk/python && uv run pytest` (set `SIMP_TEST_DATABASE_URL` to also run live PostgreSQL adapter tests)
+
+### Go SDK (`sdk/go/`)
+
+- Vet: `cd sdk/go && go vet ./...`
+- Test: `cd sdk/go && go test -race ./...` (set `SIMP_TEST_DATABASE_URL` to also run live PostgreSQL adapter tests)
 
 ### CLI (`cli/`)
 

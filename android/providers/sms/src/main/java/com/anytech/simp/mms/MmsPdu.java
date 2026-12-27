@@ -105,30 +105,55 @@ public final class MmsPdu {
         int i = 0;
         try {
             while (i < pdu.length) {
+                int prev = i;
                 int field = pdu[i++] & 0xFF;
-                if (field < 0x80) { i = skipText(pdu, i - 1); i = skipValue(pdu, i); continue; }
-                if (field == MESSAGE_TYPE) confirmation = (pdu[i] & 0xFF) == M_SEND_CONF;
-                else if (field == RESPONSE_STATUS) status = pdu[i] & 0xFF;
-                i = skipValue(pdu, i);
+                int next;
+                if (field < 0x80) {
+                    int afterName = skipText(pdu, prev);
+                    if (afterName <= prev || afterName >= pdu.length) return null;
+                    next = skipValue(pdu, afterName);
+                    if (next <= afterName || next > pdu.length) return null;
+                } else {
+                    if (i >= pdu.length) return null;
+                    if (field == MESSAGE_TYPE) confirmation = (pdu[i] & 0xFF) == M_SEND_CONF;
+                    else if (field == RESPONSE_STATUS) status = pdu[i] & 0xFF;
+                    next = skipValue(pdu, i);
+                    if (next <= prev || next > pdu.length) return null;
+                }
+                i = next;
             }
         } catch (ArrayIndexOutOfBoundsException e) { return null; }
         return confirmation ? status : null;
     }
 
-    // WSP field values: short length, length-quote plus uintvar length, text, or a short integer.
+    // WSP field values: short length, length-quote plus uintvar length (<= 5 octets per WAP-230 8.1.2), text, or a short integer.
     private static int skipValue(byte[] pdu, int i) {
+        if (i < 0 || i >= pdu.length) return -1;
         int first = pdu[i] & 0xFF;
-        if (first <= 0x1E) return i + 1 + first;
+        if (first <= 0x1E) {
+            if (first > pdu.length - (i + 1)) return -1;
+            return i + 1 + first;
+        }
         if (first == 0x1F) {
-            long length = 0; i++;
+            long length = 0;
+            i++;
+            int octets = 0;
             int b;
-            do { b = pdu[i++] & 0xFF; length = (length << 7) | (b & 0x7F); } while ((b & 0x80) != 0);
-            return (int) (i + length);
+            do {
+                if (i >= pdu.length || ++octets > 5) return -1;
+                b = pdu[i++] & 0xFF;
+                length = (length << 7) | (b & 0x7F);
+            } while ((b & 0x80) != 0);
+            if (length < 0 || length > pdu.length - i) return -1;
+            return i + (int) length;
         }
         if (first < 0x80) return skipText(pdu, i);
         return i + 1;
     }
-    private static int skipText(byte[] pdu, int i) { while (pdu[i] != 0) i++; return i + 1; }
+    private static int skipText(byte[] pdu, int i) {
+        while (i < pdu.length && pdu[i] != 0) i++;
+        return i < pdu.length ? i + 1 : -1;
+    }
 
     private static String smilElement(String contentType, String name) {
         if (contentType.startsWith("image/")) return "<img src=\"" + name + "\" region=\"Image\"/>";

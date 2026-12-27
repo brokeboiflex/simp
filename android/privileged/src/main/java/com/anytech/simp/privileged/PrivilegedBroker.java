@@ -1,9 +1,11 @@
 package com.anytech.simp.privileged;
 
 import android.Manifest;
+import android.annotation.SuppressLint;
 import android.content.ComponentName;
 import android.content.ContentResolver;
 import android.content.Context;
+import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.hardware.input.InputManager;
 import android.os.Binder;
@@ -66,8 +68,29 @@ public final class PrivilegedBroker extends IPrivilegedBroker.Stub {
         String readSymlinkTargetOrNull(String path) throws Exception;
         H openWriteNoFollow(String path) throws Exception;
         boolean isRegularFile(H handle) throws Exception;
+        String resolveOpenHandlePath(H handle) throws Exception;
         void ftruncate(H handle, long size) throws Exception;
         void close(H handle) throws Exception;
+    }
+
+    private static int cloexecFlag() {
+        return Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1 ? OsConstants.O_CLOEXEC : 0;
+    }
+
+    @SuppressLint("DiscouragedPrivateApi")
+    private static int extractRawFdReflective(FileDescriptor fd) {
+        if (fd == null) {
+            return -1;
+        }
+        try {
+            Method getInt = FileDescriptor.class.getDeclaredMethod("getInt$");
+            Object val = getInt.invoke(fd);
+            if (val instanceof Integer) {
+                return (Integer) val;
+            }
+        } catch (Throwable ignored) {
+        }
+        return -1;
     }
 
     private static final TruncateSyscalls<FileDescriptor> ANDROID_TRUNCATE_SYSCALLS =
@@ -88,13 +111,50 @@ public final class PrivilegedBroker extends IPrivilegedBroker.Stub {
 
                 @Override
                 public FileDescriptor openWriteNoFollow(String path) throws Exception {
-                    return Os.open(path, OsConstants.O_WRONLY | OsConstants.O_NOFOLLOW, 0);
+                    return Os.open(path, OsConstants.O_WRONLY | OsConstants.O_NOFOLLOW | cloexecFlag(), 0);
                 }
 
                 @Override
                 public boolean isRegularFile(FileDescriptor fd) throws Exception {
                     StructStat st = Os.fstat(fd);
                     return st != null && OsConstants.S_ISREG(st.st_mode);
+                }
+
+                @Override
+                public String resolveOpenHandlePath(FileDescriptor fd) throws Exception {
+                    int fdInt = -1;
+                    ParcelFileDescriptor dup = null;
+                    try {
+                        try {
+                            dup = ParcelFileDescriptor.dup(fd);
+                        } catch (Throwable ignored) {
+                        }
+                        if (dup != null) {
+                            fdInt = dup.getFd();
+                        }
+                        if (fdInt < 0) {
+                            fdInt = extractRawFdReflective(fd);
+                        }
+                        if (fdInt < 0) {
+                            throw new SecurityException("Unable to extract numeric fd for /proc/self/fd verification");
+                        }
+                        String resolved = Os.readlink("/proc/self/fd/" + fdInt);
+                        if (resolved == null || resolved.isEmpty() || !resolved.startsWith("/")) {
+                            throw new SecurityException("Unable to verify opened fd path via /proc/self/fd/" + fdInt);
+                        }
+                        return resolved;
+                    } catch (SecurityException se) {
+                        throw se;
+                    } catch (Throwable t) {
+                        throw new SecurityException("Unable to verify opened fd path via /proc/self/fd/" + fdInt, t);
+                    } finally {
+                        if (dup != null) {
+                            try {
+                                dup.close();
+                            } catch (Throwable ignored) {
+                            }
+                        }
+                    }
                 }
 
                 @Override
@@ -138,9 +198,84 @@ public final class PrivilegedBroker extends IPrivilegedBroker.Stub {
                 ownerPackageName,
                 shellContext,
                 ANDROID_TRUNCATE_SYSCALLS,
-                Collections.emptyList(),
+                resolveOwnerProtectedDirs(shellContext, ownerPackageName, ownerUid / PER_USER_RANGE),
                 true
         );
+    }
+
+    static Collection<String> resolveOwnerProtectedDirs(
+            Context shellContext,
+            String ownerPackageName,
+            int ownerUserId
+    ) {
+        if (shellContext == null || ownerPackageName == null || ownerPackageName.trim().isEmpty()) {
+            return Collections.emptyList();
+        }
+        Set<String> dirs = new LinkedHashSet<>();
+        ApplicationInfo appInfo = null;
+        try {
+            PackageManager pm = shellContext.getPackageManager();
+            if (pm != null) {
+                if (ownerUserId != 0) {
+                    try {
+                        Method getAsUser = pm.getClass().getMethod(
+                                "getApplicationInfoAsUser",
+                                String.class,
+                                int.class,
+                                int.class
+                        );
+                        Object resolved = getAsUser.invoke(pm, ownerPackageName, 0, ownerUserId);
+                        if (resolved instanceof ApplicationInfo) {
+                            appInfo = (ApplicationInfo) resolved;
+                        }
+                    } catch (Throwable ignored) {
+                    }
+                }
+                if (appInfo == null && ownerUserId == 0) {
+                    appInfo = pm.getApplicationInfo(ownerPackageName, 0);
+                }
+            }
+        } catch (Throwable ignored) {
+        }
+        if (appInfo == null) {
+            try {
+                Class<?> sm = Class.forName("android.os.ServiceManager");
+                IBinder pmBinder = (IBinder) sm.getMethod("getService", String.class).invoke(null, "package");
+                if (pmBinder != null) {
+                    Class<?> stub = Class.forName("android.content.pm.IPackageManager$Stub");
+                    Object iPm = stub.getMethod("asInterface", IBinder.class).invoke(null, pmBinder);
+                    if (iPm != null) {
+                        for (Method m : iPm.getClass().getMethods()) {
+                            if (!"getApplicationInfo".equals(m.getName())) continue;
+                            Class<?>[] p = m.getParameterTypes();
+                            if (p.length == 3 && p[0] == String.class && p[1] == long.class && p[2] == int.class) {
+                                Object r = m.invoke(iPm, ownerPackageName, 0L, ownerUserId);
+                                if (r instanceof ApplicationInfo) {
+                                    appInfo = (ApplicationInfo) r;
+                                    break;
+                                }
+                            } else if (p.length == 3 && p[0] == String.class && p[1] == int.class && p[2] == int.class) {
+                                Object r = m.invoke(iPm, ownerPackageName, 0, ownerUserId);
+                                if (r instanceof ApplicationInfo) {
+                                    appInfo = (ApplicationInfo) r;
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+        if (appInfo != null) {
+            if (appInfo.dataDir != null && !appInfo.dataDir.trim().isEmpty()) {
+                dirs.add(appInfo.dataDir);
+            }
+            if (appInfo.deviceProtectedDataDir != null && !appInfo.deviceProtectedDataDir.trim().isEmpty()) {
+                dirs.add(appInfo.deviceProtectedDataDir);
+            }
+        }
+        return dirs;
     }
 
     /** Direct unit-test factory exercising the real broker security checks without {@code Os} stubs. */
@@ -365,13 +500,46 @@ public final class PrivilegedBroker extends IPrivilegedBroker.Stub {
                 timeoutDisabled = (putRes.exitCode == 0);
             }
 
-            boolean xiaomiHint = !wssGranted && (isXiaomiBrand()
-                    || (grantError != null && grantError.toLowerCase(Locale.ROOT).contains("security")));
+            // Keep adb_enabled = 1 while SimpBrokerMain runs so turning off Wireless debugging
+            // (adb_wifi_enabled = 0) never triggers Android init's `stop adbd` (which SIGKILLs
+            // every PID in adbd's cgroup, including SimpBrokerMain).
+            boolean adbEnabled = false;
+            try {
+                Settings.Global.putInt(
+                        shell.getContentResolver(),
+                        Settings.Global.ADB_ENABLED,
+                        1
+                );
+                adbEnabled = Settings.Global.getInt(
+                        shell.getContentResolver(),
+                        Settings.Global.ADB_ENABLED,
+                        0
+                ) == 1;
+            } catch (Throwable ignored) {
+            }
+            if (!adbEnabled) {
+                ShellExecResult adbRes = execShellCommand(
+                        new String[]{"cmd", "settings", "put", "global", "adb_enabled", "1"},
+                        3000
+                );
+                try {
+                    adbEnabled = Settings.Global.getInt(
+                            shell.getContentResolver(),
+                            Settings.Global.ADB_ENABLED,
+                            0
+                    ) == 1 || adbRes.exitCode == 0;
+                } catch (Throwable ignored) {
+                    adbEnabled = (adbRes.exitCode == 0);
+                }
+            }
+
+            boolean xiaomiHint = !wssGranted && isXiaomiBrand() && hasMiuiSecurityCenter();
 
             JsonObject result = new JsonObject();
             result.addProperty("writeSecureSettings", wssGranted);
             result.addProperty("restrictedSettingsAllowed", restrictedAllowed);
             result.addProperty("adbTimeoutDisabled", timeoutDisabled);
+            result.addProperty("adbEnabled", adbEnabled);
             result.addProperty("xiaomiSecurityHint", xiaomiHint);
             if (grantError != null && !wssGranted) {
                 result.addProperty("error", grantError);
@@ -631,7 +799,7 @@ public final class PrivilegedBroker extends IPrivilegedBroker.Stub {
         return sb.toString();
     }
 
-    private static <H> void truncateWithSyscalls(
+    private <H> void truncateWithSyscalls(
             TruncateSyscalls<H> syscalls,
             String normalizedPath,
             String displayPath,
@@ -645,6 +813,28 @@ public final class PrivilegedBroker extends IPrivilegedBroker.Stub {
             }
             if (!syscalls.isRegularFile(handle)) {
                 throw new IllegalArgumentException("Path is not a regular file: " + displayPath);
+            }
+            // Post-open TOCTOU defense: verify the kernel-resolved path of the opened fd (via
+            // /proc/self/fd/<fd>) BEFORE calling ftruncate, closing the window where an
+            // intermediate directory was swapped to a symlink pointing into SIMP's private data.
+            String resolvedHandlePath;
+            try {
+                resolvedHandlePath = syscalls.resolveOpenHandlePath(handle);
+            } catch (SecurityException se) {
+                throw se;
+            } catch (Throwable t) {
+                throw new SecurityException("Unable to verify opened file descriptor path for: " + displayPath, t);
+            }
+            if (resolvedHandlePath == null
+                    || resolvedHandlePath.trim().isEmpty()
+                    || !resolvedHandlePath.startsWith("/")) {
+                throw new SecurityException("Unable to verify opened file descriptor path for: " + displayPath);
+            }
+            String strippedDeleted = resolvedHandlePath.endsWith(" (deleted)")
+                    ? resolvedHandlePath.substring(0, resolvedHandlePath.length() - " (deleted)".length())
+                    : resolvedHandlePath;
+            if (isOwnerPrivatePath(resolvedHandlePath) || isOwnerPrivatePath(strippedDeleted)) {
+                throw new SecurityException("Access to SIMP private app data directory is forbidden");
             }
             syscalls.ftruncate(handle, size);
         } catch (SecurityException | IllegalArgumentException | IllegalStateException binderSafe) {
@@ -737,6 +927,32 @@ public final class PrivilegedBroker extends IPrivilegedBroker.Stub {
         }
     }
 
+    private static final Pattern SAFE_PACKAGE_NAME =
+            Pattern.compile("^[A-Za-z][A-Za-z0-9_]*(?:\\.[A-Za-z][A-Za-z0-9_]*)+$");
+    private static final Pattern SAFE_CLASS_NAME =
+            Pattern.compile("^[A-Za-z0-9._$]{1,256}$");
+
+    static String validateLaunchComponentArgs(String packageName, String className) {
+        if (packageName == null || !SAFE_PACKAGE_NAME.matcher(packageName).matches()) {
+            throw new IllegalArgumentException("Invalid packageName: " + packageName);
+        }
+        if (className == null || !SAFE_CLASS_NAME.matcher(className).matches() || className.startsWith("-")) {
+            throw new IllegalArgumentException("Invalid activity className: " + className);
+        }
+        String resolvedClass = className.startsWith(".") ? (packageName + className) : className;
+        return packageName + "/" + resolvedClass;
+    }
+
+    static boolean containsAmStartError(String output) {
+        if (output == null || output.isEmpty()) return false;
+        String lower = output.toLowerCase(Locale.ROOT);
+        return lower.contains("error:")
+                || lower.contains("securityexception")
+                || lower.contains("permission denial")
+                || lower.contains("unable to resolve intent")
+                || lower.contains("activity class {") && lower.contains("does not exist");
+    }
+
     @Override
     public String uninstallPackage(String packageName, boolean keepData) {
         checkCaller();
@@ -749,21 +965,74 @@ public final class PrivilegedBroker extends IPrivilegedBroker.Stub {
     }
 
     @Override
+    public String launchComponent(String packageName, String className) {
+        checkCaller();
+        String flattened = validateLaunchComponentArgs(packageName, className);
+        long identity = Binder.clearCallingIdentity();
+        try {
+            String[] cmdArgs = new String[]{
+                    "cmd", "activity", "start-activity",
+                    "--user", String.valueOf(ownerUserId),
+                    "-a", "android.intent.action.MAIN",
+                    "-c", "android.intent.category.LAUNCHER",
+                    "-f", "0x10200000",
+                    "-n", flattened
+            };
+            ShellExecResult res = execShellCommand(cmdArgs, 5_000L);
+            if (res.exitCode != 0 || containsAmStartError(res.output)) {
+                ShellExecResult fallback = execShellCommand(
+                        new String[]{
+                                "am", "start",
+                                "--user", String.valueOf(ownerUserId),
+                                "-a", "android.intent.action.MAIN",
+                                "-c", "android.intent.category.LAUNCHER",
+                                "-f", "0x10200000",
+                                "-n", flattened
+                        },
+                        5_000L
+                );
+                if (fallback.exitCode == 0 && !containsAmStartError(fallback.output)) {
+                    res = fallback;
+                }
+            }
+            JsonObject out = new JsonObject();
+            if (res.exitCode == 0 && !containsAmStartError(res.output)) {
+                out.addProperty("status", "launched");
+                out.addProperty("packageName", packageName);
+                out.addProperty("activity", className);
+            } else {
+                out.addProperty("status", "failed");
+                String err = res.output == null ? "" : res.output.trim();
+                out.addProperty("error", err.isEmpty() ? "Failed to launch activity: " + flattened : err);
+            }
+            return out.toString();
+        } finally {
+            Binder.restoreCallingIdentity(identity);
+        }
+    }
+
+    @Override
     public void destroy() {
         int caller = Binder.getCallingUid();
         if (caller != ownerUid && caller != 0 && caller != 2000) {
             throw new SecurityException("Not authorized to destroy broker");
         }
-        Binder.clearCallingIdentity();
+        long identity = Binder.clearCallingIdentity();
         try {
-            scrcpyLauncher.stopAll();
-        } catch (Throwable ignored) {
+            try {
+                scrcpyLauncher.stopAll();
+            } catch (Throwable ignored) {
+            }
+            try {
+                if (audioBroker != null) {
+                    audioBroker.stopAudio();
+                }
+            } catch (Throwable ignored) {
+            }
+            new Handler(Looper.getMainLooper()).postDelayed(() -> System.exit(0), 50);
+        } finally {
+            Binder.restoreCallingIdentity(identity);
         }
-        try {
-            audioBroker.stopAudio();
-        } catch (Throwable ignored) {
-        }
-        new Handler(Looper.getMainLooper()).postDelayed(() -> System.exit(0), 50);
     }
 
     private boolean isWriteSecureSettingsGranted() {
@@ -1018,7 +1287,17 @@ public final class PrivilegedBroker extends IPrivilegedBroker.Stub {
         String brand = Build.BRAND == null ? "" : Build.BRAND.toLowerCase(Locale.ROOT);
         String manufacturer = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER.toLowerCase(Locale.ROOT);
         return brand.contains("xiaomi") || brand.contains("redmi") || brand.contains("poco")
-                || manufacturer.contains("xiaomi");
+                || brand.contains("blackshark") || manufacturer.contains("xiaomi");
+    }
+
+    @SuppressWarnings("deprecation")
+    private boolean hasMiuiSecurityCenter() {
+        if (shell == null) return false;
+        try {
+            return shell.getPackageManager().getPackageInfo("com.miui.securitycenter", 0) != null;
+        } catch (Throwable ignored) {
+            return false;
+        }
     }
 
     static final class ShellExecResult {

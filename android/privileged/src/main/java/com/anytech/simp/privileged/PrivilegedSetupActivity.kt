@@ -12,6 +12,7 @@ import android.os.Handler
 import android.os.Looper
 import android.text.InputFilter
 import android.text.InputType
+import android.util.TypedValue
 import android.view.View
 import android.view.Window
 import android.widget.EditText
@@ -19,6 +20,7 @@ import android.widget.LinearLayout
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import androidx.annotation.IdRes
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import com.anytech.simp.core.GatewayRuntime
@@ -27,16 +29,18 @@ import com.google.android.material.button.MaterialButton
 import rikka.shizuku.Shizuku
 
 /**
- * Guided 3-step on-device Wireless-ADB setup screen for SIMP's bundled `uid 2000`
- * [PrivilegedBroker] (shared across `voice`, `ui`, `screen`, and `data`), with external
- * Shizuku fallback visibility.
+ * Guided 4-step on-device Wireless-ADB setup screen for SIMP's bundled `uid 2000`
+ * [PrivilegedBroker] (shared across `voice`, `ui`, `screen`, and `data`), with explicit
+ * reboot auto-start readiness confirmation and external Shizuku fallback visibility.
  */
 class PrivilegedSetupActivity : AppCompatActivity() {
     private lateinit var runtime: PrivilegedRuntime
     private lateinit var steps: List<View>
     private lateinit var autoStartSwitch: Switch
 
-    private var step1SecondaryDevBtn: MaterialButton? = null
+    private lateinit var step1SecondaryBtn: MaterialButton
+    private var currentStep1SecondaryAction = Step1SecondaryAction.NONE
+    private var xiaomiSecurityAcknowledged = false
 
     private lateinit var step2ManualToggleBtn: MaterialButton
     private lateinit var step2ManualBox: LinearLayout
@@ -44,6 +48,7 @@ class PrivilegedSetupActivity : AppCompatActivity() {
     private lateinit var manualPairCodeInput: EditText
     private lateinit var manualPairSubmitBtn: MaterialButton
     private var showManualPairForm = false
+    private var lastAutoFilledPairingPort: Int? = null
 
     private lateinit var step3ManualToggleBtn: MaterialButton
     private lateinit var step3ManualBox: LinearLayout
@@ -51,20 +56,30 @@ class PrivilegedSetupActivity : AppCompatActivity() {
     private lateinit var manualConnectSubmitBtn: MaterialButton
     private var showManualConnectForm = false
 
+    private lateinit var step4DevOptionsBtn: MaterialButton
+
     private var askedNotificationsThisSession = false
     private var suppressSwitchListener = false
+    private var autoGrantInFlight = false
+    private var autoGrantAttemptedThisResume = false
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val periodicRefresh = object : Runnable {
         override fun run() {
+            if (isFinishing || isDestroyed) return
             render()
             mainHandler.postDelayed(this, 2_000L)
         }
     }
-    private val runtimeListener = Runnable { render() }
+    private val runtimeListener = Runnable {
+        if (!isFinishing && !isDestroyed) {
+            render()
+        }
+    }
 
     private val pairingResultReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
+            if (isFinishing || isDestroyed) return
             if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
             if (intent?.action != WirelessAdbPairingService.ACTION_PAIRING_RESULT) return
             val msg = intent.getStringExtra(WirelessAdbPairingService.EXTRA_PAIRING_MESSAGE)
@@ -102,16 +117,26 @@ class PrivilegedSetupActivity : AppCompatActivity() {
             }
         }
 
+        if (savedInstanceState != null) {
+            xiaomiSecurityAcknowledged = savedInstanceState.getBoolean(STATE_XIAOMI_SECURITY_ACK, false)
+            showManualPairForm = savedInstanceState.getBoolean(STATE_SHOW_MANUAL_PAIR_FORM, false)
+            showManualConnectForm = savedInstanceState.getBoolean(STATE_SHOW_MANUAL_CONNECT_FORM, false)
+            lastAutoFilledPairingPort = savedInstanceState
+                .getInt(STATE_LAST_AUTO_FILLED_PAIR_PORT, -1)
+                .takeIf { it in 1..65535 }
+        }
         val stepContainer = findViewById<LinearLayout>(R.id.simpPrivSteps)
-        steps = List(3) { SetupStep.add(stepContainer) }
+        steps = List(PrivilegedSetupChecklist.TOTAL_STEPS) { SetupStep.add(stepContainer) }
         buildStep1Extras()
         buildStep2ManualForm()
         buildStep3ManualForm()
+        buildStep4Extras()
         bindFooterActions()
     }
 
     override fun onResume() {
         super.onResume()
+        autoGrantAttemptedThisResume = false
         runtime.addListener(runtimeListener)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             ContextCompat.registerReceiver(
@@ -134,6 +159,14 @@ class PrivilegedSetupActivity : AppCompatActivity() {
             }
         }
         super.onPause()
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putBoolean(STATE_XIAOMI_SECURITY_ACK, xiaomiSecurityAcknowledged)
+        outState.putBoolean(STATE_SHOW_MANUAL_PAIR_FORM, showManualPairForm)
+        outState.putBoolean(STATE_SHOW_MANUAL_CONNECT_FORM, showManualConnectForm)
+        outState.putInt(STATE_LAST_AUTO_FILLED_PAIR_PORT, lastAutoFilledPairingPort ?: -1)
     }
 
     override fun onSupportNavigateUp(): Boolean {
@@ -159,11 +192,18 @@ class PrivilegedSetupActivity : AppCompatActivity() {
 
     private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
-    private fun outlinedButton(label: String): MaterialButton = MaterialButton(
+    private fun resolveThemeDrawable(attr: Int): Int {
+        val tv = TypedValue()
+        theme.resolveAttribute(attr, tv, true)
+        return tv.resourceId
+    }
+
+    private fun outlinedButton(@IdRes viewId: Int, label: String): MaterialButton = MaterialButton(
         this,
         null,
         com.google.android.material.R.attr.materialButtonOutlinedStyle,
     ).apply {
+        id = viewId
         text = label
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
@@ -171,8 +211,10 @@ class PrivilegedSetupActivity : AppCompatActivity() {
         ).apply { topMargin = dp(8) }
     }
 
-    private fun numericInput(hintText: String, maxLen: Int): EditText = EditText(this).apply {
+    private fun numericInput(@IdRes viewId: Int, hintText: String, maxLen: Int): EditText = EditText(this).apply {
+        id = viewId
         hint = hintText
+        contentDescription = hintText
         inputType = InputType.TYPE_CLASS_NUMBER
         filters = arrayOf(InputFilter.LengthFilter(maxLen))
         isSingleLine = true
@@ -184,15 +226,42 @@ class PrivilegedSetupActivity : AppCompatActivity() {
 
     private fun buildStep1Extras() {
         val actions = SetupStep.actions(steps[0])
-        step1SecondaryDevBtn = outlinedButton(getString(R.string.simp_priv_action_dev_options)).apply {
-            setOnClickListener { attempt { SettingsNavigator.openWirelessDebugging(this@PrivilegedSetupActivity) } }
+        step1SecondaryBtn = outlinedButton(
+            R.id.simpPrivStep1SecondaryBtn,
+            getString(R.string.simp_priv_action_dev_options),
+        ).apply {
+            setOnClickListener {
+                when (currentStep1SecondaryAction) {
+                    Step1SecondaryAction.OPEN_DEVELOPER_OPTIONS ->
+                        attempt {
+                            val highlight = if (SettingsNavigator.requiresXiaomiSecuritySettings(this@PrivilegedSetupActivity)) {
+                                "security_adb_input"
+                            } else {
+                                "toggle_adb_wireless"
+                            }
+                            SettingsNavigator.openDeveloperOptions(this@PrivilegedSetupActivity, highlight)
+                        }
+                    Step1SecondaryAction.OPEN_WIRELESS_DEBUGGING ->
+                        attempt {
+                            SettingsNavigator.openWirelessDebugging(this@PrivilegedSetupActivity)
+                        }
+                    Step1SecondaryAction.ACKNOWLEDGE_XIAOMI_SECURITY -> {
+                        xiaomiSecurityAcknowledged = true
+                        render()
+                    }
+                    Step1SecondaryAction.NONE -> Unit
+                }
+            }
         }
-        actions.addView(step1SecondaryDevBtn)
+        actions.addView(step1SecondaryBtn)
     }
 
     private fun buildStep2ManualForm() {
         val actions = SetupStep.actions(steps[1])
-        step2ManualToggleBtn = outlinedButton(getString(R.string.simp_priv_action_manual_pair_toggle)).apply {
+        step2ManualToggleBtn = outlinedButton(
+            R.id.simpPrivStep2ManualToggleBtn,
+            getString(R.string.simp_priv_action_manual_pair_toggle),
+        ).apply {
             setOnClickListener {
                 showManualPairForm = !showManualPairForm
                 render()
@@ -201,6 +270,7 @@ class PrivilegedSetupActivity : AppCompatActivity() {
         actions.addView(step2ManualToggleBtn)
 
         step2ManualBox = LinearLayout(this).apply {
+            id = R.id.simpPrivStep2ManualBox
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
@@ -208,9 +278,20 @@ class PrivilegedSetupActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(4) }
         }
-        manualPairPortInput = numericInput(getString(R.string.simp_priv_manual_port_hint), 5)
-        manualPairCodeInput = numericInput(getString(R.string.simp_priv_manual_code_hint), 6)
-        manualPairSubmitBtn = outlinedButton(getString(R.string.simp_priv_action_pair_now)).apply {
+        manualPairPortInput = numericInput(
+            R.id.simpPrivManualPairPortInput,
+            getString(R.string.simp_priv_manual_port_hint),
+            5,
+        )
+        manualPairCodeInput = numericInput(
+            R.id.simpPrivManualPairCodeInput,
+            getString(R.string.simp_priv_manual_code_hint),
+            6,
+        )
+        manualPairSubmitBtn = outlinedButton(
+            R.id.simpPrivManualPairSubmitBtn,
+            getString(R.string.simp_priv_action_pair_now),
+        ).apply {
             setOnClickListener { submitManualPairing() }
         }
         step2ManualBox.addView(manualPairPortInput)
@@ -221,7 +302,10 @@ class PrivilegedSetupActivity : AppCompatActivity() {
 
     private fun buildStep3ManualForm() {
         val actions = SetupStep.actions(steps[2])
-        step3ManualToggleBtn = outlinedButton(getString(R.string.simp_priv_action_manual_connect_toggle)).apply {
+        step3ManualToggleBtn = outlinedButton(
+            R.id.simpPrivStep3ManualToggleBtn,
+            getString(R.string.simp_priv_action_manual_connect_toggle),
+        ).apply {
             setOnClickListener {
                 showManualConnectForm = !showManualConnectForm
                 render()
@@ -230,6 +314,7 @@ class PrivilegedSetupActivity : AppCompatActivity() {
         actions.addView(step3ManualToggleBtn)
 
         step3ManualBox = LinearLayout(this).apply {
+            id = R.id.simpPrivStep3ManualBox
             orientation = LinearLayout.VERTICAL
             visibility = View.GONE
             layoutParams = LinearLayout.LayoutParams(
@@ -237,8 +322,15 @@ class PrivilegedSetupActivity : AppCompatActivity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT,
             ).apply { topMargin = dp(4) }
         }
-        manualConnectPortInput = numericInput(getString(R.string.simp_priv_connect_port_hint), 5)
-        manualConnectSubmitBtn = outlinedButton(getString(R.string.simp_priv_action_connect_port)).apply {
+        manualConnectPortInput = numericInput(
+            R.id.simpPrivManualConnectPortInput,
+            getString(R.string.simp_priv_connect_port_hint),
+            5,
+        )
+        manualConnectSubmitBtn = outlinedButton(
+            R.id.simpPrivManualConnectSubmitBtn,
+            getString(R.string.simp_priv_action_connect_port),
+        ).apply {
             setOnClickListener { submitManualConnectPort() }
         }
         step3ManualBox.addView(manualConnectPortInput)
@@ -246,12 +338,24 @@ class PrivilegedSetupActivity : AppCompatActivity() {
         actions.addView(step3ManualBox)
     }
 
-    private fun bindFooterActions() {
-        findViewById<MaterialButton>(R.id.simpPrivRetryGrantsBtn).setOnClickListener {
-            runtime.retrySelfGrantsAsync { outcome ->
-                Toast.makeText(this, outcome.message, Toast.LENGTH_LONG).show()
-                render()
+    private fun buildStep4Extras() {
+        val actions = SetupStep.actions(steps[3])
+        step4DevOptionsBtn = outlinedButton(
+            R.id.simpPrivStep4DevOptionsBtn,
+            getString(R.string.simp_priv_action_dev_options),
+        ).apply {
+            setOnClickListener {
+                attempt {
+                    SettingsNavigator.openDeveloperOptions(this@PrivilegedSetupActivity, "security_adb_input")
+                }
             }
+        }
+        actions.addView(step4DevOptionsBtn)
+    }
+
+    private fun bindFooterActions() {
+        findViewById<MaterialButton>(R.id.simpPrivBatteryBtn).setOnClickListener {
+            attempt { SettingsNavigator.openBatteryOptimizationExemption(this) }
         }
         findViewById<MaterialButton>(R.id.simpPrivAllowShizukuBtn).setOnClickListener {
             attempt { Shizuku.requestPermission(REQ_SHIZUKU_PERMISSION) }
@@ -305,6 +409,7 @@ class PrivilegedSetupActivity : AppCompatActivity() {
         val host = runtime.discoveredPairingEndpoint()?.takeIf { it.second == port }?.first ?: "127.0.0.1"
         manualPairSubmitBtn.isEnabled = false
         runtime.pairManuallyAsync(host, port, codeText) { success, message ->
+            if (isFinishing || isDestroyed) return@pairManuallyAsync
             manualPairSubmitBtn.isEnabled = true
             if (success) {
                 manualPairCodeInput.setText("")
@@ -325,6 +430,7 @@ class PrivilegedSetupActivity : AppCompatActivity() {
         }
         manualConnectSubmitBtn.isEnabled = false
         runtime.startViaWirelessAdbAsync(explicitPort = port) { outcome ->
+            if (isFinishing || isDestroyed) return@startViaWirelessAdbAsync
             manualConnectSubmitBtn.isEnabled = true
             if (outcome.success) {
                 showManualConnectForm = false
@@ -335,91 +441,149 @@ class PrivilegedSetupActivity : AppCompatActivity() {
         }
     }
 
+    private fun retryGrantsAndVerify(userInitiated: Boolean) {
+        if (autoGrantInFlight) return
+        autoGrantInFlight = true
+        render()
+        runtime.retrySelfGrantsAsync { outcome ->
+            autoGrantInFlight = false
+            if (isFinishing || isDestroyed) return@retrySelfGrantsAsync
+            if (outcome.success) {
+                GatewayRuntime.get(this).connect()
+            }
+            if (userInitiated || outcome.success) {
+                Toast.makeText(this, outcome.message, Toast.LENGTH_LONG).show()
+            }
+            render()
+        }
+    }
+
     private fun render() {
+        if (isFinishing || isDestroyed) return
         val supportedR = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-        val brokerActive = runtime.isBrokerConnected()
-        val wssGranted = runtime.hasWriteSecureSettings()
-        val paired = runtime.isPaired()
-        val devEnabled = SettingsNavigator.isDeveloperOptionsEnabled(this)
-        val wadbEnabled = SettingsNavigator.isWirelessDebuggingEnabled(this)
-        val isXiaomi = SettingsNavigator.isXiaomiFamily()
         val extShizukuRunning = try {
             Shizuku.pingBinder()
         } catch (_: Throwable) {
             false
         }
-        val extShizukuAllowed = runtime.isExternalShizukuAllowed()
+        val wadbEnabled = SettingsNavigator.isWirelessDebuggingEnabled(this)
+        if (!wadbEnabled && !runtime.isPaired()) {
+            xiaomiSecurityAcknowledged = false
+        }
+
+        val input = PrivilegedSetupInput(
+            supportedR = supportedR,
+            autoStartEnabled = runtime.isAutoStartEnabled(),
+            devEnabled = SettingsNavigator.isDeveloperOptionsEnabled(this),
+            wadbEnabled = wadbEnabled,
+            isXiaomi = SettingsNavigator.isXiaomiFamily(),
+            requiresXiaomiSecuritySettings = SettingsNavigator.requiresXiaomiSecuritySettings(this),
+            xiaomiSecuritySettingsEnabled = SettingsNavigator.isXiaomiUsbDebuggingSecurityEnabled(),
+            xiaomiSecurityAcknowledged = xiaomiSecurityAcknowledged,
+            hasXiaomiSecurityHint = runtime.hasXiaomiSecurityHint(),
+            paired = runtime.isPaired(),
+            pairingMessage = runtime.currentPairingMessage(),
+            brokerActive = runtime.isBrokerConnected(),
+            startingBroker = runtime.isStartingBroker(),
+            wssGranted = runtime.hasWriteSecureSettings(),
+            extShizukuRunning = extShizukuRunning,
+            extShizukuAllowed = runtime.isExternalShizukuAllowed(),
+            shizukuVersion = safeShizukuVersion(),
+            keyguardSecure = SettingsNavigator.isKeyguardSecure(this),
+            batteryUnrestricted = SettingsNavigator.isIgnoringBatteryOptimizations(this),
+            apiLevel = Build.VERSION.SDK_INT,
+            lastRuntimeMessage = runtime.lastMessage(),
+        )
+        val presentation = PrivilegedSetupChecklist.evaluate(input)
+
+        if (presentation.shouldAutoRetryGrantsOnResume &&
+            !autoGrantAttemptedThisResume &&
+            !autoGrantInFlight
+        ) {
+            autoGrantAttemptedThisResume = true
+            retryGrantsAndVerify(userInitiated = false)
+            return
+        }
 
         suppressSwitchListener = true
-        autoStartSwitch.isChecked = runtime.isAutoStartEnabled()
+        autoStartSwitch.isChecked = input.autoStartEnabled
         suppressSwitchListener = false
 
-        val stepContainer = findViewById<View>(R.id.simpPrivSteps)
-        stepContainer.visibility = if (supportedR) View.VISIBLE else View.GONE
+        // Top readiness summary banner
+        val dotAttr = if (presentation.statusOkDot) {
+            com.anytech.simp.core.R.attr.simpStatusDotOk
+        } else {
+            com.anytech.simp.core.R.attr.simpStatusDotWarn
+        }
+        val dotRes = resolveThemeDrawable(dotAttr)
+        if (dotRes != 0) {
+            findViewById<View>(R.id.simpPrivStatusDot).setBackgroundResource(dotRes)
+        }
+        findViewById<TextView>(R.id.simpPrivStatusTitle).text = presentation.statusTitle
+        findViewById<TextView>(R.id.simpPrivStatusDetail).text = presentation.statusDetail
+
+        val checklistSection = findViewById<View>(R.id.simpPrivChecklistSection)
+        checklistSection.visibility = if (supportedR) View.VISIBLE else View.GONE
+        findViewById<TextView>(R.id.simpPrivProgressTxt).text = presentation.progressText
 
         if (supportedR) {
-            val step1Done = brokerActive || (paired && wssGranted) || (devEnabled && wadbEnabled)
-            val step2Done = brokerActive || paired
-            val step3Done = brokerActive
-            val done = booleanArrayOf(step1Done, step2Done, step3Done)
-            val current = done.indexOfFirst { !it }
-            fun stateOf(index: Int): SetupStep.State = when {
-                done[index] -> SetupStep.State.DONE
-                index == current -> SetupStep.State.CURRENT
-                else -> SetupStep.State.LATER
-            }
-
-            // Step 1: Developer options & Wireless debugging (+ Xiaomi security settings hint)
-            val step1Base = if (!devEnabled) {
-                getString(R.string.simp_priv_step1_unlock_dev)
-            } else {
-                getString(R.string.simp_priv_step1_enable_wadb)
-            }
-            val step1Caption = if (step1Done) {
-                null
-            } else if (isXiaomi) {
-                "$step1Base ${getString(R.string.simp_priv_step1_xiaomi_addon).trim()}"
-            } else {
-                step1Base
-            }
-            val step1Action = if (!devEnabled) {
-                getString(R.string.simp_priv_action_about_phone)
-            } else {
-                getString(R.string.simp_priv_action_wireless_debugging)
-            }
+            // Step 1
             SetupStep.bind(
                 steps[0],
-                1,
-                getString(R.string.simp_priv_step1_title),
-                step1Caption,
-                stateOf(0),
-                step1Action,
+                presentation.step1.number,
+                presentation.step1.title,
+                presentation.step1.caption,
+                presentation.step1.state,
+                presentation.step1.primaryActionLabel,
             ) {
                 attempt {
-                    if (!devEnabled) SettingsNavigator.openAboutPhone(this)
-                    else SettingsNavigator.openWirelessDebugging(this)
+                    when (presentation.step1PrimaryAction) {
+                        Step1PrimaryAction.OPEN_ABOUT_PHONE ->
+                            SettingsNavigator.openAboutPhone(this)
+                        Step1PrimaryAction.OPEN_WIRELESS_DEBUGGING ->
+                            SettingsNavigator.openWirelessDebugging(this)
+                        Step1PrimaryAction.OPEN_DEVELOPER_OPTIONS_SECURITY ->
+                            SettingsNavigator.openDeveloperOptions(this, "security_adb_input")
+                    }
                 }
             }
-            step1SecondaryDevBtn?.visibility =
-                if (stateOf(0) == SetupStep.State.CURRENT && !devEnabled) View.VISIBLE else View.GONE
-
-            // Step 2: Pair Wireless debugging
-            val detected = runtime.discoveredPairingEndpoint()
-            if (detected != null && manualPairPortInput.text.isNullOrBlank()) {
-                manualPairPortInput.setText(detected.second.toString())
+            currentStep1SecondaryAction = presentation.step1SecondaryAction
+            when (presentation.step1SecondaryAction) {
+                Step1SecondaryAction.OPEN_DEVELOPER_OPTIONS -> {
+                    step1SecondaryBtn.text = getString(R.string.simp_priv_action_dev_options)
+                    step1SecondaryBtn.visibility = View.VISIBLE
+                }
+                Step1SecondaryAction.OPEN_WIRELESS_DEBUGGING -> {
+                    step1SecondaryBtn.text = getString(R.string.simp_priv_action_wireless_debugging)
+                    step1SecondaryBtn.visibility = View.VISIBLE
+                }
+                Step1SecondaryAction.ACKNOWLEDGE_XIAOMI_SECURITY -> {
+                    step1SecondaryBtn.text = getString(R.string.simp_priv_action_xiaomi_ack)
+                    step1SecondaryBtn.visibility = View.VISIBLE
+                }
+                Step1SecondaryAction.NONE -> {
+                    step1SecondaryBtn.visibility = View.GONE
+                }
             }
-            val step2Caption = if (step2Done) {
-                null
-            } else {
-                runtime.currentPairingMessage() ?: getString(R.string.simp_priv_step2_caption)
+
+            // Step 2
+            val detected = runtime.discoveredPairingEndpoint()
+            val autoFill = computePairingPortAutoFill(
+                currentFieldText = manualPairPortInput.text?.toString(),
+                detectedPort = detected?.second,
+                lastAutoFilledPort = lastAutoFilledPairingPort,
+            )
+            lastAutoFilledPairingPort = autoFill.nextLastAutoFilledPort
+            if (autoFill.shouldUpdateField) {
+                manualPairPortInput.setText(autoFill.nextFieldText)
             }
             SetupStep.bind(
                 steps[1],
-                2,
-                getString(R.string.simp_priv_step2_title),
-                step2Caption,
-                stateOf(1),
-                getString(R.string.simp_priv_action_pair_settings),
+                presentation.step2.number,
+                presentation.step2.title,
+                presentation.step2.caption,
+                presentation.step2.state,
+                presentation.step2.primaryActionLabel,
             ) {
                 onPairInSettingsClicked()
             }
@@ -428,27 +592,24 @@ class PrivilegedSetupActivity : AppCompatActivity() {
                 else R.string.simp_priv_action_manual_pair_toggle,
             )
             step2ManualBox.visibility =
-                if (stateOf(1) == SetupStep.State.CURRENT && showManualPairForm) View.VISIBLE else View.GONE
+                if (presentation.step2.state == SetupStep.State.CURRENT && showManualPairForm) {
+                    View.VISIBLE
+                } else {
+                    View.GONE
+                }
 
-            // Step 3: Start privileged broker & arm reboot auto-start
-            val step3Caption = if (step3Done) {
-                null
-            } else if (isXiaomi && runtime.hasXiaomiSecurityHint() && !wssGranted) {
-                getString(R.string.simp_priv_step3_xiaomi_caption)
-            } else {
-                getString(R.string.simp_priv_step3_caption)
-            }
-            val starting = runtime.isStartingBroker()
+            // Step 3
             SetupStep.bind(
                 steps[2],
-                3,
-                getString(R.string.simp_priv_step3_title),
-                step3Caption,
-                stateOf(2),
-                if (starting) "Starting…" else getString(R.string.simp_priv_action_start_broker),
+                presentation.step3.number,
+                presentation.step3.title,
+                presentation.step3.caption,
+                presentation.step3.state,
+                presentation.step3.primaryActionLabel,
             ) {
                 if (!runtime.isStartingBroker()) {
                     runtime.startViaWirelessAdbAsync { outcome ->
+                        if (isFinishing || isDestroyed) return@startViaWirelessAdbAsync
                         if (outcome.success) {
                             GatewayRuntime.get(this).connect()
                         }
@@ -458,57 +619,55 @@ class PrivilegedSetupActivity : AppCompatActivity() {
                     render()
                 }
             }
-            SetupStep.action(steps[2]).isEnabled = !starting
+            SetupStep.action(steps[2]).isEnabled = !input.startingBroker
+            manualConnectSubmitBtn.isEnabled = !input.startingBroker
             step3ManualToggleBtn.text = getString(
                 if (showManualConnectForm) R.string.simp_priv_action_hide_manual
                 else R.string.simp_priv_action_manual_connect_toggle,
             )
             step3ManualBox.visibility =
-                if (stateOf(2) == SetupStep.State.CURRENT && showManualConnectForm) View.VISIBLE else View.GONE
-        }
+                if (presentation.step3.state == SetupStep.State.CURRENT && showManualConnectForm) {
+                    View.VISIBLE
+                } else {
+                    View.GONE
+                }
 
-        // Status card
-        val statusTitle = findViewById<TextView>(R.id.simpPrivStatusTitle)
-        val statusDetail = findViewById<TextView>(R.id.simpPrivStatusDetail)
-
-        statusTitle.text = when {
-            brokerActive && wssGranted -> "Privileged broker active"
-            brokerActive -> "Privileged broker active (manual reboot start)"
-            runtime.isStartingBroker() -> "Starting privileged broker…"
-            extShizukuAllowed -> "Ready via external Shizuku fallback"
-            paired -> "Paired · Waiting to start broker"
-            else -> "Privileged broker not running"
-        }
-
-        val detailParts = ArrayList<String>(4)
-        if (brokerActive) {
-            detailParts.add("uid 2000 connected")
-            detailParts.add(if (wssGranted) "WRITE_SECURE_SETTINGS granted" else "WRITE_SECURE_SETTINGS not granted")
-            if (wssGranted && runtime.isAutoStartEnabled()) {
-                detailParts.add("Reboot auto-start armed")
+            // Step 4
+            val step4ActionLabel = if (autoGrantInFlight &&
+                presentation.step4PrimaryAction == Step4PrimaryAction.GRANT_AND_VERIFY
+            ) {
+                "Verifying…"
+            } else {
+                presentation.step4.primaryActionLabel
             }
-        } else if (extShizukuAllowed) {
-            detailParts.add("External Shizuku v${safeShizukuVersion()} authorized")
-            if (supportedR) {
-                detailParts.add("Pair Wireless debugging above for single-APK reboot survival")
+            SetupStep.bind(
+                steps[3],
+                presentation.step4.number,
+                presentation.step4.title,
+                presentation.step4.caption,
+                presentation.step4.state,
+                step4ActionLabel,
+            ) {
+                when (presentation.step4PrimaryAction) {
+                    Step4PrimaryAction.GRANT_AND_VERIFY -> retryGrantsAndVerify(userInitiated = true)
+                    Step4PrimaryAction.TURN_ON_AUTO_START -> {
+                        runtime.setAutoStartEnabled(true)
+                        render()
+                    }
+                }
             }
-        } else {
-            detailParts.add("API ${Build.VERSION.SDK_INT}")
-            runtime.lastMessage()?.let { detailParts.add(it) }
-                ?: detailParts.add("Powers live screen, apps & files, wake, UI stealth, and call audio")
+            SetupStep.action(steps[3]).isEnabled = !autoGrantInFlight
+            step4DevOptionsBtn.visibility =
+                if (presentation.showStep4DeveloperOptionsButton) View.VISIBLE else View.GONE
         }
-        statusDetail.text = detailParts.joinToString(" · ")
 
-        // Footer recovery actions
-        findViewById<View>(R.id.simpPrivRetryGrantsBtn).visibility =
-            if (brokerActive && !wssGranted) View.VISIBLE else View.GONE
-
-        val showAllowShizuku = !brokerActive && extShizukuRunning && !extShizukuAllowed && safeShizukuVersion() >= 13
+        // Footer actions
+        findViewById<View>(R.id.simpPrivBatteryBtn).visibility =
+            if (presentation.showAllowBatteryButton) View.VISIBLE else View.GONE
         findViewById<View>(R.id.simpPrivAllowShizukuBtn).visibility =
-            if (showAllowShizuku) View.VISIBLE else View.GONE
-
+            if (presentation.showAllowShizukuButton) View.VISIBLE else View.GONE
         findViewById<View>(R.id.simpPrivRepairBtn).visibility =
-            if (supportedR && paired) View.VISIBLE else View.GONE
+            if (presentation.showRepairButton) View.VISIBLE else View.GONE
     }
 
     private fun safeShizukuVersion(): Int = try {
@@ -525,8 +684,48 @@ class PrivilegedSetupActivity : AppCompatActivity() {
         }
     }
 
+    internal data class PairingPortAutoFillResult(
+        val nextFieldText: String,
+        val nextLastAutoFilledPort: Int?,
+        val shouldUpdateField: Boolean,
+    )
+
     companion object {
         private const val REQ_POST_NOTIFICATIONS = 81
         private const val REQ_SHIZUKU_PERMISSION = 82
+        internal const val STATE_XIAOMI_SECURITY_ACK = "state_xiaomi_security_ack"
+        internal const val STATE_SHOW_MANUAL_PAIR_FORM = "state_show_manual_pair_form"
+        internal const val STATE_SHOW_MANUAL_CONNECT_FORM = "state_show_manual_connect_form"
+        internal const val STATE_LAST_AUTO_FILLED_PAIR_PORT = "state_last_auto_filled_pair_port"
+
+        internal fun computePairingPortAutoFill(
+            currentFieldText: String?,
+            detectedPort: Int?,
+            lastAutoFilledPort: Int?,
+        ): PairingPortAutoFillResult {
+            val current = currentFieldText?.trim().orEmpty()
+            if (detectedPort == null || detectedPort !in 1..65535) {
+                return PairingPortAutoFillResult(
+                    nextFieldText = currentFieldText.orEmpty(),
+                    nextLastAutoFilledPort = lastAutoFilledPort,
+                    shouldUpdateField = false,
+                )
+            }
+            val detectedStr = detectedPort.toString()
+            val matchesLastAutoFill = lastAutoFilledPort != null && current == lastAutoFilledPort.toString()
+            return if (current.isEmpty() || matchesLastAutoFill) {
+                PairingPortAutoFillResult(
+                    nextFieldText = detectedStr,
+                    nextLastAutoFilledPort = detectedPort,
+                    shouldUpdateField = current != detectedStr,
+                )
+            } else {
+                PairingPortAutoFillResult(
+                    nextFieldText = currentFieldText.orEmpty(),
+                    nextLastAutoFilledPort = lastAutoFilledPort,
+                    shouldUpdateField = false,
+                )
+            }
+        }
     }
 }
