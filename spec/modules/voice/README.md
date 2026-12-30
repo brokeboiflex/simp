@@ -44,7 +44,14 @@ An incoming cellular call still waits for the PBX to answer before answering
 the SIM; its audio devices can only be prepared once the SIM is active.
 
 `voice.call` events carry `{callId,state,direction,number?,mode}`. States:
-`ringing`, `dialing`, `active`, `ended`, `failed`. Readiness is included in
+`ringing`, `dialing`, `active`, `ended`, `failed`. On outgoing cellular calls,
+carrier voicemail boxes and automated operator announcements answer the call
+with `state: "active"` just like a live human — GSM/VoLTE signaling does not
+distinguish voicemail from human answer, and SIMP does not perform Answering
+Machine Detection (AMD). Outbound voice-agent or dialer consumers that must
+avoid talking over voicemail should run media-level AMD / voicemail detection
+(e.g., waiting briefly for callee speech and inspecting ASR transcripts or audio
+on the raw/SIP stream) and terminate the call with `voice.hangup`. Readiness is included in
 hello/heartbeat `health.voice` (`enabled`, `status`, `shizuku`, additive
 `privilegedReady` — `true` when SIMP's `uid 2000` privileged broker is
 connected or external Shizuku v13+ is running and authorized — `dialer`,

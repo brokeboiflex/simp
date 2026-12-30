@@ -294,6 +294,14 @@ becomes active and before connecting SIP. Capture is drained during setup and
 is not saved for later playback. Incoming cellular calls still wait for the
 SIP party to answer before answering the SIM; verify their startup separately.
 
+> **Voicemail / Answering Machine Detection (AMD):** Carrier voicemail boxes
+> (e.g., *"po sygnale nagraj wiadomość"*) and operator announcements answer
+> outgoing calls identically to a human, so Android Telecom and SIMP emit
+> `voice.call` with `state: "active"`. SIMP does not include built-in AMD —
+> outbound voice agents (raw PCM or SIP) must handle voicemail detection in the
+> consuming media/AI pipeline (for example, waiting briefly for callee speech
+> before pitching and calling `voice.hangup` when voicemail is detected).
+
 [Flexisip setup](../server/flexisip/README.md) provides the selected lightweight
 proxy, authentication and encrypted-media relay, with deployment and test commands.
 Incoming SIM calls ring the configured PBX destination; the SIM is answered only
