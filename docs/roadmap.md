@@ -304,6 +304,12 @@ core package:
   `ScreenClient` (`sdk/go/screen`), and typed `Client` (`sdk/go/client`).
 - **Protobuf / gRPC**: intentionally deferred per
   [`spec/evaluations/protobuf.md`](../spec/evaluations/protobuf.md).
+- **In-app dialer & Contacts integration (planned UX follow-up)**: because
+  Android requires SIMP to hold the default Phone app role (`ROLE_DIALER`) for
+  voice and prevents other phone apps from placing/managing calls while SIMP is
+  set as default, SIMP should integrate with the device's Contacts and provide
+  a full in-app dialer (keypad, contact lookup, and local calling) directly
+  inside the app.
 
 ## Cross-cutting concerns
 

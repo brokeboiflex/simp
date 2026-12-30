@@ -95,6 +95,8 @@ Phases 0–6 and the bundled Wireless-ADB `uid 2000` broker are complete and liv
 2. **Deferred Protocol / Optional Consumers**:
    - Protobuf / gRPC transport remains deliberately deferred per `spec/evaluations/protobuf.md`.
    - Optional browser WebCodecs / TinyH264 live viewer example consuming `@brokeboiflex/simp/screen`.
+3. **In-App Dialer & Contacts Integration**:
+   - Because Android requires SIMP to hold the default Phone app role (`ROLE_DIALER`) for voice and does not allow non-default dialer apps to place/manage calls, SIMP should integrate with the device's Contacts (`ContactsContract`) and provide a full in-app dialer (keypad, contact search/picker, recent calls, and local dialing) so the phone can still make manual calls cleanly while SIMP is the default Phone app.
 
 ---
 

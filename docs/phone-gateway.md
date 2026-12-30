@@ -44,7 +44,11 @@ Devices without functioning Google Play services cannot complete the current
 FCM registration flow. Emulators are useful for UI/backend work, not SIM audio.
 
 Use a dedicated gateway phone: the voice provider needs the default phone app
-role and supplies a basic local answer/hangup/dial UI. It supports one cellular
+role and currently supplies only a basic local answer/hangup/dial UI. Because
+Android only allows the default Phone app (`ROLE_DIALER`) to handle and place
+calls (blocking other phone/dialer apps while SIMP holds the role), SIMP should
+integrate with the phone's Contacts and provide a full in-app dialer so manual
+calling remains usable directly from SIMP. It supports one cellular
 call at a time. It does not implement conferencing, video, transfer or mid-call
 SIP codec/key renegotiation. Restore your normal default Phone app in Android
 Settings when retiring the gateway. Remote emergency dialing and service/USSD
