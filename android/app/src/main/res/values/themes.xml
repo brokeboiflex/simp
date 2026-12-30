@@ -50,6 +50,23 @@
         <item name="simpStatusDotWarn">@drawable/status_dot_warn</item>
         <item name="simpStepOpen">@drawable/step_open</item>
         <item name="simpStepDone">@drawable/step_done</item>
+        <!-- Shared DayNight tokens for provider tabs and call/message screens. -->
+        <item name="simpBackgroundColor">@color/background</item>
+        <item name="simpCardColor">@color/card</item>
+        <item name="simpMutedColor">@color/muted</item>
+        <item name="simpForegroundColor">@color/foreground</item>
+        <item name="simpMutedForegroundColor">@color/muted_foreground</item>
+        <item name="simpPrimaryColor">@color/primary</item>
+        <item name="simpPrimaryForegroundColor">@color/primary_foreground</item>
+        <item name="simpInputFillColor">@color/input_fill</item>
+        <item name="simpCardRingColor">@color/card_ring</item>
+        <item name="simpDestructiveColor">@color/destructive</item>
+        <item name="simpStatusOkColor">@color/status_ok</item>
+        <item name="simpStatusWarnColor">@color/status_warn</item>
+        <item name="simpCallGreenColor">@color/call_green</item>
+        <item name="simpCallGreenForegroundColor">@color/call_green_foreground</item>
+        <item name="simpDeclineRedColor">@color/decline_red</item>
+        <item name="simpDeclineRedForegroundColor">@color/decline_red_foreground</item>
     </style>
 
     <style name="Theme.SMSGateway" parent="Base.Theme.SMSGateway" />

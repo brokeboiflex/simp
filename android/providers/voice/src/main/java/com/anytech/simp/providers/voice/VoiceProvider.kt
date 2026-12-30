@@ -7,13 +7,18 @@ import android.view.LayoutInflater
 import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
-import com.google.gson.JsonObject
+import com.anytech.simp.core.AppTabContract
 import com.anytech.simp.core.CapabilityProvider
 import com.anytech.simp.core.GatewayRuntime
+import com.google.gson.JsonObject
 
 class VoiceProvider : CapabilityProvider {
     private var engine: VoiceEngine? = null
     override fun name() = "voice"
+    override fun tabId() = AppTabContract.TAB_CALLS
+    override fun createTab(activity: Activity, navigator: AppTabContract.Navigator): AppTabContract.TabController =
+        CallsTabController(activity, navigator)
+
     override fun start(context: Context, host: GatewayRuntime) { engine = VoiceEngine.get(context); engine!!.start(host) }
     override fun execute(type: String, params: JsonObject): JsonObject = requireNotNull(engine).execute(type, params)
     override fun health(): JsonObject = engine?.health() ?: JsonObject().apply { addProperty("status", "Voice has not started") }

@@ -829,7 +829,16 @@ public final class GatewayRuntime {
     public void attachSettings(Activity activity) {
         android.view.ViewGroup root = activity.findViewById(android.R.id.content);
         LinearLayout box = findContainer(root);
-        if (box != null) for (CapabilityProvider p : providers.values()) p.attachSettings(activity, box);
+        if (box != null) attachSettings(activity, box);
+    }
+    public void attachSettings(Activity activity, LinearLayout container) {
+        if (container != null) for (CapabilityProvider p : providers.values()) p.attachSettings(activity, container);
+    }
+    public @androidx.annotation.Nullable CapabilityProvider provider(String name) {
+        return providers.get(name);
+    }
+    public java.util.Collection<CapabilityProvider> allProviders() {
+        return java.util.Collections.unmodifiableCollection(providers.values());
     }
     private LinearLayout findContainer(android.view.View view) {
         if (view instanceof android.widget.ScrollView) return (LinearLayout) ((android.widget.ScrollView) view).getChildAt(0);

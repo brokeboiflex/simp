@@ -15,4 +15,21 @@
     <!-- Setup checklist indicators: a numbered ring for open steps, a check for done ones. -->
     <attr name="simpStepOpen" format="reference" />
     <attr name="simpStepDone" format="reference" />
+    <!-- DayNight design tokens shared with provider tabs and call/message screens. -->
+    <attr name="simpBackgroundColor" format="color" />
+    <attr name="simpCardColor" format="color" />
+    <attr name="simpMutedColor" format="color" />
+    <attr name="simpForegroundColor" format="color" />
+    <attr name="simpMutedForegroundColor" format="color" />
+    <attr name="simpPrimaryColor" format="color" />
+    <attr name="simpPrimaryForegroundColor" format="color" />
+    <attr name="simpInputFillColor" format="color" />
+    <attr name="simpCardRingColor" format="color" />
+    <attr name="simpDestructiveColor" format="color" />
+    <attr name="simpStatusOkColor" format="color" />
+    <attr name="simpStatusWarnColor" format="color" />
+    <attr name="simpCallGreenColor" format="color" />
+    <attr name="simpCallGreenForegroundColor" format="color" />
+    <attr name="simpDeclineRedColor" format="color" />
+    <attr name="simpDeclineRedForegroundColor" format="color" />
 </resources>

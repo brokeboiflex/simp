@@ -304,12 +304,15 @@ core package:
   `ScreenClient` (`sdk/go/screen`), and typed `Client` (`sdk/go/client`).
 - **Protobuf / gRPC**: intentionally deferred per
   [`spec/evaluations/protobuf.md`](../spec/evaluations/protobuf.md).
-- **In-app dialer & Contacts integration (planned UX follow-up)**: because
-  Android requires SIMP to hold the default Phone app role (`ROLE_DIALER`) for
-  voice and prevents other phone apps from placing/managing calls while SIMP is
-  set as default, SIMP should integrate with the device's Contacts and provide
-  a full in-app dialer (keypad, contact lookup, and local calling) directly
-  inside the app.
+- **Unified bottom-navbar Phone, SMS & Contacts UI** · implemented 2026-12-30:
+  reworked `MainActivity` around a persistent compact top status & attention
+  bar and a feature-driven bottom navbar (`Calls` with call history + T9
+  `Keypad` sheet + redesigned incoming/active `GatewayCallActivity`, non-default
+  `Messages` with SMS/MMS thread viewing & local-only SMS replies, opt-in
+  `Contacts` over Android's shared `ContactsContract`, and unified `Settings`
+  hosting gateway toggles, capability rows, and connection settings). Every tab
+  and permission stays strictly modular (`--features`) and non-default (no
+  `ROLE_SMS`).
 
 ## Cross-cutting concerns
 

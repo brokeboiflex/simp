@@ -31,4 +31,10 @@
     <color name="status_ok">#05DF72</color>
     <color name="status_warn">#FFB900</color>
     <color name="status_err">@color/destructive</color>
+    <color name="attention_fill">#17FFB900</color>
+    <color name="attention_border">#3DFFB900</color>
+    <color name="call_green">#22C55E</color>
+    <color name="call_green_foreground">#052E16</color>
+    <color name="decline_red">#EE5D56</color>
+    <color name="decline_red_foreground">#2A0808</color>
 </resources>

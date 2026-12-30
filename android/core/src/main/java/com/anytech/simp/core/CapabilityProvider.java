@@ -30,5 +30,7 @@ public interface CapabilityProvider {
     JsonObject health();
     default void grantsChanged(boolean granted) {}
     default void attachSettings(Activity activity, android.widget.LinearLayout container) {}
+    default @androidx.annotation.Nullable String tabId() { return null; }
+    default @androidx.annotation.Nullable AppTabContract.TabController createTab(Activity activity, AppTabContract.Navigator navigator) { return null; }
     void stop();
 }

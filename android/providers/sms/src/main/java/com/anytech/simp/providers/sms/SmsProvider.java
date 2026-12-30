@@ -62,6 +62,19 @@ public final class SmsProvider implements CapabilityProvider {
         this.unsealTask = unsealTask != null ? unsealTask : (params -> execute("sms.unseal", params));
     }
     @Override public String name() { return "sms"; }
+
+    @Override
+    public String tabId() {
+        return com.anytech.simp.core.AppTabContract.TAB_MESSAGES;
+    }
+
+    @Override
+    public com.anytech.simp.core.AppTabContract.TabController createTab(
+            Activity activity,
+            com.anytech.simp.core.AppTabContract.Navigator navigator
+    ) {
+        return new MessagesTabController(activity, navigator);
+    }
     @Override public void start(Context context, GatewayRuntime host) {
         this.context = context;
         this.host = host;

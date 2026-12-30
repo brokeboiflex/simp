@@ -95,8 +95,13 @@ Phases 0–6 and the bundled Wireless-ADB `uid 2000` broker are complete and liv
 2. **Deferred Protocol / Optional Consumers**:
    - Protobuf / gRPC transport remains deliberately deferred per `spec/evaluations/protobuf.md`.
    - Optional browser WebCodecs / TinyH264 live viewer example consuming `@brokeboiflex/simp/screen`.
-3. **In-App Dialer & Contacts Integration**:
-   - Because Android requires SIMP to hold the default Phone app role (`ROLE_DIALER`) for voice and does not allow non-default dialer apps to place/manage calls, SIMP should integrate with the device's Contacts (`ContactsContract`) and provide a full in-app dialer (keypad, contact search/picker, recent calls, and local dialing) so the phone can still make manual calls cleanly while SIMP is the default Phone app.
+3. **Unified Bottom-Navbar Phone, SMS & Contacts UI (`MainActivity`, `:providers:voice`, `:providers:sms`) — implemented 2026-12-30**:
+   - Redesigned `MainActivity` around a persistent compact top status bar + pinned requires-attention strip (`SetupAlerts`) and a feature-driven bottom navbar (`Calls`, `Messages`, `Contacts`, `Settings`; automatically omits uncompiled tabs and hides the bar in Settings-only builds such as `-PsimpFeatures=ui`).
+   - Moved gateway switches, capability provider rows (`GatewayRuntime.attachSettings(activity, container)`), and connection settings (`Server`, `Device ID`, `Scan new setup code`) into the unified `Settings` tab while preserving first-run 3-step onboarding.
+   - `:providers:voice` supplies `Calls` (call history with filters, inline actions, `MissedCallReceiver`), a slide-up `Keypad` sheet (T9 matching, `tel:` routing via `VoiceDialerEntryActivity`), and the redesigned `GatewayCallActivity` (dual red/green `Decline`/`Answer` buttons, live timer, `Gateway · Raw PCM`/`SIP` badge, M3E morphing `Keypad`/`Mute`/`Speaker`/`Hold` controls, in-call DTMF, and `localAnswer()` detaching gateway ownership cleanly).
+   - `:providers:sms` supplies non-default `Messages` (no `ROLE_SMS`, reads SMS & MMS threads/parts via `content://mms-sms/conversations?simple=true` + `content://mms/part`, sends manual replies via local-only `LocalSmsSender` without backend `sms-status` PATCHes).
+   - `:app` supplies opt-in `Contacts` (`READ_CONTACTS` over Android's shared `ContactsContract` with Favorites, A–Z grouped containers, 1-tap Call/Message gated by compiled features, and `+` delegating to `ContactsContract.Intents.Insert.ACTION`).
+   - Verified on `Xiaomi 23129RN51X` (Android 14) in both dark and light DayNight themes, across all 10 Android module unit-test + lint suites (0 errors), and trimmed `-PsimpFeatures=sms` / `-PsimpFeatures=ui` builds. Live carrier active-call audio controls and live manual SMS send remain to be exercised during a real carrier call/SMS.
 
 ---
 

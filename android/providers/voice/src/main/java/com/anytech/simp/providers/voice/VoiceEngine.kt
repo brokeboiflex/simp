@@ -74,7 +74,85 @@ class VoiceEngine private constructor(private val context: Context) {
     private data class Session(val id: String = UUID.randomUUID().toString(), val direction: String, val number: String,
         var mode: String, var cell: Call? = null, var sipCall: SipCall? = null, var rtp: DatagramSocket? = null,
         var media: CallMedia? = null, var sipTarget: String? = null, var state: String = "dialing", var owned: Boolean = true,
-        var previousMuted: Boolean? = null, var mediaActive: Boolean = false)
+        var previousMuted: Boolean? = null, var mediaActive: Boolean = false, var connectedAtMs: Long = 0L)
+
+    data class CallUiSnapshot(
+        val active: Boolean,
+        val state: String,
+        val direction: String,
+        val number: String,
+        val connectedAtMs: Long,
+        val isMuted: Boolean,
+        val audioRoute: Int,
+        val supportedRouteMask: Int,
+        val isOnHold: Boolean,
+        val isGatewayOwned: Boolean,
+        val mode: String,
+        val canHold: Boolean,
+    )
+
+    private val uiListeners = CopyOnWriteArraySet<(CallUiSnapshot) -> Unit>()
+
+    fun addUiListener(listener: (CallUiSnapshot) -> Unit) {
+        uiListeners.add(listener)
+        main.post { listener(callUiSnapshot()) }
+    }
+
+    fun removeUiListener(listener: (CallUiSnapshot) -> Unit) {
+        uiListeners.remove(listener)
+    }
+
+    private fun notifyUi() {
+        if (uiListeners.isEmpty()) return
+        val snap = buildUiSnapshot()
+        for (l in uiListeners) {
+            try { l(snap) } catch (_: Exception) {}
+        }
+    }
+
+    private fun buildUiSnapshot(): CallUiSnapshot {
+        val current = session
+        val audio = service?.callAudioState
+        val muted = audio?.isMuted == true
+        val route = audio?.route ?: CallAudioState.ROUTE_EARPIECE
+        val supported = audio?.supportedRouteMask ?: (CallAudioState.ROUTE_EARPIECE or CallAudioState.ROUTE_SPEAKER)
+        if (current == null) {
+            return CallUiSnapshot(
+                active = false, state = "idle", direction = "outgoing", number = "",
+                connectedAtMs = 0L, isMuted = muted, audioRoute = route, supportedRouteMask = supported,
+                isOnHold = false, isGatewayOwned = false, mode = "local", canHold = false,
+            )
+        }
+        val cellState = current.cell?.state
+        val uiState = when (cellState) {
+            Call.STATE_RINGING -> "ringing"
+            Call.STATE_DIALING, Call.STATE_CONNECTING -> "dialing"
+            Call.STATE_HOLDING -> "holding"
+            Call.STATE_ACTIVE -> "active"
+            Call.STATE_DISCONNECTING, Call.STATE_DISCONNECTED -> "ended"
+            else -> current.state
+        }
+        val caps = current.cell?.details?.callCapabilities ?: 0
+        val canHold = (caps and Call.Details.CAPABILITY_HOLD) != 0 || cellState == Call.STATE_HOLDING
+        return CallUiSnapshot(
+            active = true,
+            state = uiState,
+            direction = current.direction,
+            number = current.number,
+            connectedAtMs = current.connectedAtMs,
+            isMuted = muted,
+            audioRoute = route,
+            supportedRouteMask = supported,
+            isOnHold = cellState == Call.STATE_HOLDING,
+            isGatewayOwned = current.owned,
+            mode = current.mode,
+            canHold = canHold,
+        )
+    }
+
+    fun callUiSnapshot(): CallUiSnapshot = onMain { buildUiSnapshot() }
+
+    fun audioStateChanged() = onMain { notifyUi() }
     private fun <T> onMain(action: () -> T): T {
         if (Looper.myLooper() == Looper.getMainLooper()) return action()
         val task = FutureTask(Callable(action)); main.post(task); return task.get(10, TimeUnit.SECONDS)
@@ -357,15 +435,27 @@ class VoiceEngine private constructor(private val context: Context) {
     fun serviceGone() = onMain { service = null; end("Android call service disconnected") }
     private fun stateChanged(current: Session, state: Int) {
         if (state == Call.STATE_DISCONNECTED) { end(null); return }
-        if (state != Call.STATE_ACTIVE) return
-        if (!current.owned) { current.state = "active"; return }
-        if (!enabled() || !granted) return
+        if (state == Call.STATE_ACTIVE && current.connectedAtMs == 0L) {
+            current.connectedAtMs = System.currentTimeMillis()
+        }
+        if (state == Call.STATE_HOLDING) {
+            current.state = "holding"
+            notifyUi()
+            return
+        }
+        if (state != Call.STATE_ACTIVE) {
+            notifyUi()
+            return
+        }
+        if (!current.owned) { current.state = "active"; notifyUi(); return }
+        if (!enabled() || !granted) { notifyUi(); return }
         if (current.mode == "sip") {
             if (current.sipCall == null) prepareSipAudio(current) { originateSip(current) }
             else if (current.sipCall!!.direction == SipCall.Direction.INBOUND && current.sipCall!!.state != SipCall.State.ANSWERED) {
                 prepareSipAudio(current) { current.sipCall!!.accept(current.rtp!!.localPort); startMedia(current) }
             } else startMedia(current)
         } else startMedia(current)
+        notifyUi()
     }
     private fun createMedia(current: Session): CallMedia {
         val audio = broker.get() ?: error("Privileged audio broker stopped")
@@ -475,9 +565,49 @@ class VoiceEngine private constructor(private val context: Context) {
         current.previousMuted?.let { try { service?.setMuted(it) } catch (_: Exception) {} }
         current.rtp?.close(); val media = current.media; if (media != null) io.execute { media.close() }
         emit(current, if (reason == null) "ended" else "failed"); if (reason != null) status = reason
+        notifyUi()
     }
-    fun localAnswer() = onMain { session?.cell?.answer(VideoProfile.STATE_AUDIO_ONLY) }
+    /**
+     * Human answered locally on the handset: detach any gateway SIP/raw ownership so the
+     * user gets normal handset audio instead of the gateway taking over the microphone.
+     */
+    fun localAnswer() = onMain {
+        val current = session ?: return@onMain
+        if (current.owned) {
+            val sipLeg = current.sipCall
+            current.sipCall = null
+            sipLeg?.listener = null
+            try { sipLeg?.hangup() } catch (_: Exception) {}
+            try { current.rtp?.close() } catch (_: Exception) {}
+            current.rtp = null
+            emit(current, "ended")
+            current.owned = false
+            current.mode = "local"
+        }
+        current.cell?.answer(VideoProfile.STATE_AUDIO_ONLY)
+        notifyUi()
+    }
     fun localHangup() = onMain { end(null) }
+    fun localSetMuted(muted: Boolean) = onMain {
+        try { service?.setMuted(muted) } catch (_: Exception) {}
+        notifyUi()
+    }
+    fun localSetAudioRoute(route: Int) = onMain {
+        try { service?.setAudioRoute(route) } catch (_: Exception) {}
+        notifyUi()
+    }
+    fun localToggleHold() = onMain {
+        val cell = session?.cell ?: return@onMain
+        try {
+            if (cell.state == Call.STATE_HOLDING) cell.unhold()
+            else if (cell.state == Call.STATE_ACTIVE) cell.hold()
+        } catch (_: Exception) {}
+        notifyUi()
+    }
+    fun localPlayDtmf(ch: Char) = onMain {
+        val current = session ?: return@onMain
+        digit(current, ch, 160)
+    }
     fun callLabel(): String = onMain { session?.let { "${it.number}\n${it.state}" } ?: "No active call" }
     fun stop() = onMain {
         running = false; granted = false; main.removeCallbacks(healthLoop); end("Gateway stopped"); stopSip(); broker.close(); shizukuGuide.update(null)
